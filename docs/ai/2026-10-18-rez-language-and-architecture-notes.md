@@ -2645,3 +2645,53 @@ Reference material:
 - **Pass**: one full traversal/write of the resource in the current
   implementation; the new design replaces passes with lazy dependency
   resolution.
+
+---
+
+## 13. Step 1 implementation plan (2026-10-19)
+
+Step 1 delivers the shared symbolic core and ports Rez to it. Typed DeRez and
+equation solving remain out of scope. The guiding invariant is: one instance
+tree; positions are derived from anchors (`RootStart`, `RootEnd`), never stored;
+every unknown is a `Sym` with a data-defined `Computation`; no fixed pass count.
+
+The sub-steps below are intended to map roughly one-to-one onto commits. The new
+pipeline is kept behind a switch until the corpus matches, so intermediate
+commits stay green.
+
+1. **Core primitives.** `Id<Tag>`, `Arena`, `Range`, source locations.
+   No behavior change. Validation: unit tests for typed IDs and ranges.
+   Commit: "Add typed ID/arena core".
+2. **Values, expressions, symbols.** `Value`, flat `Expr` arena and a `switch`
+   evaluator, `Sym`/`SymState`, the data-driven `Computation` variant,
+   `force()` with a dependency stack and cycle reporting. Settle the
+   eval/error model (§10.3.1-2) here. Validation: hand-built expression and
+   cycle tests. Commit: "Add symbolic evaluator".
+3. **New schema AST.** Flat `Field` variant plus `FieldRange`; the parser emits
+   it. Fold in only the parser prerequisites the corpus needs (`cstring`,
+   operators, keywords as identifiers). Validation: parser/AST dump tests.
+   Commit: "Move schema AST to flat arenas".
+4. **Resource data tree and element grouping.** `DataItem`/`CompoundData`/
+   `CaseData` preserving separators; group items into array elements including
+   `{,}`, `{;}`, all-constant and variable-arity elements. Validation: the
+   separator cases from §9.4.3. Commit: "Preserve resource-body structure".
+5. **Layout tree and anchors.** `Node` with only `size`; `Position`/`Anchor`
+   terms; `startOf()`/`sizeOf()`; `RootStart`/`RootEnd`. Validate the shape on
+   FONT, EVIL and EVI2 before proceeding. Commit: "Add anchored layout tree".
+6. **Rez instantiation.** Schema x data -> layout: `Concat`, `Repeat`, `Switch`,
+   labels, align/fill, forward `$$CountOf`, nested array indices. Validation:
+   instantiation tests, EVIL structurally. Commit: "Instantiate resources into
+   layout tree".
+7. **Materialization and new Rez driver.** Force sizes, bit writer, symbolic
+   peek provider, 16 MB and zero-width guards. New pipeline behind a flag or
+   environment switch. Validation: differential corpus, old vs. new output
+   byte-identical; issue #250 and EVI2 correct. Commit: "Add symbolic Rez
+   backend".
+8. **Flip default and delete the old engine.** Remove `ResourceCompiler`, the
+   old `ResourceDefinitions::compile`, and the old expression hierarchy; keep
+   the regression tests. Validation: full `Rez`/`DeRez` suite plus corpus.
+   Commit: "Use symbolic core as the Rez compiler".
+
+Explicitly deferred: typed DeRez, `$$CountOf` equation solving,
+`include`/`read`/`change`/`delete`, `$$PackedSize`/`$$Resource`/`$$Format`, and
+full language coverage.
