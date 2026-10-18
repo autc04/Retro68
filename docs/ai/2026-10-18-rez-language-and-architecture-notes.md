@@ -1649,8 +1649,10 @@ added per schema, with `data` emitted whenever decoding fails or is ambiguous.
   resource. Long data is split into 16-byte hex lines; empty data is `{ }`.
 - Resource names are escaped (`"`, backslash, control/high-bit bytes use
   `\0xXX`), so arbitrary Pascal-string names round-trip.
-- Attributes are printed as a single numeric literal (e.g. `0x20`), not as
-  keywords. This preserves every bit, including reserved bits 0x01/0x80.
+- Attributes are decoded to keywords where possible: `sysheap`, `purgeable`,
+  `locked`, `protected`, `preload`, `changed`. Any remaining bits (the
+  reserved 0x01/0x80 bits) are emitted as a numeric literal, OR-ed with the
+  keywords (e.g. `purgeable, 0x81`). Zero bits are omitted.
 - Type codes are printed as char literals when all four bytes are printable
   ASCII, otherwise as a numeric literal (e.g. `0x80000001`).
 
@@ -1672,11 +1674,13 @@ and a negative ID. Manual round-trips also succeeded for the built
 
 Apple compatibility: the Step 0 output was also fed to Apple Rez on the
 emulator (both the edge-case fixture and the full `dialog.r` resource set).
-Apple accepts the numeric type codes and numeric attributes; it warns if
-reserved attribute bits (0x01/0x80) are set, but compiles successfully. Apple
-DeRez prints the same resources back (normalising numeric types to escaped char
-literals and attributes to `$81`-style literals), so the output is a useful
-differential-test artifact as well.
+Apple accepts the standard keywords (`sysheap`, `purgeable`, `locked`,
+`protected`, `preload`) and numeric-only attributes. Two Apple Rez quirks to
+be aware of: it rejects the `changed` keyword (although Apple DeRez displays
+it), and it does not accept a numeric attribute mixed with keywords. Our Rez
+accepts both forms, so the round-trip contract is unaffected; the output is
+still useful for differential testing of the common attributes, but resources
+with `changed`/reserved bits may not recompile with Apple Rez.
 
 Not yet implemented (deliberately): `-only`/`-skip`, typed decompilation, type
 files, and data-fork output. The output uses `data` statements only.
