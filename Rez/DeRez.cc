@@ -115,13 +115,38 @@ void printResource(std::ostream& out, const Resource& resource)
         printStringLiteral(out, resource.getName());
     }
 
+    struct AttributeName
+    {
+        int bit;
+        const char *name;
+    };
+    static const AttributeName attributeNames[] = {
+        { 0x40, "sysheap" },
+        { 0x20, "purgeable" },
+        { 0x10, "locked" },
+        { 0x08, "protected" },
+        { 0x04, "preload" },
+        { 0x02, "changed" },
+    };
+
     int attr = resource.getAttr() & 0xFF;
-    if(attr != 0)
+    int namedBits = 0;
+    for(const AttributeName& attribute : attributeNames)
+    {
+        if(attr & attribute.bit)
+        {
+            out << ", " << attribute.name;
+            namedBits |= attribute.bit;
+        }
+    }
+
+    int remaining = attr & ~namedBits & 0xFF;
+    if(remaining != 0)
     {
         std::ios::fmtflags flags = out.flags();
         char fill = out.fill();
         out << ", 0x" << std::hex << std::uppercase
-            << std::setw(2) << std::setfill('0') << attr;
+            << std::setw(2) << std::setfill('0') << remaining;
         out.flags(flags);
         out.fill(fill);
     }
