@@ -62,6 +62,11 @@ possible architectural rewrite of Rez and for a future DeRez. It records:
   decompilation. Compatibility target is our own corpus; CLI compatibility
   with Apple is a non-goal. Mac OS X 10.4 emulator (`ssh virtualtiger`) is
   available for differential tests (see §9.4).
+- Other agreed constraints: default max resource size **16 MB** (classic
+  resource-file limit); exceed Apple where our model naturally allows it
+  (pre-array general label-difference equations); prefer data-oriented types,
+  with the concrete shapes in §7.9 to review first; normalise our sample files
+  to Apple syntax while Rez keeps accepting the superset.
 - A minimal patch to the existing two-pass compiler (resolve already-defined
   labels in pass 1, keep unknowns symbolic, add size caps) would fix this
   particular bug, but not the class of bugs, and would not give us DeRez.
@@ -334,6 +339,13 @@ Built-ins:
 | `$$Shell(...)` | MPW shell variable | not implemented |
 | `$$Type`, `$$ID`, `$$Name`, `$$Attributes` | current resource metadata | not implemented |
 
+Apple restriction discovered on the emulator (§9.4.10): a `$$CountOf(A)`
+reference requires array `A` to be declared **lexically before** the reference.
+Both Apple Rez and DeRez report `Can't find the array 'A'` otherwise. Our
+implementation already accepts forward `$$CountOf` in Rez, and the new design
+makes it natural (the count is structural). This is one of the intended
+supersets.
+
 "Environment variables" in the manual means the predefined Rez variables and
 functions, not shell environment variables. They are listed in the
 "Variables and functions" section (p. 41 of the DocViewer document; around the
@@ -414,7 +426,52 @@ data     'TYPE' (id [, "name"] [, attribute ...]) { ... };
   resource items (a trailing `;` is tolerated, but `128; x;` is a syntax
   error). Our current parser accepts semicolons as top-level separators, and
   our own `LaunchAPPLServer.r` relies on that. Keep this permissiveness as an
-  intentional superset (the compatibility target is our own corpus, per §10).
+  intentional superset, but normalise our sample files to Apple syntax so they
+  can be used as differential-test inputs (§10.1.7).
+
+### 2.9 Deferred statements and functions (summaries for the scope decision)
+
+These are documented by Apple but not implemented today. None is needed for the
+initial shared-core/Rez rewrite; they are listed here so we can decide later.
+
+- **`include`** (resource-file include, distinct from `#include`):
+  `include "file" [type [(name | id[:id])]];` copies resources from another
+  **resource file** into the output. Variants include `include "file" not type;`
+  (all resources except a type), `include "file" type1 as type2;` (rename the
+  type), and `include "file" type1 (name/id[:id]) as type2 id [,name]
+  [,attrs];`. The special variables `$$Type`, `$$ID`, `$$Name`, `$$Attributes`
+  are available in the `as` clause. This is a compile-time resource copy, not a
+  text include.
+- **`read`**: `read 'TYPE' (id [,name] [,attrs]) "file";` reads a file's
+  **data fork** and stores it as a resource of the given type/ID. (The current
+  CLI's `--data` copies a data fork into the output file, and `--copy` copies
+  resources, but the `read` statement itself is not parsed.)
+- **`change`**: `change type1 [name | id[:id]] to type2 id [,name] [,attrs];`
+  changes the type/ID/name/attributes of resources already in the output file.
+  Only meaningful with append (`-a`). `$$Type/$$ID/$$Name/$$Attributes` are
+  available. Not implemented.
+- **`delete`**: `delete type [name | id[:id]];` removes resources from the
+  output file; only meaningful with append. Not implemented.
+- **`$$PackedSize(start, rowBytes, rowCount)`**: calls the ToolBox
+  `UnpackBits` algorithm `rowCount` times on the data at `start` and returns
+  the unpacked size in bytes. The manual says to use it only when decompiling;
+  it is needed for `Pict.r`/`PictUtils.r`. It requires a PackBits decoder over
+  the input bits, so it is naturally a DeRez feature.
+- **`$$Resource("file", 'type', id | "name")`**: reads one resource from
+  another resource file and returns its data as a string. Used by the
+  `MixedMode.r` `fdes`/`sdes` comments to embed 68K code. Straightforward to
+  implement on top of `ResourceFile`; not needed for our corpus.
+- **`$$Format("format", args...)`**: printf-like formatting into a string
+  (the string-returning counterpart of the `#printf` preprocessor directive;
+  at most 20 arguments). Useful for generating version strings; not needed for
+  our corpus.
+- **Date/time variables** (`$$Date`, `$$Time`, `$$Day`, ...): clock values.
+  `$$Shell("name")` is the only actual shell-environment accessor. Low
+  priority; easy to add as constant/native expressions later.
+
+None of these affects the symbolic layout core, so they can be added
+afterwards without architectural changes (except `$$PackedSize`, which needs
+the DeRez bit reader/PackBits decoder).
 
 ---
 
@@ -888,6 +945,93 @@ needs more than two rounds to settle, or any cycle, is mishandled.
 - **Parser keyword collisions** (`or`, `and`, `read`, ...).
 - **Resource IDs/names evaluated at parse time** with a null context.
 
+### 5.6 The "EVIL" example: forward `$$CountOf` and label dependencies
+
+The example (using single quotes for the resource type code, as Rez requires):
+
+```rez
+type 'EVIL' {
+    hex string [$$CountOf(A)];
+SomeLabel:
+    array A { integer; };
+    integer = SomeLabel;
+};
+resource 'EVIL' (1) { $"0102 0304 05", {10,20,30,40,50} };
+```
+
+What it means:
+
+- `$$CountOf(A)` is **structural** in Rez: A has 5 supplied elements, so the
+  hex string is 5 bytes. The forward lexical position of A does not matter.
+- `SomeLabel` is 5 bytes after the resource start: bit offset 40.
+- The trailing `integer = SomeLabel` must therefore write 40 (0x0028).
+
+Current Rez (two passes) actually compiles this exact example correctly:
+
+```
+0000 0011  01 02 03 04 05  000A 0014 001E 0028 0032  0028
+```
+
+- Pass 1: `$$CountOf(A)` is 0 (A not yet visited) -> string length 0.
+- Pass 2: A's pass-1 array count is 5 -> string length 5. `SomeLabel` is
+  redefined in pass 2 before the trailing integer, so the trailing value is
+  correct. The string's size changing between passes does not matter because
+  no *forward* reference to `SomeLabel` occurs.
+
+Now add a forward use of the label:
+
+```rez
+type 'EVI2' {
+    hex string [$$CountOf(A)];
+    integer = SomeLabel;     // forward reference, before the array
+SomeLabel:
+    array A { integer; };
+    integer = SomeLabel;
+};
+```
+
+Current Rez silently produces **inconsistent output**: the first integer is
+`0x0010` (16, the pass-1 position of `SomeLabel` after a zero-length string),
+while the trailing integer is `0x0038` (56, the correct pass-2 position):
+
+```
+0000 0013  01 02 03 04 05  0010  000A 0014 001E 0028 0032  0038
+                                  ^^^^                        ^^^^
+```
+
+This is the two-pass failure in its purest form: the same label has two
+different values within one resource. A third fixed-point pass would correct
+it (the layout is stable: count=5, string=5 bytes, label=56), but a lazy
+symbolic graph resolves it directly.
+
+In the **DeRez** direction the example is even more interesting. The string has
+no length header, and its length is `$$CountOf(A)`. Let N = CountOf(A):
+
+- string: N bytes;
+- array: N integers = 2N bytes;
+- trailing integer: `SomeLabel` = 8N bits.
+
+So the resource size is `3N + 2` and the trailing value is `8N`: either
+observation fixes N from the blob. This is exactly the equation/label-
+difference model in §7.7.1 and is a good test for exceeding Apple. If the
+solver is not implemented yet, correct behavior is the `data` fallback.
+
+Apple behavior (confirmed on the emulator):
+
+- Apple Rez **rejects** the type with `Can't find the array 'A'.` — a
+  `$$CountOf(A)` reference requires A to be lexically declared before it.
+- Apple DeRez likewise reports `Can't find the array 'A'.` and emits a `data`
+  statement, even though a generator type can produce the exact 17-byte
+  resource. It does not attempt the equations.
+- We intentionally exceed this: forward `$$CountOf` is natural in our model
+  (structural in Rez; an equation in DeRez).
+
+Note: the type code must be written `'EVIL'` (single quotes), not `"EVIL"`;
+Rez type codes are 4-character literals.
+
+Note: the type code must be written `'EVIL'` (single quotes), not `"EVIL"`;
+Rez type codes are 4-character literals.
+
 ---
 
 ## 6. The shape of the problem
@@ -1197,10 +1341,10 @@ positions resolve, and the length is 288.
 
 - Use 64-bit bit counts; detect overflow in sums/products.
 - Reject negative sizes.
-- Put a configurable maximum resource size (with a generous default, e.g.
-  64/256 MB) or at least a "computed size is implausible; likely cyclic or
-  erroneous" diagnostic. This alone would have turned issue #250 into an error
-  instead of a hang.
+- Put a configurable maximum resource size, defaulting to **16 MB** (the
+  classic Mac resource-file limit), and emit a clear diagnostic when a
+  computed size exceeds it. This alone would have turned issue #250 into an
+  error instead of a hang. Keep the limit overridable for experimentation.
 - Never let `nBits == 0` reach `1 << (nBits-1)`; handle zero-width fields
   explicitly.
 
@@ -1236,6 +1380,10 @@ positions resolve, and the length is 288.
     diagnostics).
 12. Avoid evaluating resource IDs/names at parse time; evaluate them in a
     context (usually constant-only) with proper diagnostics.
+13. Normalise our own sample files to Apple syntax where they currently rely
+    on our superset (notably top-level semicolons -> commas), while keeping
+    the parser permissive. This lets us use Apple Rez/DeRez as a differential
+    oracle on our corpus without rewriting inputs on the fly.
 
 ### 7.7 DeRez design
 
@@ -1357,8 +1505,9 @@ This is the key idea for a DeRez that is *better* than Apple's:
 
 This model explains both observed Apple behaviors and the old `lb1`/`lb6`
 failures: Apple solves pre-array `$$CountOf` equations but not pre-array
-*general* forward-label equations. Our dependency graph need not share that
-limitation; it can support both when the equation is solvable.
+*general* forward-label equations. **Decision (2026-10-18): we will exceed
+Apple and support the general case** when the equation is solvable (one
+unknown / a bounded search). Multiple unknowns still fall back to `data`.
 
 Open-ended array decoding deserves emphasis. MENU is the canonical example:
 
@@ -1442,6 +1591,214 @@ Formatting output:
 - The overall parser technology (Bison) and expression AST can be reused.
 - The public command-line interface can be preserved; option names may need
   to grow (`-only`, `-skip`, etc. for DeRez).
+
+### 7.9 Data-oriented shapes (for review)
+
+Wolfgang prefers a data-oriented design, with a review of the concrete shapes.
+The following is a starting point, not a final API. The intent is to keep the
+new core small and inspectable and to separate the essential rewrite from the
+"nice-to-have" language coverage.
+
+#### 7.9.1 Arenas and IDs instead of `shared_ptr` trees
+
+Use index-based arenas. This avoids ownership cycles (symbols refer to symbols,
+layout nodes refer to nodes), makes dumping/inspection trivial, and is more
+cache-friendly:
+
+```cpp
+using ExprId = uint32_t;   // index into ExprArena
+using SymId  = uint32_t;   // index into SymTable
+using NodeId = uint32_t;   // index into LayoutArena
+```
+
+#### 7.9.2 Expressions
+
+```cpp
+enum class ExprKind {
+    IntLit, StringLit,
+    Add, Sub, Mul, Div, Mod, Shl, Shr, BitAnd, BitOr, BitXor,
+    Eq, Ne, Lt, Le, Gt, Ge, LogicalAnd, LogicalOr,
+    Neg, BitNot, LogicalNot,
+    Concat,                     // string concatenation
+    Identifier,                 // with subscript ExprIds
+    CountOf, ArrayIndex,
+    Peek,                       // byte/word/long/bitfield
+    ReadFile, ResourceRef, Format, ResourceSize,
+};
+
+struct Expr {
+    ExprKind kind;
+    SourceLocation loc;
+    std::vector<ExprId> args;   // operands/subscripts/function args
+    int32_t intValue = 0;       // for IntLit
+    std::string text;           // for StringLit / Identifier / file name
+};
+
+struct ExprArena { std::vector<Expr> exprs; };
+```
+
+This replaces the `Expression` class hierarchy. Evaluation is a free function
+`Value eval(ExprId, EvalCtx&)` over a `switch(expr.kind)`.
+
+#### 7.9.3 Schema AST
+
+Recursive field lists are represented by **ranges into one flat field
+arena**, not by nested `std::vector<Field>` members. This avoids the classic
+recursive-`std::variant` incomplete-type problem and keeps the AST compact.
+
+```cpp
+struct FieldRange { uint32_t first = 0, count = 0; };  // into FieldArena
+
+enum class SimpleType {
+    Boolean, Bitstring, Byte, Integer, Longint, Char,
+    Pstring, Wstring, CString, String, HexString,
+    Point, Rect,
+};
+
+struct SimpleField {
+    SimpleType type;
+    FieldAttrs attrs;                 // hex/literal/binary/unsigned/key/wide
+    ExprId width = noExpr;            // bitstring length / string length
+    ExprId value = noExpr;            // anonymous `= expr` (no input)
+    std::vector<NamedValue> names;    // name -> ExprId, in declaration order
+    SourceLocation loc;
+};
+
+struct ArrayField {
+    std::string name;                 // empty if anonymous
+    ExprId count = noExpr;            // `[expr]`, or noExpr
+    bool wide = false;
+    FieldRange fields;                // element schema (indices into arena)
+    SourceLocation loc;
+};
+
+struct SwitchField {
+    struct Case { std::string name; FieldRange fields; SourceLocation loc; };
+    std::vector<Case> cases;
+};
+
+struct LabelField { std::string name; SourceLocation loc; };
+struct FillField  { FillUnit unit; ExprId count = noExpr; SourceLocation loc; };
+struct AlignField { FillUnit unit; SourceLocation loc; };
+
+using Field = std::variant<SimpleField, ArrayField, SwitchField,
+                           LabelField, FillField, AlignField>;
+struct FieldArena { std::vector<Field> fields; };
+struct TypeDefinition { FieldRange fields; };
+```
+
+`FieldRange` is resolved against a `FieldArena`; the parser appends fields in
+source order. Nested arrays/switches just point at sub-ranges.
+
+#### 7.9.4 Resource data tree (Rez input)
+
+Preserve element boundaries and separators. Use arenas/IDs for the recursive
+parts:
+
+```cpp
+using CompoundId = uint32_t;
+
+enum class ValueKind { Int, String, Compound, Case, Expr };
+struct Value {
+    ValueKind kind;
+    int32_t intValue = 0;
+    std::string text;
+    ExprId expr = noExpr;             // symbolic value
+    CompoundId compound = noCompound; // nested `{...}`
+    SourceLocation loc;
+};
+
+struct DataItem {
+    Value value;
+    bool followedByComma = false;
+    bool followedBySemicolon = false;
+};
+
+struct CompoundData {
+    std::vector<DataItem> items;      // delimiters recorded per item
+};
+
+struct CaseData { std::string tag; CompoundId body; };
+struct DataArena {
+    std::vector<CompoundData> compounds;
+    std::vector<CaseData> cases;
+};
+```
+
+Instantiation of an array groups items into elements according to the
+schema's value-consuming fields and the recorded delimiters; this can now
+distinguish 0, 1, and 2 empty/all-constant elements.
+
+#### 7.9.5 Symbols and layout
+
+```cpp
+enum class SymState { Unknown, Evaluating, Known, Failed };
+
+struct Sym {
+    SymState state = SymState::Unknown;
+    Value value;                       // int32_t or string
+    Computation comp;                  // what to compute, as data
+    std::vector<SymId> deps;           // for diagnostics/introspection
+    SourceLocation loc;
+};
+
+struct SymTable { std::vector<Sym> syms; };
+```
+
+`Computation` is a `std::variant` of small structs (`Constant`, `Add`, `Label`,
+`CountOf`, `ArrayIndex`, `Peek`, `FieldValue`, `StringLength`, `NodeSize`, ...).
+This makes the dependency graph explicit and dumpable (`--dump-ir`), which the
+current `std::function`/virtual approach cannot do.
+
+Layout nodes:
+
+```cpp
+enum class NodeKind { Sequence, IntField, StringField, Array, Switch, Fill, Align };
+
+struct Node {
+    NodeKind kind;
+    SymId start;                       // bit offset
+    SymId size;                        // bit size
+    std::vector<NodeId> children;
+    // field-specific indices/ids: value sym, width sym, element nodes, etc.
+};
+
+struct LayoutArena { std::vector<Node> nodes; };
+```
+
+All of this can live in one `ResourceInstance` object:
+
+```cpp
+struct ResourceInstance {
+    ExprArena exprs;
+    SymTable syms;
+    LayoutArena nodes;
+    NodeId root;
+    std::map<LabelKey, SymId> labels;
+    std::map<ArrayKey, SymId> counts;
+    std::map<ArrayKey, int> indices;
+};
+```
+
+#### 7.9.6 Rough size / "unnecessary part" assessment
+
+- **Essential new code**: expression/`Sym` evaluator with cycle detection
+  (~400-700 lines), schema/data instantiation (~300-500), layout/size resolution
+  and materialization (~300-500), diagnostics (~100). This replaces
+  `ResourceCompiler`/`ResourceDefinitions::compile` and is the actual rewrite.
+- **Parser conversion**: mechanical (variant AST, preserve delimiters, add
+  `cstring`, keyword/identifier fixes) (~200-400 lines of grammar/AST churn).
+- **Data-only DeRez scaffolding**: small (~150-300 lines + CLI + resource
+  printing). It needs no symbolic core.
+- **Typed DeRez**: the largest *new* body of work (~800-1500 lines depending on
+  how much backtracking/equation solving we implement); can grow incrementally.
+- **Deferred and mostly independent**: `include`/`read`/`change`/`delete`,
+  `$$PackedSize`/`$$Resource`/`$$Format`, date/time variables, full escape
+  coverage, `decimal`/`octal` display, `-only`/`-skip`. These are feature work,
+  not architecture.
+
+The "unnecessary" part is therefore mostly the deferred feature coverage; the
+core rewrite is comparatively small and directly replaces the two-pass engine.
 
 ---
 
@@ -1574,13 +1931,21 @@ Create unit tests that compile small schemas/resources and compare exact bytes
 10. `pstring`/`wstring` length clamping and padding.
 11. Zero-width fields, very large/negative computed lengths (must error, not
     hang).
+12. The EVIL example and its `EVI2` variant (§5.6): forward `$$CountOf` in a
+    string length, plus a forward label used before the array. The expected
+    bytes are recorded in §5.6; current Rez passes EVIL but silently
+    miscompiles EVI2, so this is a regression test for the new core.
+13. Issue #250 `FONT`, byte-comparing against the Apple-generated golden
+    resource (§9.4.1).
 
 Golden fixtures: `Samples/**/*.r` and `LaunchAPPL/Server/*.r` are the
-end-to-end corpus. Note that the existing
+end-to-end corpus. The Apple emulator can generate authoritative fixtures for
+any input that uses Apple-compatible syntax (§9.4); store those under a test
+fixtures directory. Note that the existing
 `build/build-target*/**/*.r.rsrc.bin` files were generated by a previous
 build and may differ (byte 2 differs in the resource map in a quick check);
-generate fresh fixtures from a trusted implementation and commit them with
-the tests.
+prefer freshly generated fixtures from Apple Rez or from the new implementation
+once it is trusted.
 
 ### 9.2 DeRez tests
 
@@ -1592,7 +1957,10 @@ the tests.
   standard types in the universal interfaces.
 - Specific hard cases: FONT, FOND, MENU, DITL, cfrg, icns, PICT
   (`$$PackedSize`), INTL (long forward-label chains), `flac` (expected
-  fallback).
+  fallback), and the EVIL example (§5.6) as the target for equation solving.
+- **Data-only skeleton**: before typed decompilation, a test that runs DeRez
+  on every fixture and verifies `DeRez -> Rez` byte equality via `data`
+  statements alone.
 
 ### 9.3 Tooling
 
@@ -1768,6 +2136,32 @@ Not empirically tested, but `Script.r`'s `KSWP` comment states:
 The `KSWP` type uses this deliberately:
 `wide array [$$ResourceSize / 4 - DeRez] { ... }` followed by 4 bytes of fill.
 
+#### 9.4.10 EVIL example
+
+Local `build-host/Rez` results for the examples in §5.6:
+
+- `EVIL` compiles correctly: 17 bytes, string `01 02 03 04 05`, five integers,
+  trailing label `0x0028` (40).
+- `EVI2` (a pre-array `integer = SomeLabel`) is silently wrong: the pre-array
+  field is `0x0010` (16) while the trailing field is `0x0038` (56). Expected:
+  both should be 56.
+
+Apple results (emulator):
+
+- `Rez evil.r` fails with `Can't find the array 'A'.` Apple requires A to be
+  lexically declared before a `$$CountOf(A)` reference.
+- `DeRez` on the equivalent 17-byte resource (generated with a compatible
+  temporary type) also reports `Can't find the array 'A'.` and emits a `data`
+  statement. It does not solve the equations.
+- A control test with the array declared before `$$CountOf(A)` compiles fine,
+  including a forward label used in a computed field. So the Apple restriction
+  is specifically about `$$CountOf`'s array declaration order, not forward
+  labels in general.
+
+Our target behavior: compile both EVIL and EVI2 correctly (forward `$$CountOf`
+is structural in Rez), and solve the DeRez equations where possible (the
+solver itself is postponed; `data` is the correct fallback until then).
+
 ---
 
 ## 10. Decisions and remaining open questions
@@ -1781,46 +2175,53 @@ The `KSWP` type uses this deliberately:
    that we use, `Samples/**/*.r`, `LaunchAPPL/Server/*.r`, `libretro/*.r`);
    full language coverage later. Supporting a superset of Rez features is fine
    if it falls out of the architecture.
-3. **Command-line compatibility** with Apple is a non-goal.
-4. **Preprocessor**: we may keep differences imposed by Boost.Wave; we do not
-   need to reimplement a case-insensitive C preprocessor by hand.
-5. **Parser changes are acceptable** (structured resource bodies preserving
+3. **Exceed Apple where our model naturally allows it** — specifically,
+   forward `$$CountOf` references (Apple requires the array to be declared
+   first; EVIL in §5.6), pre-array general label-difference equations in DeRez,
+   and any Rez cases (like the `EVI2` variant in §5.6) that need more than two
+   passes.
+4. **Command-line compatibility** with Apple is a non-goal.
+5. **Preprocessor**: keep Boost.Wave and accept its differences; do not
+   reimplement a case-insensitive C preprocessor by hand.
+6. **Parser changes are acceptable** (structured resource bodies preserving
    comma/semicolon semantics, `cstring`, keyword/identifier fixes, a Rez/DeRez
-   mode).
-6. **Testing oracle**: `ssh virtualtiger` reaches a Mac OS X 10.4 emulator with
+   mode). The parser may stay a **superset** of Apple's syntax.
+7. **Normalise our own sample files to Apple syntax** where they rely on the
+   superset (notably top-level semicolons -> commas), so the same inputs can be
+   fed to Apple Rez/DeRez for differential testing. Rez keeps accepting the
+   superset.
+8. **Testing oracle**: `ssh virtualtiger` reaches a Mac OS X 10.4 emulator with
    Apple's `/Developer/Tools/Rez` and `DeRez`. **Only write under
    `~/RezExperiments/`.** Experiments already performed are in §9.4.
-7. **Cycles**: self-referential string lengths are old-template/legacy
+9. **Cycles**: self-referential string lengths are old-template/legacy
    patterns; the list is in §3.2. Apple Rez resolves them by using the supplied
    content length; Apple DeRez emits `data`. Support them in Rez via the
    content-length fallback; `data` is fine for DeRez.
-8. **DeRez model**: labels and label differences are dependency-graph nodes;
-   begin/end-of-resource labels are implicit; `$$CountOf` equations constrain
-   pre- or post-array label differences. See §7.7.1.
+10. **DeRez model**: labels and label differences are dependency-graph nodes;
+    begin/end-of-resource labels are implicit; `$$CountOf` equations constrain
+    pre- or post-array label differences. See §7.7.1.
+11. **Size limit**: default maximum resource size is **16 MB** (the classic
+    resource-file limit), with a clear diagnostic and an override for
+    experimentation.
+12. **Design style**: Wolfgang prefers data-oriented types, but wants to see
+    and review the concrete shapes first; see §7.9. The review should also
+    show how much of the rewrite is essential vs. deferred feature work.
+13. **Unsupported-feature summaries** are in §2.9. They are deferred; a
+    decision on which (if any) to pull forward is still open.
+14. **DeRez equation-solving mechanism is postponed**. The intended starting
+    point is bounded trial/search (which matches observed Apple behavior);
+    the exact solver design can wait until typed DeRez begins.
 
 ### 10.2 Remaining questions
 
-1. **DeRez equation solving**: is a bounded trial over candidate counts/extents
-   acceptable as the primary mechanism (with algebraic fast paths)? It is
-   simple, handles the observed Apple cases (`CountOf-1`, `/2`,
-   `CountOf*CountOf`), and naturally gives up on multiple unknowns. Or would
-   you prefer a small symbolic solver?
-2. **Exceeding Apple**: Apple DeRez falls back to `data` for *pre-array* general
-   label-difference equations (`lb1`/`lb6` in §9.4), while our graph could solve
-   them (observed field value fixes the forward label). Do you want to support
-   that, or deliberately mirror Apple's fallback for simplicity?
-3. **Size limit**: is a configurable maximum resource size (default maybe
-   64 MB, enough for classic resources) acceptable, with a clear diagnostic?
-   It turns future FONT-style blowups into errors.
-4. **C++ style**: keep the current virtual-class/C++17 style, or prefer a more
-   data-oriented design (`std::variant`, value semantics)?
-5. **Unsupported features priority**: `include`/`read`/`change`/`delete`
-   statements, `$$PackedSize`, `$$Resource`/`$$Format`, and the date/time
-   variables can stay unimplemented until needed. Is `$$ResourceSize` the only
-   one worth doing early (because `Script.r` uses it in an array count)?
-6. **Apple Rez compatibility test corpus**: our own sample files use top-level
-   semicolons, which Apple Rez rejects (§2.8). Should I keep them as-is (our
-   superset) or normalise test inputs when differential-testing against Apple?
+1. **Type-shape review**: do the data-oriented shapes in §7.9 look right, or
+   should the parser AST / expression representation be done differently?
+2. **First milestone scope**: is Step 0 (data-only DeRez scaffolding) the
+   desired first PR, or would you rather see the symbolic core and Rez port
+   first? The agreed order is Step 0 -> core/Rez -> typed DeRez.
+3. **Deferred features**: confirm that none of §2.9 needs to be in the first
+   milestone. `$$ResourceSize` is the only one used by our corpus outside
+   PICT (`Script.r`'s `KSWP`), and even that is not in our immediate samples.
 
 ---
 
