@@ -426,8 +426,9 @@ data     'TYPE' (id [, "name"] [, attribute ...]) { ... };
   resource items (a trailing `;` is tolerated, but `128; x;` is a syntax
   error). Our current parser accepts semicolons as top-level separators, and
   our own `LaunchAPPLServer.r` relies on that. Keep this permissiveness as an
-  intentional superset, but normalise our sample files to Apple syntax so they
-  can be used as differential-test inputs (§10.1.7).
+  intentional superset, but our sample files have been normalised to Apple
+  syntax so they can be used as differential-test inputs (`0d1a863613`;
+  §10.1.7).
 
 ### 2.9 Deferred statements and functions (summaries for the scope decision)
 
@@ -1437,7 +1438,8 @@ positions resolve, and the length is 288.
 13. Normalise our own sample files to Apple syntax where they currently rely
     on our superset (notably top-level semicolons -> commas), while keeping
     the parser permissive. This lets us use Apple Rez/DeRez as a differential
-    oracle on our corpus without rewriting inputs on the fly.
+    oracle on our corpus without rewriting inputs on the fly. **Done in
+    `0d1a863613`.**
 
 ### 7.7 DeRez design
 
@@ -1668,15 +1670,24 @@ intended implementation is the data-oriented variant in this section
 (`std::variant` nodes/computations, arenas, typed IDs); where they differ,
 §7.9 wins.
 
-#### 7.9.0 Language standard: C++20 for host tools
+#### 7.9.0 Language standard: C++20
 
-Wolfgang has approved bumping the requirement to **C++20 for the host-side
-tools** (Rez/DeRez). Important caveat: do **not** simply change the global
-`CMAKE_CXX_STANDARD` in the root `CMakeLists.txt`. The same root file builds
-the 68K/PPC target code when `CMAKE_SYSTEM_NAME MATCHES Retro.*`, using old
-cross-compilers (GCC 4.9/6.3/...), which do not support C++20. Scope the
-standard to the host branch (the `else()` branch in `CMakeLists.txt`) or to the
-Rez/DeRez targets with `target_compile_features(... cxx_std_20)`.
+Wolfgang approved bumping the requirement to **C++20** and asked for it as a
+separate commit. Done in `c4310bf8b4` ("Bump C++ standard to C++20"): the
+global `CMAKE_CXX_STANDARD` in the root `CMakeLists.txt` is now 20.
+
+Validation at the time of the bump:
+
+- host build (`build-host`, GCC 14.3): Rez target builds and `RezUnitTests`
+  pass;
+- target build (`build-target-ppc`, powerpc GCC 16.1): `HelloWorld_APPL`
+  builds successfully;
+- a standalone `-std=gnu++20` compile with the cross compiler succeeds.
+
+Note: the 68K/PPC cross-builds share this global setting. The current toolchain
+is GCC 16.1, which supports C++20. If an older cross-compiler is reintroduced,
+scope the standard to the host branch or to individual targets instead of
+reverting the global bump.
 
 C++20 features worth using:
 
@@ -2433,7 +2444,9 @@ solver itself is postponed; `data` is the correct fallback until then).
 7. **Normalise our own sample files to Apple syntax** where they rely on the
    superset (notably top-level semicolons -> commas), so the same inputs can be
    fed to Apple Rez/DeRez for differential testing. Rez keeps accepting the
-   superset.
+   superset. **Done in `0d1a863613`** ("Normalize sample Rez files to
+   Apple-compatible syntax"); all sample `.r` files were then compiled
+   successfully with Apple Rez on the emulator.
 8. **Testing oracle**: `ssh virtualtiger` reaches a Mac OS X 10.4 emulator with
    Apple's `/Developer/Tools/Rez` and `DeRez`. **Only write under
    `~/RezExperiments/`.** Experiments already performed are in §9.4.
@@ -2447,28 +2460,30 @@ solver itself is postponed; `data` is the correct fallback until then).
 11. **Size limit**: default maximum resource size is **16 MB** (the classic
     resource-file limit), with a clear diagnostic and an override for
     experimentation.
-12. **Design style**: Wolfgang prefers data-oriented types, but wants to see
-    and review the concrete shapes first; see §7.9. The review should also
-    show how much of the rewrite is essential vs. deferred feature work.
-13. **Unsupported-feature summaries** are in §2.9. They are deferred; a
-    decision on which (if any) to pull forward is still open.
+12. **Design style**: data-oriented types are **accepted** (the shapes in
+    §7.9 were reviewed and approved). The review also shows how much of the
+    rewrite is essential vs. deferred feature work.
+13. **Unsupported-feature summaries** are in §2.9. All are **confirmed
+    deferrable**; none needs to be in the first milestone.
 14. **DeRez equation-solving mechanism is postponed**. The intended starting
     point is bounded trial/search (which matches observed Apple behavior);
     the exact solver design can wait until typed DeRez begins.
-15. **C++20 is allowed for host tools** (Rez/DeRez). Scope it to the host
-    branch / Rez targets; do not raise the global standard used by the 68K/PPC
-    cross-builds. See §7.9.0.
+15. **C++20**: bump the global `CMAKE_CXX_STANDARD` to 20 in a separate commit.
+    Done in `c4310bf8b4`. See §7.9.0.
 
 ### 10.2 Remaining questions
 
-1. **Type-shape review**: do the data-oriented shapes in §7.9 look right, or
-   should the parser AST / expression representation be done differently?
-2. **First milestone scope**: is Step 0 (data-only DeRez scaffolding) the
-   desired first PR, or would you rather see the symbolic core and Rez port
-   first? The agreed order is Step 0 -> core/Rez -> typed DeRez.
-3. **Deferred features**: confirm that none of §2.9 needs to be in the first
-   milestone. `$$ResourceSize` is the only one used by our corpus outside
-   PICT (`Script.r`'s `KSWP`), and even that is not in our immediate samples.
+All previously listed questions are now resolved:
+
+1. **Type-shape review**: confirmed; the data-oriented shapes in §7.9 are
+   accepted.
+2. **First milestone scope**: confirmed: Step 0 (data-only DeRez scaffolding),
+   then the shared core/Rez port, then typed DeRez.
+3. **Deferred features**: confirmed; none of §2.9 needs to be in the first
+   milestone.
+
+Remaining implementation gaps are listed in §10.3; there are no open product
+or architecture questions.
 
 ### 10.3 Additional gaps not yet phrased as questions
 
@@ -2489,8 +2504,6 @@ These are not in §10.2 but should be settled before or during the core work.
    items into array elements using the recorded delimiters, including
    variable-arity elements, nested arrays, and all-constant/empty elements.
    This is a prerequisite for full Rez correctness, not just DeRez.
-5. **C++20 CMake mechanism**: host-only `set(CMAKE_CXX_STANDARD 20)` vs.
-   `target_compile_features`; confirm the minimum host compiler baseline.
 
 **Before typed DeRez (not needed for Step 0 or the Rez core)**
 
@@ -2515,8 +2528,12 @@ These are not in §10.2 but should be settled before or during the core work.
 
 **Process / verification**
 
-12. **Sample-file normalisation** to Apple syntax is decided but not yet
-    applied (top-level semicolons -> commas). Needed for differential tests.
+12. **Sample-file normalisation** to Apple syntax is **done** in
+    `0d1a863613`: only top-level item separators in
+    `LaunchAPPL/Server/LaunchAPPLServer.r` and `Samples/WDEF/wdefshell.r`
+    needed changing (semicolons -> commas); array-element semicolons are
+    Apple-compatible and were left alone. Our Rez produces byte-identical
+    output before/after, and Apple Rez compiles all sample `.r` files.
 13. **Issue #250 stopgap**: decide whether to patch the current two-pass Rez
     before the rewrite lands, or leave the issue open until the new core.
 14. **Untested Apple behavior**: `$$ResourceSize` semantics are from the
