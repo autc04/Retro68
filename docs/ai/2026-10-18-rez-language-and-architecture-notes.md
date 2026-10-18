@@ -1653,17 +1653,164 @@ The following is a starting point, not a final API. The intent is to keep the
 new core small and inspectable and to separate the essential rewrite from the
 "nice-to-have" language coverage.
 
-#### 7.9.1 Arenas and IDs instead of `shared_ptr` trees
+#### 7.9.0 Language standard: C++20 for host tools
 
-Use index-based arenas. This avoids ownership cycles (symbols refer to symbols,
-layout nodes refer to nodes), makes dumping/inspection trivial, and is more
-cache-friendly:
+Wolfgang has approved bumping the requirement to **C++20 for the host-side
+tools** (Rez/DeRez). Important caveat: do **not** simply change the global
+`CMAKE_CXX_STANDARD` in the root `CMakeLists.txt`. The same root file builds
+the 68K/PPC target code when `CMAKE_SYSTEM_NAME MATCHES Retro.*`, using old
+cross-compilers (GCC 4.9/6.3/...), which do not support C++20. Scope the
+standard to the host branch (the `else()` branch in `CMakeLists.txt`) or to the
+Rez/DeRez targets with `target_compile_features(... cxx_std_20)`.
+
+C++20 features worth using:
+
+- defaulted `operator<=>` (plus defaulted `operator==`) for strong IDs;
+- concepts/`requires` to keep arena/ID helpers type-safe;
+- `[[nodiscard]]`, `constexpr`, `std::span` for ranges where useful;
+- designated initializers for the data-oriented structs (where readable).
+
+Avoid depending on `std::format` unless the host compiler baseline is checked;
+a small `operator<<`/`std::ostream` helper is enough for diagnostics. The
+current host build here uses GCC 14, but macOS/Clang users may be older.
+
+#### 7.9.1 Arenas and non-interconvertible IDs
+
+Plain `using ExprId = uint32_t;` etc. is a bug magnet: all IDs are silently
+interchangeable. Use a **tagged strong ID** so mixing them is a compile error,
+while keeping zero runtime overhead:
 
 ```cpp
-using ExprId = uint32_t;   // index into ExprArena
-using SymId  = uint32_t;   // index into SymTable
-using NodeId = uint32_t;   // index into LayoutArena
+#include <cstdint>
+#include <functional>
+
+template<class Tag>
+struct Id {
+    using Rep = std::uint32_t;
+    static constexpr Rep invalidRep = ~Rep{0};
+
+    Rep value = invalidRep;
+
+    constexpr Id() = default;
+    constexpr explicit Id(Rep v) : value(v) {}
+
+    constexpr bool valid() const { return value != invalidRep; }
+
+    friend constexpr bool operator==(Id, Id) = default;   // C++20
+    friend constexpr auto operator<=>(Id, Id) = default;  // C++20
+};
+
+struct ExprTag; struct SymTag; struct NodeTag; struct FieldTag; struct DataTag;
+using ExprId  = Id<ExprTag>;
+using SymId   = Id<SymTag>;
+using NodeId  = Id<NodeTag>;
+using FieldId = Id<FieldTag>;
+using DataId  = Id<DataTag>;
 ```
+
+Key properties:
+
+- The constructor is `explicit`; there is no `operator uint32_t()`. You cannot
+  accidentally pass an `int` or a different ID type.
+- `Arena<ExprTag, Expr>::operator[]` takes `ExprId`, so `exprs[symId]` does not
+  compile. Only an explicit `static_cast` (which is greppable) bypasses this.
+- IDs are trivially copyable and standard-layout. `Id{}` means "invalid"; use
+  `valid()` or `std::optional<Id<...>>` for optional references.
+- Add a `std::hash<Id<Tag>>` specialization if IDs are used as keys, and an
+  `operator<<` that prints e.g. `Node#3` for diagnostics.
+
+Arena pattern:
+
+```cpp
+template<class Tag, class T>
+class Arena {
+public:
+    using IdType = Id<Tag>;
+
+    IdType add(T value) {
+        IdType id{static_cast<std::uint32_t>(items_.size())};
+        items_.push_back(std::move(value));
+        return id;
+    }
+
+    T& operator[](IdType id) {
+        assert(id.valid() && id.value < items_.size());
+        return items_[id.value];
+    }
+    const T& operator[](IdType id) const {
+        assert(id.valid() && id.value < items_.size());
+        return items_[id.value];
+    }
+
+    std::uint32_t size() const { return static_cast<std::uint32_t>(items_.size()); }
+
+    // Iteration must yield typed IDs, not indices.
+    template<class F>
+    void forEach(F&& f) {
+        for (std::uint32_t i = 0; i < items_.size(); ++i)
+            f(IdType{i}, items_[i]);
+    }
+
+private:
+    std::vector<T> items_;
+};
+```
+
+Do **not** provide `operator[](std::size_t)` on the arena; that reintroduces
+the mixing bug. If a raw index is genuinely needed, make the caller construct
+`IdType{i}` explicitly.
+
+#### 7.9.1.1 Following IDs and building trees
+
+- Following an ID is just `arena[id]`; the typed ID selects the right arena at
+  compile time.
+- **Build children before parents (post-order)** and store a typed range:
+  ```cpp
+  template<class IdT>
+  struct Range {
+      IdT first{};
+      std::uint32_t count = 0;
+
+      bool empty() const { return count == 0; }
+      IdT operator[](std::uint32_t i) const {
+          return IdT{static_cast<std::uint32_t>(first.value + i)};
+      }
+  };
+
+  using NodeRange = Range<NodeId>;
+  using FieldRange = Range<FieldId>;
+  ```
+  A `Range` is not an `Id`, so it cannot be passed where an ID is expected.
+  Children are contiguous in the arena:
+  ```cpp
+  auto first = nodes.size();
+  for (child : children) build(child);
+  auto count = nodes.size() - first;
+  return nodes.add(Node{..., NodeRange{NodeId{first}, count}});
+  ```
+- If a forward reference is unavoidable, either build in two phases or add
+  `reserve()`/`set()` to the arena:
+  ```cpp
+  IdType reserve() {
+      IdType id{static_cast<std::uint32_t>(items_.size())};
+      items_.emplace_back();       // requires default-constructible T
+      return id;
+  }
+  ```
+  Prefer two-phase construction; `reserve` is easy to misuse.
+- IDs are stable across `std::vector` reallocation because they are indices,
+  but **references/pointers into the arena are not**. Always store IDs.
+- Strong tags prevent mixing *kinds* of IDs, not *instances*: a `NodeId` from
+  one `ResourceInstance` can still accidentally index another. Keep arenas
+  inside `ResourceInstance` and do not expose IDs across instances. If that
+  becomes a practical concern, add a debug-only instance/generation field to
+  the handle. Generational handles are only necessary if arena slots are
+  reused; our arenas are append-only per resource.
+
+Alternative: `enum class NodeId : std::uint32_t {};` is also non-interconvertible
+and zero-overhead, but requires casts for indexing/arithmetic and cannot carry
+member helpers. The tagged `Id<Tag>` template is more ergonomic and is the
+recommended pattern here.
 
 #### 7.9.2 Expressions
 
@@ -1688,7 +1835,7 @@ struct Expr {
     std::string text;           // for StringLit / Identifier / file name
 };
 
-struct ExprArena { std::vector<Expr> exprs; };
+using ExprArena = Arena<ExprTag, Expr>;
 ```
 
 This replaces the `Expression` class hierarchy. Evaluation is a free function
@@ -1701,8 +1848,6 @@ arena**, not by nested `std::vector<Field>` members. This avoids the classic
 recursive-`std::variant` incomplete-type problem and keeps the AST compact.
 
 ```cpp
-struct FieldRange { uint32_t first = 0, count = 0; };  // into FieldArena
-
 enum class SimpleType {
     Boolean, Bitstring, Byte, Integer, Longint, Char,
     Pstring, Wstring, CString, String, HexString,
@@ -1737,7 +1882,7 @@ struct AlignField { FillUnit unit; SourceLocation loc; };
 
 using Field = std::variant<SimpleField, ArrayField, SwitchField,
                            LabelField, FillField, AlignField>;
-struct FieldArena { std::vector<Field> fields; };
+using FieldArena = Arena<FieldTag, Field>;
 struct TypeDefinition { FieldRange fields; };
 ```
 
@@ -1796,7 +1941,7 @@ struct Sym {
     SourceLocation loc;
 };
 
-struct SymTable { std::vector<Sym> syms; };
+struct SymTable { Arena<SymTag, Sym> syms; };
 ```
 
 `Computation` is a `std::variant` of small structs (`Constant`, `Add`, `Label`,
@@ -1813,11 +1958,11 @@ struct Node {
     NodeKind kind;
     SymId size;                        // the only independent layout quantity
     // position/start is derived from anchors + prefix sums, not stored here
-    std::vector<NodeId> children;
+    NodeRange children;                // contiguous post-order child range
     // field-specific indices/ids: value sym, width sym, element nodes, etc.
 };
 
-struct LayoutArena { std::vector<Node> nodes; };
+using LayoutArena = Arena<NodeTag, Node>;
 ```
 
 Positions are represented as `Position` terms, not as integers or as stored
@@ -2295,6 +2440,9 @@ solver itself is postponed; `data` is the correct fallback until then).
 14. **DeRez equation-solving mechanism is postponed**. The intended starting
     point is bounded trial/search (which matches observed Apple behavior);
     the exact solver design can wait until typed DeRez begins.
+15. **C++20 is allowed for host tools** (Rez/DeRez). Scope it to the host
+    branch / Rez targets; do not raise the global standard used by the 68K/PPC
+    cross-builds. See §7.9.0.
 
 ### 10.2 Remaining questions
 
