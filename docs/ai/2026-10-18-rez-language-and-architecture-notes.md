@@ -1063,10 +1063,12 @@ Both directions need:
 6. **Deterministic diagnostics and hard bounds.** Reject negative/huge sizes
    with a source location; never allocate based on an unresolved/0 value.
 7. **Round-trip validation** for DeRez, with a `data` fallback.
-8. **Label differences as equations.** Positions are symbolic; the implicit
-   begin/end-of-resource labels are known; an array extent is a label
-   difference; `$$CountOf` and computed fields constrain that difference. The
-   same equations explain both directions and replace the notion of "passes".
+8. **Positions are derived; sizes are primary.** Each node has one symbolic
+   size. Positions are prefix sums of sizes anchored at either end. The
+   implicit begin/end-of-resource anchors are both known in DeRez, so an
+   array extent (a label difference) can be constrained from either direction;
+   `$$CountOf` and computed fields provide the equations. This is the bridge
+   between Rez and DeRez and replaces the notion of "passes".
 
 A fixed number of passes is fundamentally the wrong control structure. A
 dependency graph makes the number of passes irrelevant: dependencies are
@@ -1201,42 +1203,98 @@ existing expression AST, but every integer is forced through `Sym`:
 ```cpp
 struct LayoutNode {
     SourceLocation loc;
-    Sym start;                    // bit offset from resource start
-    Sym size;                     // bit size
+    SymId size;                   // the only independent layout quantity
+    // No SymId start: positions are derived (prefix sums / anchors).
     virtual void emit(BitWriter&, EvalCtx&) = 0;
 };
 
 struct Concat : LayoutNode {              // field list / array element
-    std::vector<NodePtr> children;        // fields, labels, nested arrays
-    // start(child[i+1]) = start(child[i]) + size(child[i])
+    std::vector<NodeId> children;         // fields, labels, nested arrays
+    // start(c_i) = start(this) + sum_{j<i} size(c_j)
 };
 
 struct Field : LayoutNode {               // one simple field
     FieldKind kind;                       // int/bitstring/string/...
-    int widthBits;                        // fixed or symbolic via Sym
-    Sym value;                            // int or string
-    StringInfo string;                    // kind, declared length Sym, content
+    SymId width;                          // fixed or symbolic
+    SymId value;                          // int or string
+    StringInfo string;                    // kind, declared length, content
 };
 
 struct Repeat : LayoutNode {              // array
     std::string name;                     // may be empty
-    std::optional<Sym*> declaredCount;
-    std::vector<NodePtr> elements;        // each a Concat
-    Sym count;                            // structural count (Rez)
+    std::optional<SymId> declaredCount;
+    std::vector<NodeId> elements;         // each a Concat
+    SymId count;                          // structural count (Rez)
 };
 
 struct Choice : LayoutNode {              // switch
     std::string tag;
-    NodePtr selectedCase;
+    NodeId selectedCase;
 };
 
 struct Align : LayoutNode { int boundaryBits; };
-struct Fill  : LayoutNode { int bits; };
+struct Fill  : LayoutNode { SymId bits; };
 ```
 
-Labels do not need to be nodes; each `Concat` can store a
-`vector<(name, positionSym)>` or a global map can be filled during
-instantiation.
+#### 7.3.1 Positions are derived, not independent
+
+Your intuition is correct: **`start` should not be a symbolic variable stored
+on every node.** Each node has exactly one independent layout quantity, its
+symbolic `size` (in bits). Positions are terms built from sizes:
+
+- Two implicit anchors: `RootStart = 0` (known in both directions) and
+  `RootEnd = resourceBits` (known in DeRez; in Rez it is whatever the total
+  size resolves to).
+- A node occupies a range `[start, end)`, with `end = start + size`.
+- For a sequence with children `c_0..c_{n-1}`:
+  ```
+  start(c_0)   = start(sequence)
+  start(c_i)   = start(c_{i-1}) + size(c_{i-1})
+  end(sequence) = end(c_{n-1})
+  ```
+  Equivalently, `start(c_i) = start(sequence) + sum_{j<i} size(c_j)`.
+- If a sequence is the first child of its parent, its start inherits the
+  parent's start; if it is the last child, its end inherits the parent's end.
+  The prefix-sum relation is unchanged; only which anchor is initially known
+  differs. The backward form is the mirror image:
+  ```
+  end(c_i) = end(sequence) - sum_{j>i} size(c_j)
+  ```
+- A label is a **position term** (an anchor plus a prefix sum), not a stored
+  integer. `peek` consumes such a term. `align` is a function of the term.
+- `size` can be solved from either side:
+  `size(node) = end(node) - start(node)`. If the end is anchored (e.g. the
+  node extends to the resource end), the size is solved backwards; if the
+  start is anchored, forwards. These are the same equation, so the model is
+  symmetric in start and end.
+
+Why this matters for DeRez: both `RootStart` and `RootEnd` are known, so a
+structure that extends to the end of the resource can be decoded from the
+end backwards. For example, in EVIL (§5.6) the array's start is fixed by the
+trailing `SomeLabel` value, while its end is fixed by the resource end (or by
+the next field); the two anchors meet and determine the count. A start-only
+model would have to guess or fall back to `data`.
+
+The earlier sketch's `Sym start` was a memoized convenience, not a source of
+truth. Keeping it as an independent symbol would duplicate information and
+risk inconsistency (exactly the failure mode of the current two-pass engine).
+Implementation plan:
+
+- Store `SymId size` per node.
+- Compute positions on demand as prefix sums and memoize them (a cache, not a
+  second source of truth).
+- Keep a table of known anchors/equations; a range may be constrained from
+  either end.
+- In a data-oriented arena, store a child range plus either a parent/index or
+  enough structure to compute the prefix sum efficiently.
+
+```cpp
+// Derived position of child i of a sequence (memoized prefix sum).
+SymId startOf(NodeId parent, size_t i);
+SymId sizeOf(NodeId n);
+```
+
+Label position = `startOf(sequence, indexAfterTheLabelField)`.
 
 Instantiation (Rez) is a recursive walk of schema × data tree:
 
@@ -1262,20 +1320,16 @@ Sizes:
   declared length forces it.
 - `Repeat`: sum of element sizes.
 - `Concat`: sum of children.
-- `Align`: `(-start) mod boundary` (in bits), computed lazily from the start
-  symbol.
+- `Align`: padding to the next boundary, computed from the derived start
+  position (`(boundary - start % boundary) % boundary`).
 
-A clean way to evaluate position/size lazily:
+A clean way to evaluate the derived positions lazily:
 
 ```cpp
-// start(child_i) = start(parent) + sum(size(child_j), j<i)
-Sym& startOf(Concat& c, size_t i) {
-    return makePrefixSumSymbol(c.start, i, [&]{ return c.children; });
-}
+// start(c_i) = start(parent) + sum_{j<i} size(c_j), memoized
+SymId startOf(NodeId parent, size_t i);
 
-Sym& sizeOf(Concat& c) {
-    return makeSumSymbol(c.children);   // forces sizes
-}
+SymId sizeOf(NodeId n);
 ```
 
 Label position = `startOf(concat, indexAfterLabelField)`.
@@ -1757,14 +1811,42 @@ enum class NodeKind { Sequence, IntField, StringField, Array, Switch, Fill, Alig
 
 struct Node {
     NodeKind kind;
-    SymId start;                       // bit offset
-    SymId size;                        // bit size
+    SymId size;                        // the only independent layout quantity
+    // position/start is derived from anchors + prefix sums, not stored here
     std::vector<NodeId> children;
     // field-specific indices/ids: value sym, width sym, element nodes, etc.
 };
 
 struct LayoutArena { std::vector<Node> nodes; };
 ```
+
+Positions are represented as `Position` terms, not as integers or as stored
+node fields:
+
+```cpp
+enum class Anchor { RootStart, RootEnd, NodeStart, NodeEnd, Label };
+struct Position {
+    Anchor anchor;
+    NodeId node = noNode;              // for NodeStart/NodeEnd
+    LabelKey label;                    // for Label
+    // plus an optional prefix-sum offset (or keep it as a separate SymId)
+    SymId offset = noSym;
+};
+```
+
+The position relations are added to the same dependency graph:
+
+```
+start(root)   = RootStart (0)
+end(root)     = RootEnd   (resourceBits; known in DeRez)
+end(n)        = start(n) + size(n)
+start(c_i)    = start(sequence) + sum_{j<i} size(c_j)
+```
+
+Storing `size` only and deriving positions makes the model end-anchored as
+well as start-anchored: a node whose end is `RootEnd` (or whose end equals a
+known following label) can be solved backwards. That is what the DeRez
+symmetry requires.
 
 All of this can live in one `ResourceInstance` object:
 
@@ -1774,7 +1856,9 @@ struct ResourceInstance {
     SymTable syms;
     LayoutArena nodes;
     NodeId root;
-    std::map<LabelKey, SymId> labels;
+    SymId rootSize;                    // end(root) = start(root) + rootSize
+    SymId rootEnd;                     // known in DeRez; solved in Rez
+    std::map<LabelKey, Position> labels;
     std::map<ArrayKey, SymId> counts;
     std::map<ArrayKey, int> indices;
 };
