@@ -1556,6 +1556,16 @@ This is the key idea for a DeRez that is *better* than Apple's:
   isolation; fall back to `data` (Apple does the same; see §9.4).
 - Post-array equations are checked after the array is decoded; if they fail,
   backtrack/choose another extent.
+- **Read equations without decoding the whole prefix/suffix.** If a leaf
+  field's position is determined by an anchor, read its bits directly from the
+  blob. For example, a trailing integer is the last field, so its position is
+  `RootEnd - size(field)`; peek those bits before decoding the variable-length
+  string/array. This is how EVIL is solved: read the trailing `SomeLabel` value
+  (`8N`) from the end, solve for N, then decode the string and array from the
+  start. A pre-array count field anchored to the start works the same way.
+  This "anchored peek" is a required DeRez capability, not an optimization;
+  without it, equations that need a field on the other side of an unknown-size
+  region cannot be evaluated.
 
 This model explains both observed Apple behaviors and the old `lb1`/`lb6`
 failures: Apple solves pre-array `$$CountOf` equations but not pre-array
@@ -1652,6 +1662,11 @@ Wolfgang prefers a data-oriented design, with a review of the concrete shapes.
 The following is a starting point, not a final API. The intent is to keep the
 new core small and inspectable and to separate the essential rewrite from the
 "nice-to-have" language coverage.
+
+Note: §7.2/§7.3 use virtual classes and `std::function` for exposition. The
+intended implementation is the data-oriented variant in this section
+(`std::variant` nodes/computations, arenas, typed IDs); where they differ,
+§7.9 wins.
 
 #### 7.9.0 Language standard: C++20 for host tools
 
@@ -2334,8 +2349,8 @@ count. Two unknowns in one equation are not solved.
 | Post-array `array A {pstring;}; integer=$$CountOf(A)-1; integer=0;` | parsed (3 pstrings) |
 
 Apple can use post-array information and pre-array `$$CountOf` equations, but
-not pre-array general forward-label equations. Our graph-based design can
-cover the latter too (open question §10.2.2).
+not pre-array general forward-label equations. Our graph-based design will
+cover the latter too (decision §10.1.3).
 
 #### 9.4.8 Open-ended arrays
 
@@ -2454,6 +2469,63 @@ solver itself is postponed; `data` is the correct fallback until then).
 3. **Deferred features**: confirm that none of §2.9 needs to be in the first
    milestone. `$$ResourceSize` is the only one used by our corpus outside
    PICT (`Script.r`'s `KSWP`), and even that is not in our immediate samples.
+
+### 10.3 Additional gaps not yet phrased as questions
+
+These are not in §10.2 but should be settled before or during the core work.
+
+**Before starting the core (higher priority)**
+
+1. **Evaluation/error model**: exceptions vs. `Result`/`Expected`; how to
+   collect multiple diagnostics and continue; how cycle chains are reported.
+   The current notes sketch lazy forcing with exceptions but do not choose.
+2. **Final `Computation` shape**: the notes list examples (`Constant`, `Add`,
+   `Label`, `CountOf`, `Peek`, ...) but not the complete variant, nor exactly
+   how `deps` are recorded (explicitly vs. implicitly by forcing).
+3. **Position/anchor API**: finalize the `Position` term type and the
+   anchored-peek interface (§7.3.1, §7.7.1). Validate it on EVIL and on
+   pre/post-array equations before committing to it.
+4. **Parser element grouping**: the exact algorithm for splitting resource-body
+   items into array elements using the recorded delimiters, including
+   variable-arity elements, nested arrays, and all-constant/empty elements.
+   This is a prerequisite for full Rez correctness, not just DeRez.
+5. **C++20 CMake mechanism**: host-only `set(CMAKE_CXX_STANDARD 20)` vs.
+   `target_compile_features`; confirm the minimum host compiler baseline.
+
+**Before typed DeRez (not needed for Step 0 or the Rez core)**
+
+6. **Equation-solving interface**: how equations are registered against the
+   symbol table, how anchored peeks supply observed values, how candidate
+   counts/extents are bounded, and how failure/ambiguity falls back to `data`.
+   The mechanism is explicitly postponed (§10.1.14).
+7. **Out-of-order assembly**: the decoder may read trailing fields first
+   (anchored peek) but must emit the data tree in source order. Define the
+   mechanics (deferred nodes, patching, or a two-phase decode).
+8. **Preprocessor DeRez mode**: define `rez`/`derez` (case-insensitively, or
+   both spellings) and the `#if derez` branch. Needed for `icns` and PICT
+   typed decompilation; not needed for data-only DeRez.
+9. **Feature dependencies for specific types**: `cstring` (Components/Cmdo),
+   comparisons `<`/`>=` and `$$PackedSize` (PICT), `$$ResourceSize` (KSWP).
+   These are deferred, but they cap typed DeRez coverage.
+10. **Nested-array keys**: finalize `ArrayKey`/`LabelKey` (name + subscript
+    path) and the `$$CountOf`/`$$ArrayIndex` context rules for nested arrays
+    (FOND is the stress case).
+11. **Open-ended array policy**: define the backtracking bounds, ambiguity
+    handling, and when to give up in favor of `data`.
+
+**Process / verification**
+
+12. **Sample-file normalisation** to Apple syntax is decided but not yet
+    applied (top-level semicolons -> commas). Needed for differential tests.
+13. **Issue #250 stopgap**: decide whether to patch the current two-pass Rez
+    before the rewrite lands, or leave the issue open until the new core.
+14. **Untested Apple behavior**: `$$ResourceSize` semantics are from the
+    `Script.r` comment only; `$$PackedSize`, `$$Resource`, `$$Format`, and
+    `include`/`read`/`change`/`delete` have not been exercised on the emulator.
+15. **Typed-DeRez validation**: Apple behavior is characterised only on
+    synthetic cases and FONT/MENU; FOND, cfrg, icns, PICT, and the
+    pre-array-label-difference improvement are unvalidated by an
+    implementation.
 
 ---
 
