@@ -196,7 +196,9 @@ type_definition	: "type" type_spec
 				;
 
 %type <ResType> res_type;
-res_type : CHARLIT { $$ = ResType($1); } ;
+res_type : CHARLIT { $$ = ResType($1); }
+         | INTLIT  { $$ = ResType($1); }
+         ;
 
 %type <TypeSpec> type_spec;
 type_spec : res_type { $$ = TypeSpec($res_type); }
@@ -479,6 +481,11 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 						{
 							$$ = $1;
 							$$.name() = $3->evaluateString(nullptr);
+						}
+					| resource_attributes "," INTLIT
+						{
+							$$ = $1;
+							$$.attr() |= $INTLIT;
 						}
 					;
 

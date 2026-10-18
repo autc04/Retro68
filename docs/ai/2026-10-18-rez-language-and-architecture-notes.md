@@ -1638,7 +1638,50 @@ This gives us an end-to-end DeRez harness, a golden-test generator, and a
 correct fallback for every later typed case. Then typed decompilation is
 added per schema, with `data` emitted whenever decoding fails or is ambiguous.
 
-Formatting output:
+#### Step 0 implementation status
+
+**Implemented** (2026-10-19) in `Rez/DeRez.cc`:
+
+- `DeRez [options] resource-file` reads via `ResourceFile` (autodetect: raw
+  resource forks, AppleSingle/AppleDouble, MacBinary, etc.) and writes to
+  stdout or `-o file`.
+- Output is one `data 'TYPE' (id [, "name"] [, attrs]) { $"..." };` per
+  resource. Long data is split into 16-byte hex lines; empty data is `{ }`.
+- Resource names are escaped (`"`, backslash, control/high-bit bytes use
+  `\0xXX`), so arbitrary Pascal-string names round-trip.
+- Attributes are printed as a single numeric literal (e.g. `0x20`), not as
+  keywords. This preserves every bit, including reserved bits 0x01/0x80.
+- Type codes are printed as char literals when all four bytes are printable
+  ASCII, otherwise as a numeric literal (e.g. `0x80000001`).
+
+Two small Rez parser extensions were needed for the round-trip contract:
+
+- `res_type` accepts `INTLIT` as well as `CHARLIT`, so numeric type codes can
+  be recompiled.
+- `resource_attributes` accepts `INTLIT`, OR-ing the value into the attribute
+  byte, so numeric attributes can be recompiled.
+
+Regression test: `Rez/Test/DeRezRoundTrip.cmake` (CTest name
+`DeRezRoundTrip`) compiles `Rez/Test/DeRezRoundTrip.r`, DeRezzes it, recompiles
+the output, DeRezzes again, and compares the two texts. The fixture covers
+printable/numeric type codes, high-bit type codes, names with quotes /
+backslashes / high-bit bytes, numeric attributes including 0x81, empty data,
+and a negative ID. Manual round-trips also succeeded for the built
+`dialog.r.rsrc.bin`, `WDEF`, `wdefshell.r`, `LauncherIcon.r` and
+`HelloWorld.APPL` resources.
+
+Apple compatibility: the Step 0 output was also fed to Apple Rez on the
+emulator (both the edge-case fixture and the full `dialog.r` resource set).
+Apple accepts the numeric type codes and numeric attributes; it warns if
+reserved attribute bits (0x01/0x80) are set, but compiles successfully. Apple
+DeRez prints the same resources back (normalising numeric types to escaped char
+literals and attributes to `$81`-style literals), so the output is a useful
+differential-test artifact as well.
+
+Not yet implemented (deliberately): `-only`/`-skip`, typed decompilation, type
+files, and data-fork output. The output uses `data` statements only.
+
+Formatting output (for the later typed DeRez):
 
 - Emit `resource 'TYPE' (id, name?, attrs?) { ... };`.
 - Use named values when they match, numeric literals otherwise (respect
@@ -2147,9 +2190,10 @@ backward-looking, so this is rarely expensive.
 
 Agreed sequence (2026-10-18):
 
-1. **Step 0 — minimal DeRez scaffolding**: a new executable that emits only
-   `data` statements and round-trips byte-for-byte. This is independent of the
-   Rez rewrite and gives us a golden-test generator and a permanent fallback.
+1. **Step 0 — minimal DeRez scaffolding**: **done** (`Rez/DeRez.cc`,
+   `DeRezRoundTrip` CTest). It emits only `data` statements and round-trips
+   byte-for-byte. This is independent of the Rez rewrite and gives us a
+   golden-test generator and a permanent fallback.
 2. **Step 1 — shared symbolic core + Rez port**: keep the parser and schema
    AST (with the changes in §7.6), introduce the symbolic core, and port the
    compiler. Verify against the Apple-generated fixtures (§9.4) and our sample
@@ -2213,9 +2257,13 @@ once it is trusted.
 - Specific hard cases: FONT, FOND, MENU, DITL, cfrg, icns, PICT
   (`$$PackedSize`), INTL (long forward-label chains), `flac` (expected
   fallback), and the EVIL example (§5.6) as the target for equation solving.
-- **Data-only skeleton**: before typed decompilation, a test that runs DeRez
-  on every fixture and verifies `DeRez -> Rez` byte equality via `data`
-  statements alone.
+- **Data-only skeleton**: **implemented**. `Rez/Test/DeRezRoundTrip.cmake`
+  (CTest `DeRezRoundTrip`) compiles a fixture, DeRezzes it, recompiles the
+  output, DeRezzes again, and compares the texts. The fixture covers numeric
+  and high-bit type codes, escaped names, numeric attributes, empty data, and
+  negative IDs. Manual checks also round-tripped the built
+  `dialog.r.rsrc.bin`, `WDEF`, `wdefshell.r`, `LauncherIcon.r`, and
+  `HelloWorld.APPL` resources.
 
 ### 9.3 Tooling
 
@@ -2563,8 +2611,11 @@ Current implementation:
   array counts.
 - `Rez/ResSpec.h` — type/id/name/attrs.
 - `Rez/Rez.cc` — CLI and resource-file I/O.
+- `Rez/DeRez.cc` — Step 0 DeRez: data-only decompiler and round-trip output.
 - `ResourceFiles/*` — resource file reader/writer.
-- `Rez/Test/UnitTests.cc` — lexer + `BinaryOutput` tests only.
+- `Rez/Test/UnitTests.cc` — lexer + `BinaryOutput` tests.
+- `Rez/Test/DeRezRoundTrip.r`, `Rez/Test/DeRezRoundTrip.cmake` — data-only
+  round-trip fixture and CTest.
 
 Reference material:
 

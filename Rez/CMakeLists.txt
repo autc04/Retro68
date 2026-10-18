@@ -78,6 +78,12 @@ add_executable(Rez
     )
 target_link_libraries(Rez RezLib ResourceFiles Boost::wave Boost::filesystem Boost::thread Boost::regex Boost::program_options)
 
+add_executable(DeRez
+        DeRez.cc
+    )
+target_link_libraries(DeRez ResourceFiles Boost::program_options)
+
 install(TARGETS Rez RUNTIME DESTINATION bin)
+install(TARGETS DeRez RUNTIME DESTINATION bin)
 
 add_subdirectory(Test)
