@@ -7,8 +7,10 @@
 #include "RezParser.generated.hh"
 #include "ResourceCompiler.h"
 #include "RezWorld.h"
+#include "Core/Id.h"
 
 #include <iostream>
+#include <string>
 
 BOOST_AUTO_TEST_SUITE(LexSuite)
 
@@ -161,6 +163,71 @@ BOOST_AUTO_TEST_CASE(peek)
     BOOST_CHECK_EQUAL(out.peek(2,32), ('Hell' & 0x3FFFFFFF) << 2 | ('o' >> 6) );
 
     BOOST_CHECK_EQUAL(out.peek(4,3), 4);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(CoreSuite)
+
+struct TestTag;
+struct OtherTag;
+using TestId = rez::Id<TestTag>;
+using OtherId = rez::Id<OtherTag>;
+
+BOOST_AUTO_TEST_CASE(idIsTypedAndInvalidByDefault)
+{
+    TestId id;
+    BOOST_CHECK(!id.valid());
+
+    TestId one{1};
+    BOOST_CHECK(one.valid());
+    BOOST_CHECK_EQUAL(one.value, 1u);
+    BOOST_CHECK(one == TestId{1});
+    BOOST_CHECK(one != TestId{2});
+}
+
+BOOST_AUTO_TEST_CASE(arenaReturnsTypedIds)
+{
+    rez::Arena<TestTag, int> arena;
+    TestId a = arena.add(10);
+    TestId b = arena.add(20);
+
+    BOOST_CHECK_EQUAL(a.value, 0u);
+    BOOST_CHECK_EQUAL(b.value, 1u);
+    BOOST_CHECK_EQUAL(arena[a], 10);
+    BOOST_CHECK_EQUAL(arena[b], 20);
+    BOOST_CHECK_EQUAL(arena.size(), 2u);
+
+    int sum = 0;
+    arena.forEach([&](TestId id, int value) {
+        BOOST_CHECK(id.valid());
+        sum += value;
+    });
+    BOOST_CHECK_EQUAL(sum, 30);
+}
+
+BOOST_AUTO_TEST_CASE(arenaReserveAndSet)
+{
+    rez::Arena<TestTag, std::string> arena;
+    TestId a = arena.reserve();
+    TestId b = arena.add("second");
+    arena.set(a, "first");
+
+    BOOST_CHECK_EQUAL(arena[a], "first");
+    BOOST_CHECK_EQUAL(arena[b], "second");
+}
+
+BOOST_AUTO_TEST_CASE(rangeIndexesTypedIds)
+{
+    rez::Range<TestId> range{TestId{3}, 3};
+    BOOST_CHECK(!range.empty());
+    BOOST_CHECK_EQUAL(range[0].value, 3u);
+    BOOST_CHECK_EQUAL(range[1].value, 4u);
+    BOOST_CHECK_EQUAL(range[2].value, 5u);
+
+    rez::Range<TestId> empty;
+    BOOST_CHECK(empty.empty());
+    BOOST_CHECK(empty.count == 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

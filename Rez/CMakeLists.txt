@@ -69,6 +69,8 @@ add_library(RezLib
 
         ResSpec.h
 
+        Core/Id.h
+
         Diagnostic.h Diagnostic.cc
     )
 target_link_libraries(RezLib ResourceFiles Boost::wave Boost::filesystem Boost::thread Boost::regex Boost::program_options)
