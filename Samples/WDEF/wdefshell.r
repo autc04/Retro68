@@ -23,9 +23,9 @@
 #include "MacTypes.r"
 
 resource 'MENU' (128) {
-    128, textMenuProc;
-    allEnabled, enabled;
-    apple;
+    128, textMenuProc,
+    allEnabled, enabled,
+    apple,
     {
         "About WDEF Shell...", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;
@@ -33,9 +33,9 @@ resource 'MENU' (128) {
 };
 
 resource 'MENU' (129) {
-    129, textMenuProc;
-    allEnabled, enabled;
-    "File";
+    129, textMenuProc,
+    allEnabled, enabled,
+    "File",
     {
         "New Document Window", noIcon, "N", noMark, plain;
         "New Rounded Window", noIcon, "M", noMark, plain;
@@ -48,9 +48,9 @@ resource 'MENU' (129) {
 };
 
 resource 'MENU' (130) {
-    130, textMenuProc;
-    0, enabled;
-    "Edit";
+    130, textMenuProc,
+    0, enabled,
+    "Edit",
     {
         "Undo", noIcon, "Z", noMark, plain;
         "-", noIcon, noKey, noMark, plain;
@@ -83,10 +83,10 @@ data 'TEXT' (128) {
 };
 
 resource 'WIND' (128) {
-    {0, 0, 220, 320}, altDBoxProc;
-    invisible;
-    noGoAway;
-    0, "";
+    {0, 0, 220, 320}, altDBoxProc,
+    invisible,
+    noGoAway,
+    0, "",
     noAutoCenter;
 };
 

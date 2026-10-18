@@ -25,9 +25,9 @@
 #include "Dialogs.r"
 
 resource 'MENU' (128) {
-    128, textMenuProc;
-    allEnabled, enabled;
-    apple;
+    128, textMenuProc,
+    allEnabled, enabled,
+    apple,
     {
         "About LaunchAPPLServer...", noIcon, noKey, noMark, plain;
         "-", noIcon, noKey, noMark, plain;
@@ -35,9 +35,9 @@ resource 'MENU' (128) {
 };
 
 resource 'MENU' (129) {
-    129, textMenuProc;
-    allEnabled, enabled;
-    "File";
+    129, textMenuProc,
+    allEnabled, enabled,
+    "File",
     {
         "Close", noIcon, "W", noMark, plain;
         "-", noIcon, noKey, noMark, plain;
@@ -46,9 +46,9 @@ resource 'MENU' (129) {
 };
 
 resource 'MENU' (130) {
-    130, textMenuProc;
-    0, enabled;
-    "Edit";
+    130, textMenuProc,
+    0, enabled,
+    "Edit",
     {
         "Undo", noIcon, "Z", noMark, plain;
         "-", noIcon, noKey, noMark, plain;
@@ -60,9 +60,9 @@ resource 'MENU' (130) {
 };
 
 resource 'MENU' (131) {
-    131, textMenuProc;
-    allEnabled, enabled;
-    "Connection";
+    131, textMenuProc,
+    allEnabled, enabled,
+    "Connection",
     {
         "MacTCP", noIcon, noKey, noMark, plain;
         "OpenTransport TCP", noIcon, noKey, noMark, plain;
@@ -98,18 +98,18 @@ data 'TEXT' (128, purgeable) {
 };
 
 resource 'WIND' (128, "About") {
-    {0, 0, 242, 320}, noGrowDocProc;
-    invisible;
-    goAway;
-    0, "About LaunchAPPLServer";
+    {0, 0, 242, 320}, noGrowDocProc,
+    invisible,
+    goAway,
+    0, "About LaunchAPPLServer",
     noAutoCenter;
 };
 
 resource 'WIND' (129, "Main") {
-    {50, 10, 200, 400}, noGrowDocProc;
-    invisible;
-    noGoAway;
-    0, "Retro68 Application Launching Server";
+    {50, 10, 200, 400}, noGrowDocProc,
+    invisible,
+    noGoAway,
+    0, "Retro68 Application Launching Server",
     centerMainScreen;
 };
 
