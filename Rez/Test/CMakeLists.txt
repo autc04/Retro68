@@ -21,6 +21,23 @@ add_test(NAME DeRezStep1
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/DeRezStep1
         -P ${CMAKE_CURRENT_SOURCE_DIR}/DeRezStep1.cmake)
 
+add_test(NAME Step1b
+    COMMAND ${CMAKE_COMMAND}
+        -DREZ=$<TARGET_FILE:Rez>
+        -DDEREZ=$<TARGET_FILE:DeRez>
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/Step1b.r
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/Step1b
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/Step1b.cmake)
+
+add_test(NAME RIncludesParse
+    COMMAND ${CMAKE_COMMAND}
+        -DREZ=$<TARGET_FILE:Rez>
+        -DDEREZ=$<TARGET_FILE:DeRez>
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/DeRezRoundTrip.r
+        -DRINCLUDES=${CMAKE_INSTALL_PREFIX}/universal/RIncludes
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/RIncludesParse
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/RIncludesParse.cmake)
+
 add_test(NAME Issue250
     COMMAND ${CMAKE_COMMAND}
         -DREZ=$<TARGET_FILE:Rez>

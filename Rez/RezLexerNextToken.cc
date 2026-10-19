@@ -70,6 +70,24 @@ static int readCharLit(const char *str)
     return x;
 }
 
+static bool isAlternativeOperatorIdentifier(token_id id)
+{
+    // C++ alternative operator spellings are ordinary identifiers in Rez.
+    switch(id)
+    {
+        case T_AND_ALT:
+        case T_ANDAND_ALT:
+        case T_OR_ALT:
+        case T_OROR_ALT:
+        case T_XOR_ALT:
+        case T_NOT_ALT:
+        case T_COMPL_ALT:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static std::string readStringLit(const char *str)
 {
     const char *p = str + 1;
@@ -162,7 +180,7 @@ RezSymbol RezLexer::nextToken()
             {
                 return RezParser::make_STRINGLIT("Hello, world.", loc);
             }
-            else if(IS_CATEGORY(tok, IdentifierTokenType) || IS_CATEGORY(tok, KeywordTokenType) || IS_CATEGORY(tok, BoolLiteralTokenType))
+            else if(IS_CATEGORY(tok, IdentifierTokenType) || IS_CATEGORY(tok, KeywordTokenType) || IS_CATEGORY(tok, BoolLiteralTokenType) || isAlternativeOperatorIdentifier(token_id(tok)))
             {
                 typedef decltype(&RezParser::make_TYPE) memfun;
 #define KEYWORD(upper, lower) \
@@ -200,6 +218,7 @@ RezSymbol RezLexer::nextToken()
                     KEYWORD(LONGINT, "longint"),
                     KEYWORD(PSTRING, "pstring"),
                     KEYWORD(WSTRING, "wstring"),
+                    KEYWORD(CSTRING, "cstring"),
                     KEYWORD(STRING, "string"),
                     KEYWORD(POINT, "point"),
                     KEYWORD(RECT, "rect"),
@@ -212,6 +231,7 @@ RezSymbol RezLexer::nextToken()
                     KEYWORD(FUN_ARRAYINDEX, "$$arrayindex"),
                     KEYWORD(FUN_READ, "$$read"),
                     KEYWORD(FUN_BITFIELD, "$$bitfield"),
+                    KEYWORD(FUN_PACKEDSIZE, "$$packedsize"),
                     KEYWORD(FUN_WORD, "$$word"),
                     KEYWORD(FUN_BYTE, "$$byte"),
                     KEYWORD(FUN_LONG, "$$long"),
@@ -277,8 +297,13 @@ case T_ ## name: /*std::cout << #name << std::endl;*/ return RezParser::make_ ##
                     NOVAL_TOK(COLON);
                     NOVAL_TOK(SHIFTLEFT);
                     NOVAL_TOK(SHIFTRIGHT);
+                    NOVAL_TOK(LESS);
+                    NOVAL_TOK(LESSEQUAL);
+                    NOVAL_TOK(GREATER);
+                    NOVAL_TOK(GREATEREQUAL);
                     NOVAL_TOK(EQUAL);
                     NOVAL_TOK(NOTEQUAL);
+                    NOVAL_TOK(PERCENT);
                     NOVAL_TOK(AND);
                     NOVAL_TOK(OR);
                     NOVAL_TOK(XOR);

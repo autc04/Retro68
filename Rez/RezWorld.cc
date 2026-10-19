@@ -30,6 +30,10 @@ int applyBinary(rez::BinOp op, int a, int b, RezWorld& world, yy::location loc)
         case rez::BinOp::Shr: return static_cast<std::int32_t>(ua >> b);
         case rez::BinOp::Eq:  return a == b;
         case rez::BinOp::Ne:  return a != b;
+        case rez::BinOp::Lt:  return a < b;
+        case rez::BinOp::Le:  return a <= b;
+        case rez::BinOp::Gt:  return a > b;
+        case rez::BinOp::Ge:  return a >= b;
         case rez::BinOp::Add: return static_cast<std::int32_t>(ua + ub);
         case rez::BinOp::Sub: return static_cast<std::int32_t>(ua - ub);
         case rez::BinOp::Mul: return static_cast<std::int32_t>(ua * ub);
@@ -41,6 +45,14 @@ int applyBinary(rez::BinOp op, int a, int b, RezWorld& world, yy::location loc)
                 return 0;
             }
             return a / b;
+        case rez::BinOp::Mod:
+            if(b == 0)
+            {
+                world.problem(Diagnostic(Diagnostic::error,
+                                         "division by zero", loc));
+                return 0;
+            }
+            return a % b;
         case rez::BinOp::Concat:
             break;
     }
@@ -206,6 +218,16 @@ rez::ExprId RezWorld::addReadExpr(rez::ExprId filename, yy::location loc)
     e.kind = rez::ExprKind::ReadFile;
     e.loc = std::move(loc);
     e.args = {filename};
+    return addExpr(std::move(e));
+}
+
+rez::ExprId RezWorld::addPackedSizeExpr(rez::ExprId start, rez::ExprId rowBytes,
+                                        rez::ExprId rowCount, yy::location loc)
+{
+    rez::Expr e;
+    e.kind = rez::ExprKind::PackedSize;
+    e.loc = std::move(loc);
+    e.args = {start, rowBytes, rowCount};
     return addExpr(std::move(e));
 }
 

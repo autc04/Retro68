@@ -33,8 +33,13 @@
 %token COLON ":";
 %token SHIFTLEFT "<<";
 %token SHIFTRIGHT ">>";
+%token LESS "<";
+%token LESSEQUAL "<=";
+%token GREATER ">";
+%token GREATEREQUAL ">=";
 %token EQUAL "==";
 %token NOTEQUAL "!=";
+%token PERCENT "%";
 %token AND "&";
 %token OR "|";
 %token XOR "^";
@@ -74,6 +79,7 @@
 %token LONGINT "longint";
 %token PSTRING "pstring";
 %token WSTRING "wstring";
+%token CSTRING "cstring";
 %token STRING "string";
 %token POINT "point";
 %token RECT "rect";
@@ -86,6 +92,7 @@
 %token FUN_WORD "$$word";
 %token FUN_BYTE "$$byte";
 %token FUN_LONG "$$long";
+%token FUN_PACKEDSIZE "$$packedsize";
 
 %param { RezLexer& lexer }
 %param { RezWorld& world }
@@ -193,7 +200,7 @@ type_spec : res_type { $$ = TypeSpec($res_type); }
 		  ;
 
 field_definitions	: %empty
-					| field_definitions IDENTIFIER ":" { world.addLabelToCurrent($2, @2); }
+					| field_definitions identifier ":" { world.addLabelToCurrent($2, @2); }
 					| field_definitions ";"
 					| field_definitions field_definition ";" { world.addFieldToCurrent($2); }
 					;
@@ -217,19 +224,19 @@ simple_field_definition:
 		$$->value = $4;
 		$$->loc = @1;
 	}
-	| simple_field_definition IDENTIFIER
+	| simple_field_definition identifier
 	{ $$ = $1; world.addNamedValue(*$$, $2); }
-	| simple_field_definition IDENTIFIER "=" value
+	| simple_field_definition identifier "=" value
 	{ $$ = $1; world.addNamedValue(*$$, $2, $4); }
-	| simple_field_definition "," IDENTIFIER
+	| simple_field_definition "," identifier
 	{ $$ = $1; world.addNamedValue(*$$, $3); }
-	| simple_field_definition "," IDENTIFIER "=" value
+	| simple_field_definition "," identifier "=" value
 	{ $$ = $1; world.addNamedValue(*$$, $3, $5); }
 	;
 
 %type <rez::ExprId> array_count array_count_opt value_spec_opt value;
 %type <rez::ExprId> expression expression1 expression2 ;
-%type <rez::ExprId> expression3 expression4 expression5 ;
+%type <rez::ExprId> expression3 expression3a expression4 expression5 ;
 %type <rez::ExprId> expression6 expression7 expression8;
 
 value_spec_opt	: %empty { $$ = rez::noExpr; } | "=" value { $$ = $2; } ;
@@ -244,6 +251,7 @@ simpletype	: "boolean"		{ $$ = rez::SimpleType::Boolean; }
 			| "char"		{ $$ = rez::SimpleType::Char; }
 			| "pstring" 	{ $$ = rez::SimpleType::PString; }
 			| "wstring"		{ $$ = rez::SimpleType::WString; }
+			| "cstring"		{ $$ = rez::SimpleType::CString; }
 			| "string"		{ $$ = rez::SimpleType::String; }
 			| "bitstring"	{ $$ = rez::SimpleType::BitString; }
 			;
@@ -276,7 +284,7 @@ array_count : "[" expression "]" { $$ = $2; }
 array_count_opt : %empty { $$ = rez::noExpr; } | array_count { $$ = $1; };
 
 %type <std::string> array_name_opt;
-array_name_opt : %empty { $$ = ""; } | IDENTIFIER { $$ = $1; } ;
+array_name_opt : %empty { $$ = ""; } | identifier { $$ = $1; } ;
 
 %type <bool> array_attributes;
 array_attributes: %empty { $$ = false; } | "wide" { $$ = true; } ;
@@ -305,7 +313,7 @@ switch_definition:
 
 switch_cases : %empty | switch_cases switch_case ;
 
-switch_case : "case" IDENTIFIER ":"
+switch_case : "case" case_tag ":"
 	{
 		world.beginCase();
 	}
@@ -333,9 +341,16 @@ expression2 : expression3	{ $$ = $1; }
 			| expression2 "|" expression3	{ $$ = world.addBinaryExpr(rez::BinOp::Or, $1, $3, @1); }
 			;
 
-expression3 : expression4	{ $$ = $1; }
-			| expression3 "==" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Eq, $1, $3, @1); }
-			| expression3 "!=" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Ne, $1, $3, @1); }
+expression3 : expression3a	{ $$ = $1; }
+			| expression3 "==" expression3a	{ $$ = world.addBinaryExpr(rez::BinOp::Eq, $1, $3, @1); }
+			| expression3 "!=" expression3a	{ $$ = world.addBinaryExpr(rez::BinOp::Ne, $1, $3, @1); }
+			;
+
+expression3a : expression4	{ $$ = $1; }
+			| expression3a "<" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Lt, $1, $3, @1); }
+			| expression3a "<=" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Le, $1, $3, @1); }
+			| expression3a ">" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Gt, $1, $3, @1); }
+			| expression3a ">=" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Ge, $1, $3, @1); }
 			;
 
 expression4 : expression5	{ $$ = $1; }
@@ -351,6 +366,7 @@ expression5 : expression6	{ $$ = $1; }
 expression6 : expression7	{ $$ = $1; }
 			| expression6 "*" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Mul, $1, $3, @1); }
 			| expression6 "/" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Div, $1, $3, @1); }
+			| expression6 "%" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Mod, $1, $3, @1); }
 			;
 expression7	: expression8		{ $$ = $1; }
 			| "-" expression7	{ $$ = world.addUnaryExpr(rez::UnOp::Neg, $2, @1); }
@@ -361,7 +377,7 @@ expression7	: expression8		{ $$ = $1; }
 expression8	: INTLIT	{ $$ = world.addIntExpr($1, @1); }
 			| CHARLIT	{ $$ = world.addIntExpr($1, @1); }
 
-			| identifier_expression	{ $$ = world.addIdentifierExpr($1); }
+			|	identifier_expression	{ $$ = world.addIdentifierExpr($1); }
 			| "(" expression ")"	{ $$ = $2; }
 
 			| "$$countof" "(" identifier_expression ")"
@@ -376,7 +392,51 @@ expression8	: INTLIT	{ $$ = world.addIntExpr($1, @1); }
 				{ $$ = world.addPeekExpr($3, world.addIntExpr(0, @1), world.addIntExpr(8, @1), @1); }
 			| "$$long" "(" expression ")"
 				{ $$ = world.addPeekExpr($3, world.addIntExpr(0, @1), world.addIntExpr(32, @1), @1); }
+			| "$$packedsize" "(" expression "," expression "," expression ")"
+				{ $$ = world.addPackedSizeExpr($3, $5, $7, @1); }
 			;
+
+%type <std::string> identifier case_tag;
+identifier : IDENTIFIER { $$ = $1; }
+           | "read" { $$ = "read"; }
+           | "include" { $$ = "include"; }
+           | "change" { $$ = "change"; }
+           | "delete" { $$ = "delete"; }
+           | "long" { $$ = "long"; }
+           ;
+
+case_tag : identifier { $$ = $1; }
+         | "type" { $$ = "type"; }
+         | "resource" { $$ = "resource"; }
+         | "data" { $$ = "data"; }
+         | "array" { $$ = "array"; }
+         | "switch" { $$ = "switch"; }
+         | "case" { $$ = "case"; }
+         | "as" { $$ = "as"; }
+         | "fill" { $$ = "fill"; }
+         | "align" { $$ = "align"; }
+         | "hex" { $$ = "hex"; }
+         | "key" { $$ = "key"; }
+         | "wide" { $$ = "wide"; }
+         | "literal" { $$ = "literal"; }
+         | "unsigned" { $$ = "unsigned"; }
+         | "binary" { $$ = "binary"; }
+         | "boolean" { $$ = "boolean"; }
+         | "bit" { $$ = "bit"; }
+         | "nibble" { $$ = "nibble"; }
+         | "byte" { $$ = "byte"; }
+         | "char" { $$ = "char"; }
+         | "word" { $$ = "word"; }
+         | "integer" { $$ = "integer"; }
+         | "longint" { $$ = "longint"; }
+         | "pstring" { $$ = "pstring"; }
+         | "wstring" { $$ = "wstring"; }
+         | "cstring" { $$ = "cstring"; }
+         | "string" { $$ = "string"; }
+         | "point" { $$ = "point"; }
+         | "rect" { $$ = "rect"; }
+         | "bitstring" { $$ = "bitstring"; }
+         ;
 
 %type <rez::IdentifierRef> identifier_expression;
 identifier_expression	: IDENTIFIER	{ $$ = rez::IdentifierRef{$1, {}, @1}; }
@@ -514,9 +574,9 @@ resource_item	: expression
 				| "{" resource_body "}"
 					{ $$ = rez::DataItem{rez::DataItemKind::Compound, rez::noExpr,
 										 world.addCompound($resource_body), "", rez::noData, @1}; }
-				| IDENTIFIER "{" resource_body "}"
+				|	case_tag "{" resource_body "}"
 					{ $$ = rez::DataItem{rez::DataItemKind::Case, rez::noExpr, rez::noData,
-										 $IDENTIFIER, world.addCompound($resource_body), @1}; }
+										 $case_tag, world.addCompound($resource_body), @1}; }
 				;
 
 

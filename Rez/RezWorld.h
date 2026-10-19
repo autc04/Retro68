@@ -61,6 +61,8 @@ public:
     rez::ExprId addPeekExpr(rez::ExprId address, rez::ExprId offset,
                             rez::ExprId width, yy::location loc);
     rez::ExprId addReadExpr(rez::ExprId filename, yy::location loc);
+    rez::ExprId addPackedSizeExpr(rez::ExprId start, rez::ExprId rowBytes,
+                                  rez::ExprId rowCount, yy::location loc);
     rez::ExprId addCompoundExpr(std::vector<rez::ExprId> items, yy::location loc);
 
     void beginFunctionCall(std::string name, yy::location loc);

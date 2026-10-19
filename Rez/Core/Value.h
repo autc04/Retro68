@@ -70,7 +70,9 @@ public:
 
 enum class BinOp
 {
-    Xor, Or, And, Shl, Shr, Eq, Ne, Add, Sub, Mul, Div, Concat
+    Xor, Or, And, Shl, Shr,
+    Eq, Ne, Lt, Le, Gt, Ge,
+    Add, Sub, Mul, Div, Mod, Concat
 };
 
 enum class UnOp
@@ -89,7 +91,8 @@ enum class ExprKind
     CountOf,
     ArrayIndex,
     Peek,
-    ReadFile
+    ReadFile,
+    PackedSize
 };
 
 struct Expr

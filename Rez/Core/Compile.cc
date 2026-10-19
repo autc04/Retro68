@@ -873,6 +873,10 @@ private:
                 return Value{static_cast<std::int32_t>(ux >> y)};
             case BinOp::Eq:  return Value{x == y ? 1 : 0};
             case BinOp::Ne:  return Value{x != y ? 1 : 0};
+            case BinOp::Lt:  return Value{x < y ? 1 : 0};
+            case BinOp::Le:  return Value{x <= y ? 1 : 0};
+            case BinOp::Gt:  return Value{x > y ? 1 : 0};
+            case BinOp::Ge:  return Value{x >= y ? 1 : 0};
             case BinOp::Add: return Value{static_cast<std::int32_t>(ux + uy)};
             case BinOp::Sub: return Value{static_cast<std::int32_t>(ux - uy)};
             case BinOp::Mul: return Value{static_cast<std::int32_t>(ux * uy)};
@@ -880,6 +884,10 @@ private:
                 if(y == 0)
                     fail("division by zero", loc);
                 return Value{static_cast<std::int32_t>(x / y)};
+            case BinOp::Mod:
+                if(y == 0)
+                    fail("division by zero", loc);
+                return Value{static_cast<std::int32_t>(x % y)};
             case BinOp::Concat:
                 break;
         }
@@ -947,6 +955,9 @@ private:
                 return Value{std::string(std::istreambuf_iterator<char>(in),
                                          std::istreambuf_iterator<char>())};
             }
+
+            case ExprKind::PackedSize:
+                fail("$$PackedSize is only supported when decompiling", e.loc);
         }
         fail("unsupported expression", e.loc);
     }

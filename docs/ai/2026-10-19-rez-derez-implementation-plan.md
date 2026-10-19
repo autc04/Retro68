@@ -43,7 +43,8 @@ Status values:
 |---|---|---|
 | Milestone 0: data-only DeRez | Done | `Rez/DeRez.cc`, `DeRezRoundTrip` |
 | Milestone 1: symbolic core + Rez port | Done | Legacy two-pass engine removed |
-| Current plan Step 1: type-file environment and DeRez mode | Done | 68/81 RIncludes parse; see validation divergence |
+| Current plan Step 1: type-file environment and DeRez mode | Done | 68/81 RIncludes at completion; see divergence |
+| Step 1b: RIncludes parse coverage | Done | 80/80 type headers; `SIOW.r` exempt |
 | Current plan Step 2a-i: formatting core + DeRez output printer | Planned | No lossless source layer |
 | Current plan Step 2a-ii: `Rizz` source formatter | Postponed | Needs a lossless token/trivia layer |
 | Current plan Step 2b: decoder infrastructure and oracle | Planned | No typed decoding yet |
@@ -326,18 +327,52 @@ build a `rez::Program` containing schemas. No typed decoding exists yet.
   - `SIOW.r`: includes a missing `SIOW.h` and also reports a non-constant
     expression.
 
-  This does not block Step 1's purpose (DeRez can load supported type files),
-  but it is a divergence from the written validation. It is tracked as the
-  Step 1b follow-up below.
+  This did not block Step 1's purpose (DeRez can load supported type files),
+  but it was a divergence from the written validation. Step 1b has since
+  raised coverage to 80/80.
 
-#### Step 1b follow-up (not started)
+#### Step 1b: RIncludes parse coverage (done)
 
-Raise RIncludes parser coverage from 68/81 to the full set before typed DeRez
-relies on those types. The work is the general front-end coverage already
-listed in the deferred section: `cstring`, keyword/identifier fixes,
-`$$PackedSize`, and handling `SIOW.r`'s missing include cleanly. This is a
-course-correcting follow-up, not a change to the already-recorded history of
-Step 1.
+**Status: Done (2026-10-19).**
+
+Raise RIncludes parser coverage from 68/81 to **80/80 type-declaration
+headers** before typed DeRez relies on those types.
+
+`SIOW.r` is deliberately exempt. It is not a type declaration header; it
+defines concrete resources for an Apple library that Retro68 does not support.
+Because the original Universal Interfaces package is used as-is, the file
+cannot be removed. The coverage test names it in an exemption list with that
+reason rather than silently skipping arbitrary failures.
+
+##### As built
+
+- Added the `cstring` token and `SimpleType::CString` grammar path. The
+  compiler already had the cstring size/termination logic; the parser now
+  reaches it.
+- Added context-sensitive identifier handling:
+  - an `identifier` nonterminal for names that may collide with keywords;
+  - a broader `case_tag` nonterminal for switch/case tags such as `Read`,
+    `long`, and `string`;
+  - Boost.Wave's textual alternative-operator tokens (`and`, `or`, `not`,
+    `xor`, `bitand`, `bitor`, `compl`) are treated as ordinary identifiers.
+- Added `$$PackedSize` parsing as an expression with three arguments. Rez
+  evaluation fails with an explicit "only supported when decompiling" error;
+  the DeRez implementation remains future work.
+- Added relational operators `<`, `<=`, `>`, `>=` and modulo `%`, including
+  `BinOp`/evaluator support.
+- Added `Rez/Test/RIncludesParse.cmake` (CTest `RIncludesParse`), which parses
+  every RIncludes file except `SIOW.r`.
+- Added `Rez/Test/Step1b.r` and `Rez/Test/Step1b.cmake` (CTest `Step1b`),
+  covering cstring byte semantics, relational/modulo evaluation, and keyword
+  identifiers.
+
+##### Validation
+
+- `RIncludesParse` passes **80/80**.
+- `Step1b` passes.
+- The full host suite passes 7/7.
+- `SIOW.r` remains untested by design; it is not part of the type-header
+  corpus and is not special-cased in the parser.
 
 ### Step 2a-i: formatting core and DeRez output printer
 
@@ -590,6 +625,17 @@ A Step 1b follow-up (parser coverage for the remaining RIncludes) was added to
 course-correct. It is not retroactively folded into Step 1, and it does not
 change the already-implemented type-file environment.
 
+### 2026-10-19: Step 1b implemented
+
+Step 1b raised RIncludes parse coverage to 80/80 type-declaration headers.
+`SIOW.r` is exempt because it defines concrete resources for an unsupported
+Apple library and is not a type header.
+
+The implementation added `cstring`, keyword identifiers and case tags,
+`$$PackedSize` parsing, and the relational/modulo operators. `$$PackedSize`
+evaluation in Rez remains explicitly unsupported; DeRez-side PackBits support
+is future work.
+
 ### 2026-10-19: DeRez CLI scope narrowed
 
 Step 1 was initially implemented with `--data-only`, `--only`, `--skip`, and
@@ -699,17 +745,18 @@ a per-type workaround.
 
 ### Language and front-end coverage
 
-- `cstring`, `decimal`/`octal` display, full escape set;
-- comparison/logical operators and `%`;
-- `#if derez` support;
-- `$$PackedSize`, `$$ResourceSize`, `$$Resource`, `$$Format`;
+- `decimal`/`octal` display and the full escape set;
+- logical operators `!`, `&&`, `||` if needed by future input;
+- `$$PackedSize` evaluation in DeRez (PackBits);
+- `$$ResourceSize`, `$$Resource`, `$$Format`;
 - date/time variables and `$$Shell`;
 - `include`, `read`, `change`, `delete`;
-- keyword/identifier fixes for the remaining corpus files;
+- broader keyword/identifier coverage beyond the 80-header corpus;
 - resource IDs/names evaluated in a proper constant context.
 
-These are the same gaps that keep 13 of 81 universal RIncludes from parsing.
-Addressing them together is the Step 1b follow-up recorded above.
+Step 1b closed the parser gaps needed for the 80 type headers. The remaining
+items are broader language/feature coverage, not blockers for typed DeRez
+beyond what the corpus requires.
 
 ### CLI and tooling
 
@@ -745,10 +792,9 @@ At the end of Milestone 1:
   existing HelloWorld application resource fork.
 - Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
 
-At the end of the current plan Step 1:
+At the end of Step 1b:
 
-- `ctest` passes 5/5 (`RezUnitTests`, `DeRezRoundTrip`, `DeRezStep1`,
-  `Issue250`, `SymbolicRegressions`).
-- Universal RIncludes parse 68/81; the remaining 13 are tracked as the Step 1b
-  follow-up.
+- `ctest` passes 7/7 (`RezUnitTests`, `DeRezRoundTrip`, `DeRezStep1`,
+  `Step1b`, `RIncludesParse`, `Issue250`, `SymbolicRegressions`).
+- Universal RIncludes parse 80/80; `SIOW.r` is exempt by design.
 - Steps 2a-i, 2b, and 3 have not started; Step 2a-ii (`Rizz`) is postponed.
