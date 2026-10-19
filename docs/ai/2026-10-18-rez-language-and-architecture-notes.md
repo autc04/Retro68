@@ -1837,30 +1837,50 @@ the mixing bug. If a raw index is genuinely needed, make the caller construct
 
 - Following an ID is just `arena[id]`; the typed ID selects the right arena at
   compile time.
-- **Build children before parents (post-order)** and store a typed range:
+- **Build children before parents (post-order).** A parent needs the IDs of its
+  direct children, but those children are *not* contiguous in the item arena:
+  building child 1 appends its whole subtree, so child 2's root is separated
+  from child 1's root by child 2's descendants. The earlier draft's claim that
+  `Range{first, count}` into the node/field arena covers the direct children
+  was wrong.
+- Store direct children in a separate **ID-list arena**:
   ```cpp
-  template<class IdT>
-  struct Range {
-      IdT first{};
-      std::uint32_t count = 0;
+  // Item arena: every node/field, any nesting order.
+  Arena<NodeTag, Node> nodes;
 
+  // Direct children, grouped per parent.
+  std::vector<NodeId> childIds;
+
+  struct IdRange {
+      std::uint32_t first = 0;   // index into childIds
+      std::uint32_t count = 0;
       bool empty() const { return count == 0; }
-      IdT operator[](std::uint32_t i) const {
-          return IdT{static_cast<std::uint32_t>(first.value + i)};
-      }
   };
 
-  using NodeRange = Range<NodeId>;
-  using FieldRange = Range<FieldId>;
+  struct Node {
+      IdRange children;
+      // ...
+  };
+
+  // Building a sequence:
+  auto first = childIds.size();
+  for (child : children)          // children already built
+      childIds.push_back(child);
+  auto count = childIds.size() - first;
+  return nodes.add(Node{..., IdRange{first, count}});
   ```
-  A `Range` is not an `Id`, so it cannot be passed where an ID is expected.
-  Children are contiguous in the arena:
+  `IdRange` is not an `Id`, so it cannot be passed where an ID is expected. It
+  also cannot be indexed without the owning arena, which keeps the two
+  namespaces separate.
+- The same pattern applies to schema field lists:
   ```cpp
-  auto first = nodes.size();
-  for (child : children) build(child);
-  auto count = nodes.size() - first;
-  return nodes.add(Node{..., NodeRange{NodeId{first}, count}});
+  std::vector<FieldId> fieldChildren;
+  struct FieldRange { std::uint32_t first, count; };
+  struct TypeDefinition { FieldRange fields; };
   ```
+  A list's direct fields are appended to `fieldChildren` when the list is
+  closed. Nested arrays/switches store their own `FieldRange`; they do not
+  disturb the parent's range.
 - If a forward reference is unavoidable, either build in two phases or add
   `reserve()`/`set()` to the arena:
   ```cpp
@@ -1874,11 +1894,12 @@ the mixing bug. If a raw index is genuinely needed, make the caller construct
 - IDs are stable across `std::vector` reallocation because they are indices,
   but **references/pointers into the arena are not**. Always store IDs.
 - Strong tags prevent mixing *kinds* of IDs, not *instances*: a `NodeId` from
-  one `ResourceInstance` can still accidentally index another. Keep arenas
-  inside `ResourceInstance` and do not expose IDs across instances. If that
-  becomes a practical concern, add a debug-only instance/generation field to
-  the handle. Generational handles are only necessary if arena slots are
-  reused; our arenas are append-only per resource.
+  one `ResourceInstance` can still accidentally index another. Keep per-instance
+  arenas inside `ResourceInstance` and the shared parse arenas inside
+  `Program`, and do not expose IDs across those boundaries. If that becomes a
+  practical concern, add a debug-only instance/generation field to the handle.
+  Generational handles are only necessary if arena slots are reused; our arenas
+  are append-only.
 
 Alternative: `enum class NodeId : std::uint32_t {};` is also non-interconvertible
 and zero-overhead, but requires casts for indexing/arithmetic and cannot carry
@@ -1959,8 +1980,11 @@ using FieldArena = Arena<FieldTag, Field>;
 struct TypeDefinition { FieldRange fields; };
 ```
 
-`FieldRange` is resolved against a `FieldArena`; the parser appends fields in
-source order. Nested arrays/switches just point at sub-ranges.
+`FieldRange` indexes the `Program::fieldChildren` ID list, not the field
+arena itself. The parser appends each list's direct fields to that list when
+the list is closed; nested arrays/switches store their own ranges. Direct
+children are therefore contiguous in `fieldChildren`, while the field records
+themselves may be in any order.
 
 #### 7.9.4 Resource data tree (Rez input)
 
@@ -2031,7 +2055,7 @@ struct Node {
     NodeKind kind;
     SymId size;                        // the only independent layout quantity
     // position/start is derived from anchors + prefix sums, not stored here
-    NodeRange children;                // contiguous post-order child range
+    IdRange children;                  // range into ResourceInstance::childIds
     // field-specific indices/ids: value sym, width sym, element nodes, etc.
 };
 
@@ -2066,21 +2090,45 @@ well as start-anchored: a node whose end is `RootEnd` (or whose end equals a
 known following label) can be solved backwards. That is what the DeRez
 symmetry requires.
 
-All of this can live in one `ResourceInstance` object:
+The parse products and the per-resource evaluation state have different
+lifetimes, so they live in different objects. Type definitions are parsed once
+and may be instantiated by many resources; the expression arena therefore
+belongs to the shared `Program`. This arena holds **both** schema expressions
+and resource-body expressions: they are all immutable AST nodes, and one ID
+space avoids ambiguity. The resource body compound/case tree is per-resource.
 
 ```cpp
+struct Program {
+    ExprArena exprs;                   // schema and data AST expressions
+    FieldArena fields;
+    std::vector<FieldId> fieldChildren;
+    DataArena data;                    // parsed resource bodies
+    std::map<TypeSpec, TypeDefinition> types;
+};
+
 struct ResourceInstance {
-    ExprArena exprs;
+    const Program* program;
+    DataId body;
+
+    // Derived by instantiating this resource:
     SymTable syms;
     LayoutArena nodes;
+    std::vector<NodeId> childIds;
     NodeId root;
     SymId rootSize;                    // end(root) = start(root) + rootSize
     SymId rootEnd;                     // known in DeRez; solved in Rez
-    std::map<LabelKey, Position> labels;
-    std::map<ArrayKey, SymId> counts;
-    std::map<ArrayKey, int> indices;
+    std::map<LabelKey, NodeId> labels;
+    std::map<ArrayKey, uint32_t> counts;
 };
 ```
+
+A schema expression is a *template*: the same `ExprId` is reused by every
+array element and every resource instance. Each concrete occurrence gets its
+own `Sym` with a `Computation::EvalExpr { ExprId, ScopeId }`, where the
+`ScopeId` refers to the per-instance scope arena (named values, subscript path,
+array indices). Data expressions also live in `Program::exprs` but are used by
+only one resource. `SymId`, `NodeId` and `ScopeId` must not cross the
+`Program`/`ResourceInstance` boundary.
 
 #### 7.9.6 Rough size / "unnecessary part" assessment
 
