@@ -603,7 +603,7 @@ part of the architecture.
 The decoder builds a data tree using the same `DataItem`/`DataCompound` shapes
 as the parser. The tree can be:
 
-- rendered by the Rizz formatting backend, and
+- rendered by the shared document/layout backend (Step 2a-i), and
 - passed to `rez::compileResource` for byte comparison.
 
 If decoding fails, consumes the wrong number of bits, fails a constant/key
@@ -617,13 +617,168 @@ check, or fails recompilation, DeRez emits a `data` statement instead.
 - If no type files are supplied, DeRez emits data-only output. There is no
   separate `--data-only` switch.
 
+## Document/layout primitives
+
+DeRez output printing (Step 2a-i) and Rizz source formatting (Step 2a-ii) share
+one small document algebra. These primitives handle layout only; Rez spelling,
+escaping, and hex formatting remain separate helpers.
+
+### Document algebra
+
+```cpp
+enum class DocKind {
+    Empty,
+    Text,        // exact text, no newlines
+    Concat,      // sequence of docs
+    Line,        // space when flat; newline + indentation when broken
+    SoftLine,    // nothing when flat; newline + indentation when broken
+    HardLine,    // always newline + indentation
+    Indent,      // increase indentation by one level
+    Align,       // set the line-break column to the current column
+    Group,       // try flat; break if it does not fit
+    IfBreak      // choose a doc based on the enclosing group's mode
+};
+
+struct DocNode {
+    DocKind kind = DocKind::Empty;
+    std::string text;                 // Text
+    DocId first = noDoc;              // unary / IfBreak broken branch
+    DocId second = noDoc;             // IfBreak flat branch
+    std::vector<DocId> children;      // Concat
+};
+
+using DocArena = Arena<DocTag, DocNode>;
+```
+
+The arena/ID representation matches the rest of the core. A simple recursive
+value type would also work; the important part is the algebra, not the storage.
+
+### Combinators
+
+```cpp
+DocId text(DocArena&, std::string_view);
+DocId empty(DocArena&);
+DocId line(DocArena&);
+DocId softline(DocArena&);
+DocId hardline(DocArena&);
+DocId concat(DocArena&, std::span<const DocId>);
+DocId indent(DocArena&, DocId);          // exactly one indent level
+DocId align(DocArena&, DocId);
+DocId group(DocArena&, DocId);
+DocId ifBreak(DocArena&, DocId broken, DocId flat);
+```
+
+Higher-level helpers:
+
+```cpp
+DocId joined(DocArena&, DocId separator, std::span<const DocId>);
+DocId braced(DocArena&, DocId body);
+DocId bracketed(...);
+DocId parenthesized(...);
+```
+
+Rez-specific builders use these primitives:
+
+```cpp
+DocId resourceDoc(DocArena&, const Resource&);
+DocId dataDoc(DocArena&, const Resource&);
+DocId compoundDoc(DocArena&, const DataCompound&);
+DocId escapedStringDoc(...);
+DocId hexStringDoc(...);
+```
+
+`escapedStringDoc` and `hexStringDoc` produce `Text` nodes; the document
+algebra does not know about Rez escaping.
+
+### Indentation model
+
+Both tab-based and space-based indentation are supported.
+
+```cpp
+enum class IndentStyle { Tabs, Spaces };
+
+struct RenderOptions {
+    int maxWidth = 80;
+    IndentStyle indentStyle = IndentStyle::Spaces;
+    int indentWidth = 4;      // columns per indent level
+    bool finalNewline = true;
+};
+```
+
+- `indent(doc)` always means **one indentation level**, not a fixed number of
+  spaces. Constructs that need deeper indentation nest `indent` calls.
+- In `Spaces` mode, one level is `indentWidth` spaces.
+- In `Tabs` mode, one level is one `\t`; `indentWidth` is the assumed display
+  width of a tab for column calculations.
+- `line`, `softline`, and `hardline` emit the current indentation after a
+  newline. Normal line-break indentation is therefore `level` tabs or
+  `level * indentWidth` spaces.
+- `align(doc)` sets the line-break target to the current output column for its
+  subtree. Alignment emits full indentation units followed by a remainder:
+  - `Tabs` mode: `column / indentWidth` tabs plus `column % indentWidth`
+    spaces;
+  - `Spaces` mode: exactly `column` spaces.
+  This guarantees alignment reaches the exact column without relying on tab
+  stops.
+- The renderer keeps an indent level and an optional alignment column. A line
+  break uses the alignment column when set; otherwise it uses the indent
+  level.
+
+### Rendering semantics
+
+- `Text`: emit exactly; it must not contain a newline.
+- `Line`: flat -> one space; broken -> newline plus indentation.
+- `SoftLine`: flat -> nothing; broken -> newline plus indentation.
+- `HardLine`: always newline plus indentation; it cannot be flattened.
+- `Group`: render flat if its flat form fits in the remaining width; otherwise
+  render broken. Nested groups decide independently.
+- `IfBreak`: choose the broken or flat branch according to the nearest
+  enclosing group.
+- `fits`: walks the document in flat mode, subtracting text widths; `Line`
+  counts as one column, `SoftLine` as zero, and `HardLine` ends the check.
+- The renderer never emits trailing spaces.
+
+### Use in DeRez
+
+A resource body is a grouped document:
+
+```cpp
+group(
+    text("{")
+    + indent(softline + joined(text(",") + line(), items))
+    + softline
+    + text("}"))
+```
+
+- If the body fits, it stays on one line.
+- If not, the group breaks at `line`/`softline` points.
+- Nested compounds are their own groups, so an outer break does not force every
+  inner compound to break.
+- Hex data keeps the existing stable 16-bytes-per-line layout using explicit
+  line breaks; generated data should be predictable rather than optimally
+  packed.
+
+### Reserved for Rizz
+
+Rizz will add a lossless token/trivia layer and may need these extensions:
+
+- `Raw`/`Verbatim` for exact preprocessor directives and multi-line comments;
+- `LineSuffix` for trailing comments that stay at the end of a line;
+- trivia attachment so comments and blank lines retain their positions.
+
+These extend the same document algebra; they do not replace it.
+
 ## Rizz formatter
+
+Implementation status: postponed in the implementation plan (Step 2a-ii).
+DeRez depends only on the shared formatting core (Step 2a-i), not on the
+lossless source layer.
 
 ### Purpose
 
 Rizz is a standalone Rez source formatter. It is independently useful for
 keeping schemas and resource descriptions readable and consistent, and it
-provides the formatting backend for DeRez.
+reuses the formatting backend built for DeRez.
 
 ### Representation
 
@@ -641,6 +796,8 @@ canonical rules (indentation, line breaking, separators, strings).
 
 ### Canonical rules
 
+- Indentation and alignment follow the `Document/layout primitives` model,
+  including tab-based and space-based indentation.
 - Consistent indentation and brace placement.
 - Commas between array elements; a lone `;` for a single all-constant element,
   matching observed Apple DeRez output.
@@ -826,8 +983,9 @@ Shared core and tools:
 Planned additions:
 
 - `Rez/Core/Decompile.{h,cc}` — `BitReader`, `DeRezContext`, decoder.
-- `Rez/Format.{h,cc}` — shared formatting backend (Rizz + DeRez).
-- `Rez/Rizz.cc` — standalone formatter executable.
+- `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
+  printer (shared with Rizz).
+- `Rez/Rizz.cc` — standalone formatter executable (postponed).
 
 ## Evolution policy
 

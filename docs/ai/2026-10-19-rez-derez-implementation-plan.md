@@ -27,7 +27,8 @@ Naming:
 
 - **Milestone 0** and **Milestone 1** are the historical steps from the original
   combined notes.
-- **Current plan Step 1/2a/2b/3** is the agreed three-step DeRez plan.
+- **Current plan Step 1/2a-i/2a-ii/2b/3** is the agreed DeRez plan; Step
+  2a-ii is postponed.
 
 Status values:
 
@@ -43,7 +44,8 @@ Status values:
 | Milestone 0: data-only DeRez | Done | `Rez/DeRez.cc`, `DeRezRoundTrip` |
 | Milestone 1: symbolic core + Rez port | Done | Legacy two-pass engine removed |
 | Current plan Step 1: type-file environment and DeRez mode | Done | 68/81 RIncludes parse; see validation divergence |
-| Current plan Step 2a: `Rizz` formatter | Planned | Standalone tool first |
+| Current plan Step 2a-i: formatting core + DeRez output printer | Planned | No lossless source layer |
+| Current plan Step 2a-ii: `Rizz` source formatter | Postponed | Needs a lossless token/trivia layer |
 | Current plan Step 2b: decoder infrastructure and oracle | Planned | No typed decoding yet |
 | Current plan Step 3: special-case decoder | Planned | Restricted vertical slice only |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
@@ -245,10 +247,11 @@ steps:
   each token while locations keep a pointer to it. This is a pre-existing
   diagnostic bug, not a compiler bug.
 
-## Current three-step plan
+## Current plan
 
-This is the agreed next milestone. Only steps 1–3 are planned. Everything
-beyond step 3 is deliberately not planned here.
+This was originally a three-step plan. Step 2a is now split: only 2a-i is
+currently planned; 2a-ii (`Rizz`) is postponed. The rest of the plan is
+unchanged.
 
 ### Step 1: type-file environment and DeRez mode
 
@@ -336,43 +339,75 @@ listed in the deferred section: `cstring`, keyword/identifier fixes,
 course-correcting follow-up, not a change to the already-recorded history of
 Step 1.
 
-### Step 2a: `Rizz` — standalone Rez formatter
+### Step 2a-i: formatting core and DeRez output printer
 
 #### Goal
 
-Build the formatter first, independently of DeRez, so it can be trusted and
-tested on its own.
+Build the shared document/layout primitives and the printer DeRez needs for its
+generated data tree.
 
 #### Intermediate state
 
-A standalone `Rizz` executable formats Rez source. DeRez still emits `data`
-directly; the shared formatting backend exists but is not yet used by a typed
-decoder.
+DeRez can render decoded data through the shared formatter instead of ad-hoc
+printing. There is no source formatter, no comment preservation, and no
+preprocessor handling yet.
 
 #### Work
 
-- Add a shared formatting module, e.g. `Rez/Format.{h,cc}`.
-- Add a `Rizz` executable, e.g. `Rez/Rizz.cc`.
-- `Rizz input.r [-o output.r]` produces canonical Rez source.
-
-The formatter needs to be independently useful, which means preserving
-comments and preprocessor directives. The current `Program` AST does not retain
-them, so `Rizz` should be based on a token/CST layer rather than only the
-compiled AST:
-
-- preserve comments and `#include` / `#define` / `#if` directives;
-- normalize indentation, spacing, braces, commas/semicolons, and line breaks;
-- leave literals and semantics untouched;
-- expose a formatting API that DeRez can reuse for its generated data tree.
+- Add a shared formatting module, e.g. `Rez/Format.{h,cc}`, with the
+  document/layout primitives. The primitive set, tab/space indentation model,
+  and alignment rules are specified in the architecture document's
+  `Document/layout primitives` section.
+- Add a printer from the `resource`/`data` data tree to canonical Rez text.
+- Keep the printer independent of the lossless source layer. DeRez must not
+  depend on comment/directive preservation.
+- Use the same primitives later for Rizz; do not build a second formatting
+  engine.
 
 #### Validation
 
-All independent of DeRez:
+- **Round-trip**: generated text recompiles with Rez to byte-identical
+  resources.
+- **Idempotence**: formatting the generated text again produces identical
+  output.
+- The existing data-only `DeRezRoundTrip` test still passes.
+- The document primitives have focused unit tests (tab and space indentation,
+  one-level `indent`, alignment to arbitrary columns, grouping, line breaking).
+
+### Step 2a-ii: `Rizz` source formatter (postponed)
+
+**Status: postponed.** This step is not part of the current milestone. DeRez
+does not depend on it; it is kept separate so that source-formatting fidelity
+does not block the decoder.
+
+#### Goal
+
+A standalone, independently useful Rez source formatter.
+
+#### Shape
+
+Rizz needs a lossless layer over raw source. It cannot use `RezLexer` or the
+preprocessed token stream, because those lose comments, directive text, macro
+calls, literal spelling, and identifier case.
+
+- Add a lossless token/trivia layer: exact token text, comments,
+  preprocessor directives, whitespace, and newlines.
+- Preserve comments and `#include` / `#define` / `#if` directives.
+- Normalize indentation, spacing, braces, commas/semicolons, and line breaks.
+- Leave literals and semantics untouched.
+- Feed the same document/layout primitives built in 2a-i; do not duplicate the
+  formatting rules. The algebra and indentation/alignment semantics are in the
+  architecture document's `Document/layout primitives` section; Rizz adds only
+  the lossless layer and any `Raw`/`LineSuffix` extensions it needs.
+
+#### Validation when resumed
 
 - **Idempotence**: `Rizz(Rizz(x)) == Rizz(x)`.
 - **Semantic equivalence**: parsing/recompiling before and after formatting
-  produces identical resources.
-- **Preservation**: comments and directives survive.
+  produces identical resources for supported files.
+- **Token equivalence**: non-trivia tokens are unchanged for files the parser
+  cannot handle.
+- **Preservation**: comments and directives survive, including `#if` blocks.
 - **Golden tests** for representative type definitions and resource bodies.
 - Optional CI mode: `Rizz --check file.r` verifies canonical formatting.
 
@@ -396,7 +431,7 @@ production path.
     diagnostics, and resource-size limits;
   - `decodeResource(program, typeDefinition, bytes) -> DecodeResult`.
 - Have the decoder produce a data tree that can be:
-  - rendered by the `Rizz` formatting backend, and
+  - rendered by the shared formatting backend from Step 2a-i, and
   - passed to `rez::compileResource` for verification.
 - Implement the round-trip oracle: compile the generated tree, compare bytes,
   and fall back to `data` on mismatch, exception, or unsupported input.
@@ -565,6 +600,20 @@ The options were removed. Data-only output is now simply what happens when no
 type files are passed. The history above is left in place; the current Step 1
 as-built description reflects the narrowed CLI.
 
+### 2026-10-19: Step 2a split and Rizz postponed
+
+The original Step 2a bundled the formatter with a standalone `Rizz` source
+formatter. The lossless source layer is not needed by DeRez, so the step was
+split:
+
+- **2a-i** builds the shared document/layout primitives and the DeRez output
+  printer;
+- **2a-ii** adds the lossless token/trivia layer and the full `Rizz` source
+  formatter, and is postponed.
+
+This preserves the original goal of a standalone formatter without making
+typed DeRez wait for comment/directive/macro fidelity.
+
 ### 2026-10-19: future typed-DeRez plan narrowed
 
 Earlier drafts proposed broad typed DeRez followed by incremental
@@ -573,7 +622,7 @@ handling for types such as MENU. That direction was discarded as too ad hoc.
 
 Current decision:
 
-- only the three-step plan above is planned;
+- only the current plan above is planned (with Step 2a-ii postponed);
 - Step 3 is itself the special-case vertical slice;
 - there are no per-type heuristics, and MENU's open-ended array is out of
   scope;
@@ -582,7 +631,8 @@ Current decision:
 
 The step split is:
 
-- Step 2a: standalone `Rizz` formatter;
+- Step 2a-i: shared formatting core and DeRez output printer;
+- Step 2a-ii: lossless `Rizz` source formatter (postponed);
 - Step 2b: decoder infrastructure and round-trip oracle;
 - Step 3: the restricted special-case decoder.
 
@@ -624,7 +674,7 @@ if they change.
 12. **Design style**: data-oriented types, arenas, and tagged IDs are
     accepted.
 13. **Unsupported-feature summaries** are in the language notes. All are
-    deferrable; none needs to be in the current three-step plan.
+    deferrable; none needs to be in the current plan.
 14. **DeRez equation-solving mechanism is postponed.** The intended starting
     point is bounded trial/search, but the exact solver design waits until
     typed DeRez beyond Step 3 is planned.
@@ -669,6 +719,13 @@ Addressing them together is the Step 1b follow-up recorded above.
 
 Apple-compatible option names and single-dash aliases are a non-goal.
 
+### Postponed
+
+- **Step 2a-ii: `Rizz` source formatter.** It needs a lossless
+  token/trivia layer over raw source and is not required by DeRez. The design
+  is recorded above; implementation is postponed until the decoder milestone
+  no longer depends on it.
+
 ### Explicitly unplanned
 
 - per-type DeRez hacks;
@@ -694,4 +751,4 @@ At the end of the current plan Step 1:
   `Issue250`, `SymbolicRegressions`).
 - Universal RIncludes parse 68/81; the remaining 13 are tracked as the Step 1b
   follow-up.
-- Steps 2a, 2b, and 3 have not started.
+- Steps 2a-i, 2b, and 3 have not started; Step 2a-ii (`Rizz`) is postponed.
