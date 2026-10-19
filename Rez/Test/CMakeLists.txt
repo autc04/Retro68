@@ -7,6 +7,10 @@ add_executable(RezFormatTests FormatTests.cc)
 target_link_libraries(RezFormatTests RezLib Boost::unit_test_framework)
 add_test(NAME RezFormatTests COMMAND RezFormatTests)
 
+add_executable(RezDecompileTests DecompileTests.cc)
+target_link_libraries(RezDecompileTests RezLib Boost::unit_test_framework)
+add_test(NAME RezDecompileTests COMMAND RezDecompileTests)
+
 add_test(NAME DeRezRoundTrip
     COMMAND ${CMAKE_COMMAND}
         -DREZ=$<TARGET_FILE:Rez>

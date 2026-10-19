@@ -976,15 +976,16 @@ Shared core and tools:
   materialization.
 - `Rez/Rez.cc` — Rez CLI.
 - `Rez/DeRez.cc` — DeRez CLI and data-only fallback.
+- `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
+  printer (shared with Rizz).
+- `Rez/Core/Decompile.{h,cc}` — `BitReader`, `DeRezContext`, decoder
+  infrastructure, and the compile-based round-trip oracle.
 - `Rez/CMakeLists.txt` — `RezLib`, `Rez`, `DeRez` (and, planned, `Rizz`).
 - `ResourceFiles/*` — resource file I/O.
 - `Rez/Test/*` — unit, round-trip, symbolic regression, and issue tests.
 
 Planned additions:
 
-- `Rez/Core/Decompile.{h,cc}` — `BitReader`, `DeRezContext`, decoder.
-- `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
-  printer (shared with Rizz).
 - `Rez/Rizz.cc` — standalone formatter executable (postponed).
 
 ## Evolution policy

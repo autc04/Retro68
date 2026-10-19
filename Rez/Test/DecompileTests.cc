@@ -1,0 +1,149 @@
+#define BOOST_TEST_MODULE DecompileTests
+#define BOOST_TEST_DYN_LINK
+#define BOOST_TEST_MAIN
+#include <boost/test/unit_test.hpp>
+
+#include <string>
+#include <string_view>
+
+#include "Core/Decompile.h"
+#include "RezLexer.h"
+#include "RezParser.generated.hh"
+#include "RezWorld.h"
+#include "ResType.h"
+#include "TypeSpec.h"
+
+namespace
+{
+
+void parse(RezWorld& world, const std::string& source)
+{
+    RezLexer lexer(world, "test", source);
+    RezParser parser(lexer, world);
+    parser.parse();
+    BOOST_REQUIRE(!world.hadErrors);
+}
+
+const rez::TypeDefinition& typeDefinition(RezWorld& world, const char *type)
+{
+    auto it = world.getProgram().types.find(TypeSpec(ResType(type)));
+    BOOST_REQUIRE(it != world.getProgram().types.end());
+    return it->second;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(DecompileSuite)
+
+BOOST_AUTO_TEST_CASE(bitReader)
+{
+    rez::BitReader reader(std::string_view("\xA5\x0F", 2));
+    std::uint64_t value = 0;
+
+    BOOST_REQUIRE(reader.readBits(4, value));
+    BOOST_CHECK_EQUAL(value, 0xA);
+    BOOST_CHECK_EQUAL(reader.position(), 4);
+
+    BOOST_REQUIRE(reader.readBits(8, value));
+    BOOST_CHECK_EQUAL(value, 0x50);
+    BOOST_CHECK_EQUAL(reader.position(), 12);
+
+    BOOST_REQUIRE(reader.peekBits(0, 4, value));
+    BOOST_CHECK_EQUAL(value, 0xA);
+    BOOST_CHECK_EQUAL(reader.position(), 12);
+}
+
+BOOST_AUTO_TEST_CASE(decodeInteger)
+{
+    RezWorld world;
+    parse(world, "type 'TEST' { integer; };");
+
+    std::string data("\x12\x34", 2);
+    rez::DecodeResult result = rez::decodeResource(
+        world.getProgram(), typeDefinition(world, "TEST"), data);
+
+    BOOST_REQUIRE(result.ok);
+    BOOST_REQUIRE(result.body.valid());
+}
+
+BOOST_AUTO_TEST_CASE(decodeChar)
+{
+    RezWorld world;
+    parse(world, "type 'CHR ' { char; };");
+
+    std::string data("A", 1);
+    rez::DecodeResult result = rez::decodeResource(
+        world.getProgram(), typeDefinition(world, "CHR "), data);
+
+    BOOST_REQUIRE(result.ok);
+}
+
+BOOST_AUTO_TEST_CASE(decodeConstantField)
+{
+    RezWorld world;
+    parse(world, "type 'CNST' { integer = 5; };");
+
+    std::string data("\x00\x05", 2);
+    rez::DecodeResult result = rez::decodeResource(
+        world.getProgram(), typeDefinition(world, "CNST"), data);
+
+    BOOST_REQUIRE(result.ok);
+}
+
+BOOST_AUTO_TEST_CASE(decodeFillAndAlignment)
+{
+    RezWorld fillWorld;
+    parse(fillWorld, "type 'FILL' { fill byte[2]; integer; };");
+    std::string fillData("\x00\x00\x12\x34", 4);
+    BOOST_CHECK(rez::decodeResource(fillWorld.getProgram(),
+                                    typeDefinition(fillWorld, "FILL"),
+                                    fillData).ok);
+
+    RezWorld alignWorld;
+    parse(alignWorld, "type 'ALGN' { byte; align word; integer; };");
+    std::string alignData("\x01\x00\x12\x34", 4);
+    BOOST_CHECK(rez::decodeResource(alignWorld.getProgram(),
+                                    typeDefinition(alignWorld, "ALGN"),
+                                    alignData).ok);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsTrailingBytes)
+{
+    RezWorld world;
+    parse(world, "type 'TEST' { integer; };");
+
+    std::string data("\x12\x34\x56", 3);
+    rez::DecodeResult result = rez::decodeResource(
+        world.getProgram(), typeDefinition(world, "TEST"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK(result.error.find("trailing") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
+{
+    RezWorld world;
+    parse(world, "type 'ARR ' { array { integer; }; };");
+
+    std::string data("\x00\x01", 2);
+    rez::DecodeResult result = rez::decodeResource(
+        world.getProgram(), typeDefinition(world, "ARR "), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK(result.error.find("array") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsRoundTripMismatch)
+{
+    RezWorld world;
+    parse(world, "type 'CNST' { integer = 5; };");
+
+    std::string data("\x00\x06", 2);
+    rez::DecodeResult result = rez::decodeResource(
+        world.getProgram(), typeDefinition(world, "CNST"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK(result.error.find("round-trip") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

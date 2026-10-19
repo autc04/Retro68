@@ -45,9 +45,9 @@ Status values:
 | Milestone 1: symbolic core + Rez port | Done | Legacy two-pass engine removed |
 | Current plan Step 1: type-file environment and DeRez mode | Done | 68/81 RIncludes at completion; see divergence |
 | Step 1b: RIncludes parse coverage | Done | 80/80 type headers; `SIOW.r` exempt |
-| Current plan Step 2a-i: formatting core + DeRez output printer | Planned | No lossless source layer |
+| Current plan Step 2a-i: formatting core + DeRez output printer | Done | `Rez/Format.{h,cc}` |
 | Current plan Step 2a-ii: `Rizz` source formatter | Postponed | Needs a lossless token/trivia layer |
-| Current plan Step 2b: decoder infrastructure and oracle | Planned | No typed decoding yet |
+| Current plan Step 2b: decoder infrastructure and oracle | Done | Minimal scalar/fill/align decoder |
 | Current plan Step 3: special-case decoder | Planned | Restricted vertical slice only |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
@@ -376,6 +376,8 @@ reason rather than silently skipping arbitrary failures.
 
 ### Step 2a-i: formatting core and DeRez output printer
 
+**Status: Done (2026-10-19).**
+
 #### Goal
 
 Build the shared document/layout primitives and the printer DeRez needs for its
@@ -399,15 +401,35 @@ preprocessor handling yet.
 - Use the same primitives later for Rizz; do not build a second formatting
   engine.
 
+#### As built
+
+- Added `Rez/Format.{h,cc}` with the document algebra from the architecture's
+  `Document/layout primitives` section:
+  - `Text`, `Line`, `SoftLine`, `HardLine`, `Indent`, `Align`, `Group`, and
+    `IfBreak`;
+  - tab-based and space-based indentation, with `indent` meaning exactly one
+    level;
+  - alignment using full indentation units plus the remainder spaces.
+- Moved DeRez's value spelling and resource printing out of `Rez/DeRez.cc`:
+  - type codes, string escaping, attributes, and hex data are formatted by the
+    shared module;
+  - DeRez now emits one canonical `data` statement per resource through
+    `rez::formatDataResource`.
+- Added `Rez/Test/FormatTests.cc` (CTest `RezFormatTests`) covering tab/space
+  indentation, alignment, group fitting/breaking, and exact data-resource
+  output.
+- Kept the printer independent of any lossless source layer; DeRez does not
+  depend on comments or directives.
+
 #### Validation
 
 - **Round-trip**: generated text recompiles with Rez to byte-identical
-  resources.
-- **Idempotence**: formatting the generated text again produces identical
-  output.
-- The existing data-only `DeRezRoundTrip` test still passes.
-- The document primitives have focused unit tests (tab and space indentation,
-  one-level `indent`, alignment to arbitrary columns, grouping, line breaking).
+  resources. `DeRezRoundTrip` still passes.
+- **Idempotence**: the data round-trip test re-DeRezzes the generated text and
+  compares it with the first pass.
+- `RezFormatTests` passes.
+- The document primitives have focused unit tests for tab and space
+  indentation, one-level `indent`, alignment, grouping, and line breaking.
 
 ### Step 2a-ii: `Rizz` source formatter (postponed)
 
@@ -448,6 +470,8 @@ calls, literal spelling, and identifier case.
 
 ### Step 2b: decoder infrastructure and round-trip oracle
 
+**Status: Done (2026-10-19).**
+
 #### Goal
 
 Build the shared machinery every decoder implementation will use.
@@ -472,11 +496,36 @@ production path.
   and fall back to `data` on mismatch, exception, or unsupported input.
 - Keep the existing data-only emitter as the invariant fallback.
 
+#### As built
+
+- Added `Rez/Core/Decompile.{h,cc}` with:
+  - `BitReader` (bounds-checked MSB-first reads, peeks, skips, alignment);
+  - `DeRezContext` (program, reader, subscript path, labels, counts, error);
+  - `DecodeResult` and `decodeResource`.
+- `decodeResource` builds a `DataCompound`, appends it to `Program::data`,
+  recompiles it with `compileResource`, and requires byte equality with the
+  input. Every failure returns an error and no usable body.
+- The infrastructure includes a deliberately small decoder scaffold for
+  synthetic tests:
+  - boolean, byte, char, integer, longint;
+  - bitstrings with a constant width;
+  - constant/default fields (skipped);
+  - labels (position recording);
+  - fill and align.
+- Strings, point/rect compounds, arrays, and switches are rejected explicitly.
+  They belong to Step 3 and later decoder work.
+- DeRez is not wired to `decodeResource` yet; the data-only path remains the
+  production path.
+- Added `Rez/Test/DecompileTests.cc` (CTest `RezDecompileTests`) covering
+  `BitReader`, scalar decoding, constants, fill/align, trailing bytes,
+  unsupported arrays, and round-trip mismatch rejection.
+
 #### Validation
 
-- Decoder unit tests with synthetic schemas.
+- `RezDecompileTests` passes with synthetic schemas.
+- The full host suite passes 9/9.
 - The data-only path remains byte-identical.
-- Failure paths reliably produce `data`, not partial typed output.
+- Failure paths return `ok == false`; they do not produce partial typed output.
 
 ### Step 3: special-case decoder (vertical slice)
 
@@ -624,6 +673,26 @@ previously known parser-feature gaps, not regressions from this step.
 A Step 1b follow-up (parser coverage for the remaining RIncludes) was added to
 course-correct. It is not retroactively folded into Step 1, and it does not
 change the already-implemented type-file environment.
+
+### 2026-10-19: Step 2b implemented
+
+Step 2b added the decoder infrastructure and the round-trip oracle. The
+initial decoder intentionally supports only fixed-width scalars, constant
+fields, labels, fill, and align; strings, compounds, arrays, and switches are
+rejected so they remain Step 3 work.
+
+DeRez still emits data-only output. The next step can use `decodeResource`
+without changing the fallback contract.
+
+### 2026-10-19: Step 2a-i implemented
+
+Step 2a-i added the shared `Rez/Format` module and moved DeRez's data-only
+printing onto it. The document algebra uses one-level indentation and supports
+both tab and space styles; alignment reaches exact columns with full
+indentation units plus remainder spaces.
+
+DeRez output is now produced through `rez::formatDataResource`. The printer
+remains independent of the postponed lossless Rizz layer.
 
 ### 2026-10-19: Step 1b implemented
 
@@ -792,9 +861,10 @@ At the end of Milestone 1:
   existing HelloWorld application resource fork.
 - Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
 
-At the end of Step 1b:
+At the end of Step 2b:
 
-- `ctest` passes 7/7 (`RezUnitTests`, `DeRezRoundTrip`, `DeRezStep1`,
-  `Step1b`, `RIncludesParse`, `Issue250`, `SymbolicRegressions`).
+- `ctest` passes 9/9 (`RezUnitTests`, `RezFormatTests`,
+  `RezDecompileTests`, `DeRezRoundTrip`, `DeRezStep1`, `Step1b`,
+  `RIncludesParse`, `Issue250`, `SymbolicRegressions`).
 - Universal RIncludes parse 80/80; `SIOW.r` is exempt by design.
-- Steps 2a-i, 2b, and 3 have not started; Step 2a-ii (`Rizz`) is postponed.
+- Step 3 has not started; Step 2a-ii (`Rizz`) is postponed.
