@@ -540,6 +540,15 @@ contains no per-type exceptions.
 A small set of typed resources decompiles and recompiles byte-identically.
 Everything outside the subset falls back to `data`.
 
+#### Representation
+
+Step 3 uses the kind-specific `Node` payload representation from the
+architecture: common layout fields are inline in `Node`, and
+`FieldsHoleData`/`ElementsHoleData` are payload alternatives in the same
+`NodeArena`. It performs only the left-shrink path for fixed-size schemas.
+Right-shrink, `unify`, count-range search, and backtracking remain out of
+scope.
+
 #### Supported subset
 
 Strictly left-to-right schemas whose sizes and counts are either statically
@@ -729,6 +738,18 @@ split:
 This preserves the original goal of a standalone formatter without making
 typed DeRez wait for comment/directive/macro fidelity.
 
+### 2026-10-19: Node representation settled
+
+The working layout uses one `Node` type with inlined common layout fields and
+one kind-specific payload variant. Holes are payload alternatives, not a
+second arena and not a separate tree implementation. `simpleType` and the
+field-specific data live only in the payloads that need them; `kind` is
+derived from the payload.
+
+This keeps the solved Rez layout and the partial DeRez layout the same shape:
+the partial version has hole payloads, and completeness is an invariant that
+rejects remaining holes.
+
 ### 2026-10-19: future typed-DeRez plan narrowed
 
 Earlier drafts proposed broad typed DeRez followed by incremental
@@ -794,6 +815,12 @@ if they change.
     point is bounded trial/search, but the exact solver design waits until
     typed DeRez beyond Step 3 is planned.
 15. **C++20** is the required standard. Done in `c4310bf8b4`.
+16. **Node representation**: a kind-specific payload `std::variant` inside
+    the common `Node`, with the common layout header inlined into `Node`
+    rather than a separate header struct. `kind` is derived from the payload;
+    `simpleType`, attributes, width, and value live only in the field
+    payloads. Holes are payload alternatives in the same `NodeArena`; there is
+    no separate hole arena and no stored `HoleId` on every node.
 
 ## Deferred and future work (unplanned)
 

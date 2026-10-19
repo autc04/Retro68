@@ -400,28 +400,119 @@ or fall back to `data`.
 
 ### Layout nodes
 
+A node has one inline common layout header and a kind-specific payload. The
+header is not a separate struct.
+
 ```cpp
 enum class NodeKind {
     Sequence, IntField, Compound, StringField,
-    Array, Switch, Label, Fill, Align
+    Array, Switch, Label, Fill, Align,
+    FieldsHole, ElementsHole
 };
+
+struct CountRange {
+    std::optional<std::uint32_t> min;
+    std::optional<std::uint32_t> max;
+};
+
+struct SequenceData {};
+struct CompoundData {};
+struct ArrayData {};
+struct SwitchData {};
+struct LabelData {};
+
+struct IntFieldData {
+    SimpleType type;
+    std::uint8_t attrs = 0;
+    SymId width = noSym;
+    SymId value = noSym;
+};
+
+struct StringFieldData {
+    SimpleType type;
+    std::uint8_t attrs = 0;
+    SymId width = noSym;
+    SymId value = noSym;
+};
+
+struct FillData {
+    FillUnit unit;
+    SymId count;
+};
+
+struct AlignData {
+    FillUnit unit;
+};
+
+struct FieldsHoleData {
+    FieldRange remainingFields;
+    std::int64_t left = 0;       // known bit offsets in the DeRez working tree
+    std::int64_t right = 0;
+    std::uint32_t leftCursor = 0;
+    std::uint32_t rightCursor = 0;
+};
+
+struct ElementsHoleData {
+    FieldRange elementSchema;
+    CountRange count;
+    std::int64_t left = 0;
+    std::int64_t right = 0;
+    std::uint32_t leftElements = 0;
+    std::uint32_t rightElements = 0;
+};
+
+using NodePayload = std::variant<
+    SequenceData, CompoundData, ArrayData, SwitchData, LabelData,
+    IntFieldData, StringFieldData, FillData, AlignData,
+    FieldsHoleData, ElementsHoleData
+>;
 
 struct Node {
-    NodeKind kind;
     SymId size;              // the only independent layout quantity
     SymId start;             // memoized derived position, not source of truth
-    NodeId parent;                   // sibling rank is derived from the parent's child list
-    std::uint32_t childFirst;
-    std::uint32_t childCount;
-    SimpleType simpleType;
-    std::uint8_t attrs;
-    SymId value;
-    SymId width;
+    NodeId parent;           // sibling rank is derived from the parent's child list
+
+    std::uint32_t childFirst = 0;
+    std::uint32_t childCount = 0;
+
     yy::location loc;
+    NodePayload payload;
 };
+
+using NodeArena = Arena<NodeTag, Node>;
 ```
 
-Direct children are stored contiguously in `ResourceInstance::childIds`.
+There is no stored `kind` field: `nodeKind(node)` is derived from
+`payload.index()`/a visitor. There is no stored `simpleType`, `attrs`, `width`,
+or `value` on every node: those live only in `IntFieldData` and
+`StringFieldData`. There is no separate hole arena: `FieldsHoleData` and
+`ElementsHoleData` are ordinary payload alternatives in the same `NodeArena`.
+
+`Node` has no meaningful default payload. Construct it through an explicit
+payload, or provide a clearly named `UninitializedNode` alternative if
+`Arena::reserve()` is required. Do not default it to `SequenceData`.
+
+Hole payloads are DeRez-only. A complete Rez layout contains no
+`FieldsHoleData` or `ElementsHoleData`; the DeRez driver removes or freezes
+them before producing a solved layout or data tree. Hole bounds are concrete
+bit offsets in the DeRez working tree; the shared Rez driver never sees them.
+
+Direct children are stored contiguously in `ResourceInstance::childIds`. A
+hole is a normal child node with a hole payload, not a missing child or a null
+reference.
+
+Partial-layout invariants:
+
+- Every sequence's child list is complete; holes are explicit children.
+- Children are ordered, non-overlapping, and cover the sequence's bit range.
+- A `FieldsHoleData` has a non-empty remaining field range and non-empty bit
+  range.
+- An `ElementsHoleData` has an element schema, a count range, and non-empty
+  bit range unless its count range is known to be zero.
+- A completed layout contains no `FieldsHoleData` or `ElementsHoleData`.
+- A hole is never an overlay on a decoded node; decoded and hole payloads are
+  disjoint in the child list.
+- Labels attach to decoded boundaries, not to mutable hole internals.
 
 ### Positions and anchors
 
