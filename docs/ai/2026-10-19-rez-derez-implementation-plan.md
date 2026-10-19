@@ -1,0 +1,615 @@
+# Rez / DeRez / Rizz implementation plan
+
+Date: 2026-10-19
+Status: living plan. As-built history is preserved; future steps describe the
+intermediate states we intend to pass through.
+
+Companion documents:
+
+- [Rez language notes](2026-10-18-rez-language-notes.md)
+- [Rez / DeRez / Rizz architecture](2026-10-19-rez-derez-architecture.md)
+
+## Purpose and conventions
+
+This document records:
+
+- what was planned,
+- what was actually built,
+- where the implementation diverged from the plan,
+- what is planned next,
+- what is explicitly deferred or unplanned.
+
+It does not retroactively rewrite history. If a step as built does not match
+its original purpose, the divergence is recorded here and new steps are added
+to course-correct.
+
+Naming:
+
+- **Milestone 0** and **Milestone 1** are the historical steps from the original
+  combined notes.
+- **Current plan Step 1/2a/2b/3** is the agreed three-step DeRez plan.
+
+Status values:
+
+- **Done** — implemented and validated.
+- **Planned** — agreed scope, not started.
+- **Deferred** — known feature work, no detailed plan yet.
+- **Unplanned** — explicitly outside the current plan; needs a future design.
+
+## Status at a glance
+
+| Item | Status | Notes |
+|---|---|---|
+| Milestone 0: data-only DeRez | Done | `Rez/DeRez.cc`, `DeRezRoundTrip` |
+| Milestone 1: symbolic core + Rez port | Done | Legacy two-pass engine removed |
+| Current plan Step 1: type-file environment and DeRez mode | Planned | Requires `DeRez` to link `RezLib` |
+| Current plan Step 2a: `Rizz` formatter | Planned | Standalone tool first |
+| Current plan Step 2b: decoder infrastructure and oracle | Planned | No typed decoding yet |
+| Current plan Step 3: special-case decoder | Planned | Restricted vertical slice only |
+| General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
+| Deferred language features | Deferred | Feature work, not architecture |
+
+## Milestone 0: data-only DeRez (as built)
+
+### Original purpose
+
+The first deliverable was DeRez scaffolding that only emits `data` statements
+and round-trips byte-for-byte. It was intentionally independent of the Rez
+rewrite and provided:
+
+- an end-to-end DeRez harness,
+- a golden-test generator,
+- a permanent fallback for every later typed case.
+
+### What was built
+
+Implemented in `Rez/DeRez.cc`:
+
+- `DeRez [options] resource-file` reads through `ResourceFile`
+  (autodetection of raw resource forks, AppleSingle/AppleDouble, MacBinary,
+  etc.) and writes to stdout or `-o file`.
+- Output is one
+  `data 'TYPE' (id [, "name"] [, attrs]) { $"..." };` per resource.
+- Long data is split into 16-byte hex lines; empty data is `{ }`.
+- Resource names are escaped (`"`, backslash, control/high-bit bytes use
+  `\0xXX`), so arbitrary Pascal-string names round-trip.
+- Attributes decode to keywords where possible: `sysheap`, `purgeable`,
+  `locked`, `protected`, `preload`, `changed`. Remaining bits (reserved
+  0x01/0x80) are emitted as a numeric literal OR-ed with the keywords
+  (e.g. `purgeable, 0x81`). Zero bits are omitted.
+- Type codes print as character literals when all four bytes are printable
+  ASCII, otherwise as a numeric literal (e.g. `0x80000001`).
+
+Two parser extensions were needed for the round-trip contract:
+
+- `res_type` accepts `INTLIT` as well as `CHARLIT`, so numeric type codes can
+  be recompiled.
+- `resource_attributes` accepts `INTLIT`, OR-ing the value into the attribute
+  byte, so numeric attributes can be recompiled.
+
+### Validation
+
+- `Rez/Test/DeRezRoundTrip.cmake` (CTest `DeRezRoundTrip`) compiles
+  `Rez/Test/DeRezRoundTrip.r`, DeRezzes it, recompiles the output, DeRezzes
+  again, and compares the two texts.
+- The fixture covers printable/numeric type codes, high-bit type codes, names
+  with quotes/backslashes/high-bit bytes, numeric attributes including 0x81,
+  empty data, and a negative ID.
+- Manual round-trips succeeded for the built `dialog.r.rsrc.bin`, `WDEF`,
+  `wdefshell.r`, `LauncherIcon.r`, and `HelloWorld.APPL` resources.
+
+### Divergences and notes
+
+- No architectural divergence: the step was built as a data-only vertical
+  slice.
+- Apple compatibility notes from differential testing:
+  - Apple Rez accepts the standard attribute keywords and numeric-only
+    attributes.
+  - Apple Rez rejects the `changed` keyword (although Apple DeRez displays it).
+  - Apple Rez does not accept a numeric attribute mixed with keywords.
+  - Our Rez accepts both forms, so the round-trip contract is unaffected.
+    The output is still useful for differential testing of common attributes,
+    but resources with `changed`/reserved bits may not recompile with Apple Rez.
+- Deliberately not implemented at this point: `-only`/`-skip`, typed
+  decompilation, type files, and data-fork output.
+
+## Milestone 1: symbolic core and Rez port (as built)
+
+### Original plan
+
+The written sub-step plan was:
+
+1. **Core primitives.** Tagged IDs, arenas, ranges, source locations.
+2. **Values, expressions, symbols.** `Value`, flat `Expr` arena, `Sym` /
+   `SymState`, data-driven `Computation`, `force()` with dependency stack and
+   cycle reporting. Settle the evaluation/error model here.
+3. **New schema AST.** Flat `Field` variant plus `FieldRange`; parser emits
+   it. Fold in parser prerequisites (`cstring`, operators, keywords as
+   identifiers).
+4. **Resource data tree and element grouping.** Preserve separators; group
+   items into array elements including `{,}`, `{;}`, all-constant and
+   variable-arity elements.
+5. **Layout tree and anchors.** `Node` with only `size`; positions derived
+   from anchors; `startOf()`/`sizeOf()`; `RootStart`/`RootEnd`. Validate on
+   FONT, EVIL, and EVI2.
+6. **Rez instantiation.** Schema x data -> layout; labels, align/fill, forward
+   `$$CountOf`, nested array indices.
+7. **Materialization and new Rez driver.** Force sizes, bit writer, symbolic
+   peek provider, 16 MB and zero-width guards.
+8. **Flip default and delete the old engine.**
+
+The new pipeline was to stay behind a switch until the corpus matched, so
+intermediate commits remained green.
+
+### What was built
+
+Step 1 is implemented. The symbolic compiler is the only Rez backend; the
+legacy two-pass compiler (`ResourceCompiler`, the `compile()` methods on schema
+nodes, and the old expression evaluators) has been removed.
+
+New core files:
+
+- `Rez/Core/Id.h` — tagged IDs and append-only arenas.
+- `Rez/Core/Value.h` — `Value`, flat expression arena, `EvalError`.
+- `Rez/Core/Model.h` — schema/data arenas, `Program`, `TypeDefinition`,
+  `FieldRange`, `Sym`/`Computation`, layout `Node`, `ResourceInstance`.
+- `Rez/Core/Compile.{h,cc}` — instantiation, lazy evaluator, position/size
+  derivation, emission.
+- `Rez/TypeSpec.h` — type-definition lookup key.
+
+What is covered:
+
+- The parser emits `ExprId`, `FieldId`, and `DataId` directly. The old
+  polymorphic AST and the conversion layer are gone.
+- Type definitions and expression ASTs live in the shared `Program`;
+  `Sym`/`Scope`/`Node` and the per-resource `childIds` live in
+  `ResourceInstance`.
+- Every unknown is a `Sym` with a data-defined `Computation`; forcing is lazy
+  and cycle-checked.
+- Layout nodes store only `size`; `start` is a memoized `CStart` term computed
+  as `start(parent) + prefix sum of earlier siblings`.
+- Forward `$$CountOf` (EVIL) and forward label references (EVI2) resolve
+  correctly and consistently. The same label can no longer take two values in
+  one resource.
+- All-constant array elements take their count from separators
+  (`{}`/`{,}`/`{;}`/`{;;}`), and the parser preserves comma/semicolon order.
+- Self-referential string lengths (the `ppat` idiom) detect the cycle and fall
+  back to the supplied content length, matching Apple Rez.
+- The 16 MB resource-size limit and zero-width writes are guarded.
+
+Validation performed:
+
+- `RezUnitTests`, `DeRezRoundTrip`, `Issue250`, and `SymbolicRegressions` pass.
+  `Issue250` checks the FONT fixture: the symbolic core computes
+  `Offset = 192`, while the old compiler produced 48.
+- Before deleting the legacy engine, `Samples/Dialog`,
+  `Samples/SharedLibrary`, `Samples/WDEF/wdefshell`,
+  `LaunchAPPL/Server/LaunchAPPLServer`, and
+  `LaunchAPPL/Server/LauncherIcon` were compiled with both backends and the
+  resource forks compared byte-for-byte; all matched.
+  `Samples/WDEF/wdef` and `Samples/SystemExtension` were also checked by hand
+  against the legacy output.
+- After installing the new binaries into `build/toolchain`, the
+  `Retro68APPL.r` application template was compiled with `--copy`/`--data`
+  exactly as `add_application` does. Its resource fork is byte-identical to
+  the existing HelloWorld application resource fork (verified through DeRez).
+
+### Divergences and decisions recorded at build time
+
+These were the formerly open design gaps; they were settled during Step 1.
+
+- **Error model**: evaluation uses exceptions (`EvalError`, and `CycleError`
+  carrying the offending symbol chain). Structural failures abort the current
+  resource; diagnostics go through the existing sink. Array-count mismatches
+  are reported and compilation continues. Cycles reset the symbols they touch
+  to `Unknown` so a local fallback (self-referential string lengths) can
+  retry.
+- **`Computation` shape**: the variant contains `CConstant`, `CEvalExpr`,
+  `CBinary`, `CUnary`, `CStart`, `CPeek`, `CSum`, `CFillSize`, `CAlignSize`,
+  and `CStringSize`. Label and `$$CountOf` references are resolved by
+  `evalExpr()` with the current `Scope`; they do not need separate symbols.
+- **Position API**: `Node` stores only `size` and a memoized `start` symbol.
+  `CStart` computes `start(parent) + prefix sum` and the root is anchored at
+  zero. This was validated on FONT, EVIL, and EVI2.
+- **Element grouping**: consecutive values fill one element until its
+  value-consuming slots are satisfied; commas and semicolons then delimit
+  elements. Zero-slot (all-constant) elements count delimiters directly. The
+  documented `{}`/`{,}`/`{;}`/`{;;}` cases pass.
+
+Deviation from the written sub-step ordering:
+
+- The parser was switched to emit the core arenas directly, and the earlier
+  conversion adapter was removed. This was a change in sequencing, not in
+  target design.
+- The arena shapes were corrected during that switch:
+  - direct children live in an ID-list arena,
+  - parsed schema and data expressions share the `Program` expression arena,
+  - `FieldRange` indexes `Program::fieldChildren`, not the field arena.
+- No deviation remains in the final ordering.
+
+### Known limitations carried forward
+
+These are not Step 1 regressions; they are known gaps to address in future
+steps:
+
+- DeRez is still data-only; typed decompilation is the next milestone.
+- The parser does not yet understand `cstring`, the comparison/logical
+  operators, `%`, or the full escape set. None is needed by the current
+  corpus.
+- `$$ArrayIndex` ignores an explicit subscript argument; `$$CountOf` accepts
+  subscripts.
+- Resource IDs/names are still evaluated at parse time.
+- Diagnostics from included files report the main file name with the included
+  file's line number, because the lexer's `curFile` string is overwritten for
+  each token while locations keep a pointer to it. This is a pre-existing
+  diagnostic bug, not a compiler bug.
+
+## Current three-step plan
+
+This is the agreed next milestone. Only steps 1–3 are planned. Everything
+beyond step 3 is deliberately not planned here.
+
+### Step 1: type-file environment and DeRez mode
+
+#### Goal
+
+Let DeRez reuse the Rez front end to load type definitions without compiling
+unrelated resources.
+
+#### Intermediate state
+
+`DeRez` still emits only `data` statements, but it can parse type files and
+build a `rez::Program` containing schemas. No typed decoding exists yet.
+
+#### Work
+
+- Extend the CLI to accept type files:
+  `DeRez [options] resource-file [type-file...]`.
+- Add the basic options:
+  - `-I path` for include paths,
+  - `-D define` for preprocessor definitions,
+  - `-o file` for output,
+  - `--data-only`,
+  - `--verbose`,
+  - basic `-only` / `-skip` resource filtering.
+- Add a "parse types only" mode to `RezWorld` / the parser: type definitions
+  are recorded in `rez::Program`; `resource` statements are ignored or
+  validated but not compiled.
+- Add a lexer/preprocessor mode for DeRez (`DeRez=1`, `Rez=0`).
+- Link the `DeRez` executable against `RezLib` in `Rez/CMakeLists.txt`.
+
+#### Validation
+
+- Universal RIncludes parse cleanly.
+- Parsing type files has no resource-compilation side effects.
+- The existing data-only `DeRezRoundTrip` test still passes.
+
+### Step 2a: `Rizz` — standalone Rez formatter
+
+#### Goal
+
+Build the formatter first, independently of DeRez, so it can be trusted and
+tested on its own.
+
+#### Intermediate state
+
+A standalone `Rizz` executable formats Rez source. DeRez still emits `data`
+directly; the shared formatting backend exists but is not yet used by a typed
+decoder.
+
+#### Work
+
+- Add a shared formatting module, e.g. `Rez/Format.{h,cc}`.
+- Add a `Rizz` executable, e.g. `Rez/Rizz.cc`.
+- `Rizz input.r [-o output.r]` produces canonical Rez source.
+
+The formatter needs to be independently useful, which means preserving
+comments and preprocessor directives. The current `Program` AST does not retain
+them, so `Rizz` should be based on a token/CST layer rather than only the
+compiled AST:
+
+- preserve comments and `#include` / `#define` / `#if` directives;
+- normalize indentation, spacing, braces, commas/semicolons, and line breaks;
+- leave literals and semantics untouched;
+- expose a formatting API that DeRez can reuse for its generated data tree.
+
+#### Validation
+
+All independent of DeRez:
+
+- **Idempotence**: `Rizz(Rizz(x)) == Rizz(x)`.
+- **Semantic equivalence**: parsing/recompiling before and after formatting
+  produces identical resources.
+- **Preservation**: comments and directives survive.
+- **Golden tests** for representative type definitions and resource bodies.
+- Optional CI mode: `Rizz --check file.r` verifies canonical formatting.
+
+### Step 2b: decoder infrastructure and round-trip oracle
+
+#### Goal
+
+Build the shared machinery every decoder implementation will use.
+
+#### Intermediate state
+
+The decoder can be exercised on synthetic or trivial schemas, but typed output
+is not yet enabled for the corpus. The `data` fallback remains the only
+production path.
+
+#### Work
+
+- Add `Rez/Core/Decompile.{h,cc}` with:
+  - a bounds-checked, MSB-first `BitReader`;
+  - a `DeRezContext` carrying the current bit position, scope, labels,
+    diagnostics, and resource-size limits;
+  - `decodeResource(program, typeDefinition, bytes) -> DecodeResult`.
+- Have the decoder produce a data tree that can be:
+  - rendered by the `Rizz` formatting backend, and
+  - passed to `rez::compileResource` for verification.
+- Implement the round-trip oracle: compile the generated tree, compare bytes,
+  and fall back to `data` on mismatch, exception, or unsupported input.
+- Keep the existing data-only emitter as the invariant fallback.
+
+#### Validation
+
+- Decoder unit tests with synthetic schemas.
+- The data-only path remains byte-identical.
+- Failure paths reliably produce `data`, not partial typed output.
+
+### Step 3: special-case decoder (vertical slice)
+
+#### Goal
+
+Validate the whole framework end-to-end with a deliberately restricted decoder.
+Step 3 itself is the special case: it handles only a narrow schema subset and
+contains no per-type exceptions.
+
+#### Intermediate state
+
+A small set of typed resources decompiles and recompiles byte-identically.
+Everything outside the subset falls back to `data`.
+
+#### Supported subset
+
+Strictly left-to-right schemas whose sizes and counts are either statically
+known or recoverable from values already decoded earlier in the resource:
+
+- scalar fields, including named values and display attributes such as
+  `hex`, `literal`, `binary`, and `unsigned`;
+- constant/default fields (`= expr`), which are skipped and optionally
+  verified;
+- `char`, `pstring`, `wstring`, and strings with explicit lengths;
+- `point`, `rect`, and `bitstring`;
+- `fill` and `align`;
+- labels;
+- arrays with explicit or already-decoded counts;
+- switches only where the key is directly selectable from already-decoded data.
+
+#### Explicitly out of scope
+
+- open-ended arrays, including `MENU`'s item array;
+- `$$CountOf` inversion or equation solving;
+- forward labels, anchored peeks, or label-difference equations;
+- bounded backtracking or memoized ambiguous decoding;
+- `#if derez`, `cstring`, `$$PackedSize`, `$$ResourceSize`, `$$Resource`,
+  `$$Format`;
+- Apple DeRez output parity.
+
+Anything outside the supported subset emits `data`.
+
+#### Validation
+
+- At least one real typed resource that fits the supported subset decompiles,
+  recompiles byte-identically, and is verified through the oracle.
+- Every other resource in the test set falls back to `data` and still
+  round-trips byte-identically.
+- No type-specific code paths are added to make the fixture pass.
+
+## Test strategy
+
+### Compile regression tests
+
+Create unit tests that compile small schemas/resources and compare exact bytes
+(hex). Priority cases:
+
+1. `FONT` from issue #250 (must finish in milliseconds and produce the same
+   288-byte bitmap, 43+43 tables, empty optional arrays).
+2. `FOND` with conditional arrays and label-indexed tables.
+3. `ppat` with the self-referential `hex string [(ColorTable - PixelData)/8]`.
+4. `cfrg` (computed offsets from forward array labels).
+5. `icns` in Rez mode (`#if derez` else branch).
+6. `DITL` nested switches.
+7. `MENU` open-ended array (Rez side) and all-constant array separator cases.
+8. Nested arrays with `$$CountOf` / `$$ArrayIndex` and label subscripts.
+9. `hex string` with too-short/too-long content (truncate/pad).
+10. `pstring`/`wstring` length clamping and padding.
+11. Zero-width fields, very large/negative computed lengths (must error, not
+    hang).
+12. The EVIL example and its `EVI2` variant (forward `$$CountOf` in a string
+    length, plus a forward label used before the array). Expected bytes are
+    recorded in the language notes; the historical Rez passed EVIL but
+    silently miscompiled EVI2.
+13. Issue #250 `FONT`, byte-comparing against the Apple-generated golden
+    resource.
+
+Golden fixtures: `Samples/**/*.r` and `LaunchAPPL/Server/*.r` are the
+end-to-end corpus. The Apple emulator can generate authoritative fixtures for
+any input that uses Apple-compatible syntax; store those under a test
+fixtures directory. Existing `build/build-target*/**/*.r.rsrc.bin` files were
+generated by a previous build and may differ; prefer freshly generated
+fixtures from Apple Rez or from the new implementation once it is trusted.
+
+### DeRez tests
+
+- **Round-trip**: for each fixture resource, `DeRez -> Rez -> compare` must be
+  byte-identical.
+- **Fallback**: resources whose schema is not reversible must produce a
+  `data` statement whose recompilation is byte-identical.
+- Corpus: all resources in the built `.APPL`/`.rsrc` outputs, plus the
+  standard types in the universal interfaces.
+- Specific hard cases, for future typed-DeRez coverage: FONT, FOND, MENU,
+  DITL, cfrg, icns, PICT (`$$PackedSize`), INTL (long forward-label chains),
+  `flac` (expected fallback), and the EVIL example as the target for equation
+  solving.
+- **Data-only skeleton**: implemented. `Rez/Test/DeRezRoundTrip.cmake`
+  (CTest `DeRezRoundTrip`) compiles a fixture, DeRezzes it, recompiles the
+  output, DeRezzes again, and compares the texts. The fixture covers numeric
+  and high-bit type codes, escaped names, numeric attributes, empty data, and
+  negative IDs. Manual checks also round-tripped the built
+  `dialog.r.rsrc.bin`, `WDEF`, `wdefshell.r`, `LauncherIcon.r`, and
+  `HelloWorld.APPL` resources.
+
+### Tooling
+
+- Add a `--dump-ir` / `--trace-expr` debug mode (optional) to inspect symbol
+  dependencies.
+- Keep `-d` verbose output useful but never make it part of correctness.
+- Add timeouts/bounded memory to the test harness so hangs fail loudly.
+- Use the Apple emulator as a differential oracle where useful; parity is not
+  a requirement.
+
+## Plan revisions and divergence log
+
+### 2026-10-19: original combined notes split
+
+The original `2026-10-18-rez-language-and-architecture-notes.md` mixed
+language research, target architecture, and implementation status. It was
+split into:
+
+- `2026-10-18-rez-language-notes.md` — language and research findings;
+- `2026-10-19-rez-derez-architecture.md` — target architecture;
+- this implementation plan — as-built history and future steps.
+
+### 2026-10-19: Step 1 as-built divergences
+
+Recorded above under Milestone 1:
+
+- parser switched to emit the core AST directly;
+- conversion adapter removed;
+- arena/child-range shapes corrected;
+- legacy engine deleted in the same milestone.
+
+These are preserved as history, not retroactively edited into the original
+sub-step list.
+
+### 2026-10-19: future typed-DeRez plan narrowed
+
+Earlier drafts proposed broad typed DeRez followed by incremental
+`$$CountOf` equation solving, open-ended-array backtracking, and per-case
+handling for types such as MENU. That direction was discarded as too ad hoc.
+
+Current decision:
+
+- only the three-step plan above is planned;
+- Step 3 is itself the special-case vertical slice;
+- there are no per-type heuristics, and MENU's open-ended array is out of
+  scope;
+- anything beyond Step 3 requires a future general design, not a pile of
+  special cases.
+
+The step split is:
+
+- Step 2a: standalone `Rizz` formatter;
+- Step 2b: decoder infrastructure and round-trip oracle;
+- Step 3: the restricted special-case decoder.
+
+## Decisions and constraints
+
+These decisions apply to the current plan and should be revisited explicitly
+if they change.
+
+1. **Scope**: shared core plus a minimal DeRez. Milestone 0 (data-only DeRez)
+   and Milestone 1 (symbolic Rez core) are done. The current plan covers only
+   Steps 1–3.
+2. **Compatibility target**: our own corpus for now — universal RIncludes,
+   `Samples/**/*.r`, `LaunchAPPL/Server/*.r`, `libretro/*.r`. Full language
+   coverage is later.
+3. **Exceed Apple where the model naturally allows it**: forward `$$CountOf`
+   in Rez, pre-array general label-difference equations in DeRez, and Rez cases
+   that need more than two passes. These are future capabilities; the current
+   Step 3 does not implement the DeRez side.
+4. **Command-line compatibility with Apple is a non-goal.**
+5. **Preprocessor**: keep Boost.Wave and accept its differences; do not
+   reimplement a case-insensitive C preprocessor by hand.
+6. **Parser changes are acceptable**: structured resource bodies preserving
+   comma/semicolon semantics, `cstring`, keyword/identifier fixes, and a
+   Rez/DeRez mode. The parser may stay a superset of Apple's syntax.
+7. **Sample files are normalized to Apple syntax** where they relied on the
+   superset, so they can be used as differential-test inputs. Done in
+   `0d1a863613`.
+8. **Testing oracle**: `ssh virtualtiger` reaches a Mac OS X 10.4 emulator
+   with Apple's `/Developer/Tools/Rez` and `DeRez`. Write only under
+   `~/RezExperiments/`.
+9. **Cycles**: self-referential string lengths fall back to content length in
+   Rez; DeRez emits `data`. Never silently use zero.
+10. **DeRez model**: labels and label differences are dependency-graph nodes;
+    begin/end-of-resource labels are implicit; `$$CountOf` equations constrain
+    pre- or post-array label differences. This is the target architecture; the
+    current plan does not implement the solver.
+11. **Size limit**: default maximum resource size is 16 MB, with a clear
+    diagnostic and an override for experimentation.
+12. **Design style**: data-oriented types, arenas, and tagged IDs are
+    accepted.
+13. **Unsupported-feature summaries** are in the language notes. All are
+    deferrable; none needs to be in the current three-step plan.
+14. **DeRez equation-solving mechanism is postponed.** The intended starting
+    point is bounded trial/search, but the exact solver design waits until
+    typed DeRez beyond Step 3 is planned.
+15. **C++20** is the required standard. Done in `c4310bf8b4`.
+
+## Deferred and future work (unplanned)
+
+These are known gaps and future capabilities. They do not have detailed steps
+here. Each needs a design that fits the architecture; none should be added as
+a per-type workaround.
+
+### General typed DeRez beyond Step 3
+
+- anchored reads and field positions derived from the resource end;
+- label-difference equation solving;
+- `$$CountOf` inversion for single-unknown equations;
+- bounded search and memoization for open-ended arrays and ambiguous cuts;
+- out-of-order assembly (reading trailing fields before emitting source-order
+  output);
+- nested-array key rules and subscripted `$$CountOf` / `$$ArrayIndex`;
+- DeRez output validation across the full corpus.
+
+### Language and front-end coverage
+
+- `cstring`, `decimal`/`octal` display, full escape set;
+- comparison/logical operators and `%`;
+- `#if derez` support;
+- `$$PackedSize`, `$$ResourceSize`, `$$Resource`, `$$Format`;
+- date/time variables and `$$Shell`;
+- `include`, `read`, `change`, `delete`;
+- keyword/identifier fixes for the remaining corpus files;
+- resource IDs/names evaluated in a proper constant context.
+
+### CLI and tooling
+
+- complete `-only` / `-skip` filtering;
+- data-fork output and other Apple-compatible options where useful;
+- `--dump-ir` / `--trace-expr` diagnostics;
+- performance and memory limits in the test harness.
+
+### Explicitly unplanned
+
+- per-type DeRez hacks;
+- MENU's open-ended item array as a special case;
+- Apple DeRez output parity;
+- solving every legacy schema by accumulating exceptions.
+
+## Verification status
+
+At the end of Milestone 1:
+
+- `RezUnitTests`, `DeRezRoundTrip`, `Issue250`, and `SymbolicRegressions`
+  passed.
+- The symbolic core and the legacy compiler produced byte-identical resource
+  forks for the sample corpus listed under Milestone 1.
+- The `Retro68APPL.r` template produced a resource fork byte-identical to the
+  existing HelloWorld application resource fork.
+- Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
+
+The current three-step plan has not started; its validations are listed per
+step above.
