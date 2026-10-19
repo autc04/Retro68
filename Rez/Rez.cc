@@ -40,24 +40,29 @@ static void CopyBinaryResources(RezWorld& world, const std::string& fn)
 
 int main(int argc, const char *argv[])
 {
+    bool help = false, append = false, debug = false;
+    std::string outputFile, typeCode, creatorCode, dataFileName;
+    std::size_t maxResourceSize = 0;
+    std::vector<std::string> defines, includePaths, copyFiles, ccFiles, inputFiles;
+
     desc.add_options()
-        ("help,h", "show this help message")
-        ("output,o", po::value<std::string>()->default_value("rez.output.rsrc"), "output file")
-        ("append,a", "append to existing output file")
-        ("type,t", po::value<std::string>()->default_value("rsrc"), "output file finder type code")
-        ("creator,c", po::value<std::string>()->default_value("RSED"), "output file finder creator code")
-        ("define,D", po::value<std::vector<std::string>>(), "predefine preprocessor symbol")
-        ("include,I", po::value<std::vector<std::string>>(), "add include file path")
-        ("copy", po::value<std::vector<std::string>>(), "copy resources from other resource file")
-        ("cc", po::value<std::vector<std::string>>(), "also write output to another file")
-        ("debug,d", "debug logging")
-        ("max-resource-size", po::value<std::size_t>()->default_value(std::size_t(16) * 1024 * 1024),
+        ("help,h", po::bool_switch(&help), "show this help message")
+        ("output,o", po::value(&outputFile)->default_value("rez.output.rsrc"), "output file")
+        ("append,a", po::bool_switch(&append), "append to existing output file")
+        ("type,t", po::value(&typeCode)->default_value("rsrc"), "output file finder type code")
+        ("creator,c", po::value(&creatorCode)->default_value("RSED"), "output file finder creator code")
+        ("define,D", po::value(&defines), "predefine preprocessor symbol")
+        ("include,I", po::value(&includePaths), "add include file path")
+        ("copy", po::value(&copyFiles), "copy resources from other resource file")
+        ("cc", po::value(&ccFiles), "also write output to another file")
+        ("debug,d", po::bool_switch(&debug), "debug logging")
+        ("max-resource-size", po::value(&maxResourceSize)->default_value(std::size_t(16) * 1024 * 1024),
             "maximum resource size in bytes")
-        ("data", po::value<std::string>(), "copy data fork from another file")
+        ("data", po::value(&dataFileName), "copy data fork from another file")
     ;
     po::options_description hidden, alldesc;
     hidden.add_options()
-        ("input", po::value<std::vector<std::string>>(), "input file" )
+        ("input", po::value(&inputFiles), "input file" )
     ;
     alldesc.add(desc).add(hidden);
 
@@ -81,109 +86,100 @@ int main(int argc, const char *argv[])
 
     po::notify(options);
 
-    if(options.count("help")
-        || (!options.count("input") && !options.count("copy") 
-            && !options.count("output")))
+    if(help || (inputFiles.empty() && copyFiles.empty()))
     {
         usage();
         return 0;
     }
 
     RezWorld world;
-    world.maxResourceSize = options["max-resource-size"].as<std::size_t>();
+    world.maxResourceSize = maxResourceSize;
 
-    if(options.count("debug"))
+    if(debug)
         world.verboseFlag = true;
 
-    std::string outfile = options["output"].as<std::string>();
     ResourceFile rsrcFile;
 
-    if(options.count("append"))
+    if(append)
     {
-        rsrcFile.read(outfile);
+        rsrcFile.read(outputFile);
 
         world.getResources().addResources(rsrcFile.resources);
     }
 
-    if(options.count("data"))
+    if(!dataFileName.empty())
     {
-        std::string fn = options["data"].as<std::string>();
         ResourceFile dataFile;
-        if(!dataFile.read(fn))
-            world.problem(Diagnostic(Diagnostic::error, "Could not read dataresource file " + fn, yy::location()));
+        if(!dataFile.read(dataFileName))
+            world.problem(Diagnostic(Diagnostic::error, "Could not read dataresource file " + dataFileName, yy::location()));
         rsrcFile.data = dataFile.data;
     }
 
-    if(options.count("copy"))
-        for(std::string fn : options["copy"].as<std::vector<std::string>>())
-            CopyBinaryResources(world, fn);
+    for(const std::string& fn : copyFiles)
+        CopyBinaryResources(world, fn);
 
-    if(options.count("input"))
-        for(std::string fn : options["input"].as<std::vector<std::string>>())
+    for(const std::string& fn : inputFiles)
+    {
+        fs::path path(fn);
+        if(path.extension() == ".rsrc" || path.extension() == ".bin")
         {
-            fs::path path(fn);
-            if(path.extension() == ".rsrc" || path.extension() == ".bin")
+            CopyBinaryResources(world, fn);
+        }
+        else
+        {
+            try
             {
-                CopyBinaryResources(world, fn);
+                RezLexer lexer(world, fn);
+
+                for(const std::string& define : defines)
+                    lexer.addDefine(define);
+                for(const std::string& includePath : includePaths)
+                    lexer.addIncludePath(includePath);
+
+                if(const char *path = getenv("REZ_INCLUDE_PATH"))
+                {
+                    while(const char* end = strchr(path, ':'))
+                    {
+                        if(end != path)
+                            lexer.addIncludePath(std::string(path, end));
+                        path = end + 1;
+                    }
+                    if(*path)
+                        lexer.addIncludePath(path);
+                }
+
+                if(world.verboseFlag)
+                {
+                    std::cerr << "Compiling " << fn << "...\n";
+                }
+
+                RezParser parser(lexer, world);
+                parser.parse();
             }
-            else
+            catch(...)
             {
-                try
-                {
-                    RezLexer lexer(world, fn);
-
-                    if(options.count("define"))
-                        for(std::string define : options["define"].as<std::vector<std::string>>())
-                            lexer.addDefine(define);
-                    if(options.count("include"))
-                        for(std::string path : options["include"].as<std::vector<std::string>>())
-                            lexer.addIncludePath(path);
-
-                    if(const char *path = getenv("REZ_INCLUDE_PATH"))
-                    {
-                        while(const char* end = strchr(path, ':'))
-                        {
-                            if(end != path)
-                                lexer.addIncludePath(std::string(path, end));
-                            path = end + 1;
-                        }
-                        if(*path)
-                            lexer.addIncludePath(path);
-                    }
-
-                    if(world.verboseFlag)
-                    {
-                        std::cerr << "Compiling " << fn << "...\n";
-                    }
-
-                    RezParser parser(lexer, world);
-                    parser.parse();
-                }
-                catch(...)
-                {
-                    world.problem(Diagnostic(Diagnostic::fatalError,"unknown error",yy::location(&fn)));
-                }
+                world.problem(Diagnostic(Diagnostic::fatalError,"unknown error",yy::location(&fn)));
             }
         }
+    }
 
     if(world.hadErrors)
         return 1;
 
     rsrcFile.resources = world.getResources();
-    rsrcFile.creator = options["creator"].as<std::string>();
-    rsrcFile.type = options["type"].as<std::string>();
+    rsrcFile.creator = creatorCode;
+    rsrcFile.type = typeCode;
 
     if(world.verboseFlag)
     {
         std::cerr << "Writing " << rsrcFile.resources.countResources() << " resources.\n";
     }
-    rsrcFile.write(outfile);
+    rsrcFile.write(outputFile);
 
-    if(options.count("cc"))
-        for(std::string ccFile : options["cc"].as<std::vector<std::string>>())
-        {
-            rsrcFile.write(ccFile);
-        }
+    for(const std::string& ccFile : ccFiles)
+    {
+        rsrcFile.write(ccFile);
+    }
 
     return 0;
 }

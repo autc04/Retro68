@@ -162,15 +162,18 @@ int main(int argc, const char *argv[])
 {
     namespace po = boost::program_options;
 
+    bool help = false;
+    std::string input, output;
+
     po::options_description visible("Usage: DeRez [options] resource-file");
     visible.add_options()
-        ("help,h", "show this help message")
-        ("output,o", po::value<std::string>(), "write to a file instead of standard output")
+        ("help,h", po::bool_switch(&help), "show this help message")
+        ("output,o", po::value(&output), "write to a file instead of standard output")
         ;
 
     po::options_description hidden;
     hidden.add_options()
-        ("input", po::value<std::string>(), "resource file")
+        ("input", po::value(&input), "resource file")
         ;
 
     po::options_description all;
@@ -194,19 +197,18 @@ int main(int argc, const char *argv[])
         return 1;
     }
 
-    if(options.count("help"))
+    if(help)
     {
         std::cout << visible << std::endl;
         return 0;
     }
 
-    if(!options.count("input"))
+    if(input.empty())
     {
         std::cerr << "DeRez: no input file\n\n" << visible << std::endl;
         return 1;
     }
 
-    std::string input = options["input"].as<std::string>();
     ResourceFile file;
     if(!file.read(input))
     {
@@ -216,9 +218,8 @@ int main(int argc, const char *argv[])
 
     std::ofstream outFile;
     std::ostream* out = &std::cout;
-    if(options.count("output"))
+    if(!output.empty())
     {
-        std::string output = options["output"].as<std::string>();
         outFile.open(output);
         if(!outFile)
         {
