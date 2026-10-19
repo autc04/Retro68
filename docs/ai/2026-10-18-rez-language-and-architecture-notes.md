@@ -2739,6 +2739,30 @@ Validation:
   resource forks compared byte-for-byte; all matched. `Samples/WDEF/wdef` and
   `Samples/SystemExtension` were also checked by hand against the legacy
   output.
+- After installing the new binaries into `build/toolchain`, the
+  `Retro68APPL.r` application template was compiled with `--copy`/`--data`
+  exactly as `add_application` does. Its resource fork is byte-identical to the
+  existing HelloWorld application resource fork (verified through DeRez).
+
+Decisions taken while implementing (formerly §10.3 gaps):
+
+- **Error model**: evaluation uses exceptions (`EvalError`, and `CycleError`
+  carrying the offending symbol chain). Structural failures abort the current
+  resource; diagnostics go through the existing sink. Array-count mismatches
+  are reported and compilation continues. Cycles reset the symbols they touch
+  to `Unknown` so a local fallback (self-referential string lengths) can
+  retry.
+- **`Computation` shape**: the variant contains `CConstant`, `CEvalExpr`,
+  `CBinary`, `CUnary`, `CStart`, `CPeek`, `CSum`, `CFillSize`,
+  `CAlignSize`, `CStringSize`. Label and `$$CountOf` references are resolved
+  by `evalExpr()` with the current `Scope`; they do not need separate symbols.
+- **Position API**: `Node` stores only `size` and a memoized `start` symbol;
+  `CStart` computes `start(parent) + prefix sum` and the root is anchored at
+  zero. This was validated on FONT, EVIL and EVI2.
+- **Element grouping**: consecutive values fill one element until its
+  value-consuming slots are satisfied; commas and semicolons then delimit
+  elements. Zero-slot (all-constant) elements count delimiters directly. The
+  documented `{}`/`{,}`/`{;}`/`{;;}` cases pass.
 
 Deviation from the written sub-step ordering (the only one): the parser still
 builds the legacy polymorphic AST, and `Core/Compile.cc` converts it into the

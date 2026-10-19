@@ -180,20 +180,6 @@ struct CUnary
     SymId a = noSym;
 };
 
-// Position of a label, or an array count, looked up lazily. The subscript
-// expressions are evaluated at force time; empty means "use the scope path".
-struct CLabel
-{
-    std::string name;
-    std::vector<SymId> subs;
-};
-
-struct CCountOf
-{
-    std::string name;
-    std::vector<SymId> subs;
-};
-
 // start(node) = derived from anchors and prefix sums.
 struct CStart
 {
