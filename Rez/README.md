@@ -14,6 +14,43 @@ Data structures by role
 
 All core types are in `namespace rez`.
 
+### High-level structures
+
+| Conceptual name | Concrete representation | What it is |
+|---|---|---|
+| **Parsed program** (`Program`) | `rez::Program` | Everything produced by parsing, shared by all resources: schema AST, expression AST, data tree and type map. Owned by `RezWorld`. |
+| **Schema AST** | `Program::fields`, `Program::fieldChildren`, `Program::types`, `TypeDefinition`, `FieldRange`, `FieldId` | The parsed `type` declarations. `Field` is a variant of `SimpleField`, `ArrayField`, `SwitchField`, `LabelField`, `FillField`. `FieldRange` selects one list's direct children from `fieldChildren`. Immutable after parsing. |
+| **Expression AST** | `Program::exprs`, `Expr`, `ExprId` | The parsed expressions from **both** type definitions and resource bodies. Stored in one flat arena; `Expr::args` are `ExprId`s. |
+| **Data tree** | `Program::data`, `DataCompound`, `DataToken`, `DataItem`, `DataId` | The parsed resource body: nested `{...}` compounds, `Case` items, expressions, and the comma/semicolon tokens between them. This is the **input** data tree. It is not the layout tree. |
+| **Layout tree** (also called **instance tree**) | `ResourceInstance::nodes`, `Node`, `NodeId`, `ResourceInstance::childIds` | The instantiated output structure: sequences, fields, arrays, switches, labels, fill/align. Built from the schema AST × data tree. Each node has a symbolic size; positions are derived. This is what “layout” refers to. |
+| **Symbol graph** | `ResourceInstance::syms`, `Sym`, `Computation`, `SymId` | The lazy dependency graph of unknown values, sizes and positions. It is a graph, not a tree: a symbol may depend on several others and can be forced from either direction. |
+| **Scope table** | `ResourceInstance::scopes`, `Scope`, `ScopeId` | Per-field-occurrence evaluation context: field-local named values, array subscript path, and array-name→index map. |
+| **Resource instance** | `ResourceInstance` | One resource's synthesis state: a link to the shared `Program`, its body `DataId`, the layout tree, the symbol graph, the scopes, and the label/count tables. |
+| **Output resources** | `Resources`, `Resource` (`Rez/ResourceFork.h`) | The final resource bytes and metadata. |
+
+Terminology used in the notes and code:
+
+- **AST** means the immutable parsed structures in `Program`: the schema AST and the expression AST.
+- **Data tree** always means `Program::data` (`DataCompound`/`DataItem`), i.e. the parsed resource body. It never means the layout.
+- **Layout tree** or **instance tree** means `ResourceInstance::nodes` (`Node`).
+- **Program** is parse-once state shared by all resources; **ResourceInstance** is per-resource state created during compilation.
+- Expressions exist in both places: schema expressions are reusable templates, data expressions belong to one resource. Evaluation is always per-instance via `CEvalExpr { ExprId, ScopeId }`.
+
+At a glance:
+
+```text
+Rez source
+    | RezLexer + RezParser
+    v
+Program { schema AST, expression AST, data tree }
+    | Compiler::instantiateFields (schema AST x data tree)
+    v
+ResourceInstance { layout tree, symbol graph, scopes }
+    | Evaluator::force / emitNode
+    v
+resource bytes
+```
+
 ### Identity and storage
 
 | Type | Meaning | File |
@@ -24,28 +61,28 @@ All core types are in `namespace rez`.
 | `Range<IdT>` | Contiguous range of item IDs; **only used by a unit test now** — not for child lists | `Rez/Core/Id.h` |
 | `FieldRange` | `{first,count}` into `Program::fieldChildren` | `Rez/Core/Model.h` |
 
-### Parsed, shared data (`Program`)
+### Parsed input: `Program` (AST + data tree)
 
-Owned by `RezWorld` (`Rez/RezWorld.h`), built by the parser (`Rez/RezParser.yy`).
+Owned by `RezWorld` (`Rez/RezWorld.h`), built by the parser (`Rez/RezParser.yy`). This is the immutable input side: schema AST, expression AST and data tree.
 
 | Member / type | Meaning | File |
 |---|---|---|
-| `Program::exprs: ExprArena` | All AST expressions, schema **and** resource bodies | `Rez/Core/Model.h` |
+| `Program::exprs: ExprArena` | Expression AST: all expressions, schema **and** resource bodies | `Rez/Core/Model.h` |
 | `Expr` | Flat expression node: kind, args (`ExprId`), int/string payload, op | `Rez/Core/Value.h` |
-| `Program::fields: FieldArena` | All schema fields, any nesting | `Rez/Core/Model.h` |
+| `Program::fields: FieldArena` | Schema AST: all schema fields, any nesting | `Rez/Core/Model.h` |
 | `Field` | `variant<SimpleField, ArrayField, SwitchField, LabelField, FillField>` | `Rez/Core/Model.h` |
 | `Program::fieldChildren` | Direct field IDs, grouped per field list | `Rez/Core/Model.h` |
-| `Program::data: DataArena` | All parsed resource bodies | `Rez/Core/Model.h` |
+| `Program::data: DataArena` | Data tree: all parsed resource bodies | `Rez/Core/Model.h` |
 | `DataCompound` / `DataToken` | Token list (`Item`, `Comma`, `Semicolon`) preserving separators | `Rez/Core/Model.h` |
 | `DataItem` | `Expr`, `Compound`, or `Case` item in a body | `Rez/Core/Model.h` |
-| `Program::types` | `map<TypeSpec, TypeDefinition>` | `Rez/Core/Model.h` |
+| `Program::types` | Schema AST: `map<TypeSpec, TypeDefinition>` | `Rez/Core/Model.h` |
 | `TypeDefinition` | Just a `FieldRange` into `fieldChildren` | `Rez/Core/Model.h` |
 | `TypeSpec` | `(ResType, optional ID)` lookup key | `Rez/TypeSpec.h` |
 | `ResSpec` | Resource `(type, id, attrs, name)` | `Rez/ResSpec.h` |
 
-### Per-resource compile state (`ResourceInstance`)
+### Per-resource synthesis: `ResourceInstance` (layout tree + symbol graph)
 
-Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond one resource.
+Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond one resource. This is the output side: layout tree, symbol graph and scopes.
 
 | Member / type | Meaning | File |
 |---|---|---|
@@ -55,7 +92,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `Sym` | `{state, value, Computation, loc}` | `Rez/Core/Model.h` |
 | `Computation` | `variant<CConstant, CEvalExpr, CBinary, CUnary, CStart, CPeek, CSum, CFillSize, CAlignSize, CStringSize>` | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
-| `nodes: NodeArena` | Instantiated layout tree | `Rez/Core/Model.h` |
+| `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
 | `Node` | `{kind, size SymId, start SymId, parent, index, child range, field Syms}` | `Rez/Core/Model.h` |
 | `childIds` | Direct child `NodeId`s, grouped per parent | `Rez/Core/Model.h` |
 | `root`, `rootSize` | Root sequence and its size symbol | `Rez/Core/Model.h` |
@@ -65,7 +102,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 
 `CEvalExpr { ExprId, ScopeId }` is the bridge: `ExprId` points into the shared `Program::exprs`; `ScopeId` points at this resource's scope. A schema expression is a template reused by every element/resource; each occurrence gets its own `Sym`.
 
-### Layout node kinds
+### Layout tree node kinds
 
 `Sequence`, `IntField`, `Compound`, `StringField`, `Array`, `Switch`, `Label`, `Fill`, `Align` — `Rez/Core/Model.h`.
 
@@ -82,7 +119,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 
 ### Flow
 
-1. `RezLexer` → `RezParser` → `RezWorld` fills `Program` (`exprs`, `fields`, `fieldChildren`, `data`, `types`).
+1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
 3. `Compiler` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`.
 4. `Evaluator` forces `rootSize`, checks array counts and the 16 MB limit, then emits bytes.
