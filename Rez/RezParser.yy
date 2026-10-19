@@ -125,7 +125,6 @@
 %code {
 	#include "RezLexer.h"
 	#include "RezWorld.h"
-	#include "ResourceCompiler.h"
 	#include "Diagnostic.h"
 
 	static yy::RezParser::symbol_type yylex(RezLexer& lexer, RezWorld&)
@@ -442,7 +441,7 @@ res_spec : res_type "(" expression resource_attributes ")"
 			{
 				$$ = $resource_attributes;
 				$$.type() = $res_type;
-				$$.id() = $expression->evaluateInt(nullptr);
+				$$.id() = evaluateConstantInt($expression, world, @1);
 			}
 			;
 
@@ -480,7 +479,7 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 					| resource_attributes "," string_expression
 						{
 							$$ = $1;
-							$$.name() = $3->evaluateString(nullptr);
+							$$.name() = evaluateConstantString($3, world, @1);
 						}
 					| resource_attributes "," INTLIT
 						{
@@ -491,15 +490,29 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 
 
 
-%type <CompoundExprPtr> resource_body resource_body1;
+%type <CompoundExprPtr> resource_body resource_items leading_delimiters;
 resource_body	: %empty { $$ = std::make_shared<CompoundExpr>(yy::location()); }
-				| resource_body1 { $$ = $1; $$->location = @1; }
+				| resource_items { $$ = $1; }
+				| leading_delimiters { $$ = $1; }
+				| leading_delimiters resource_items
+					{ $1->append($2); $$ = $1; $$->location = @1; }
 				;
-resource_body1	: resource_item	{ $$ = std::make_shared<CompoundExpr>(@1); $$->addItem($1); }
-				| resource_body1 "," resource_item	{ $$ = $1; $$->addItem($3); }
-				| resource_body1 ";" resource_item	{ $$ = $1; $$->addItem($3); }
-				| resource_body1 ";" { $$ = $1; }
-				| resource_body1 "," { $$ = $1; }
+
+leading_delimiters
+				: "," { $$ = std::make_shared<CompoundExpr>(@1); $$->addComma(); }
+				| ";" { $$ = std::make_shared<CompoundExpr>(@1); $$->addSemicolon(); }
+				| leading_delimiters "," { $$ = $1; $$->addComma(); }
+				| leading_delimiters ";" { $$ = $1; $$->addSemicolon(); }
+				;
+
+resource_items	: resource_item
+					{ $$ = std::make_shared<CompoundExpr>(@1); $$->addItem($1); }
+				| resource_items "," { $$ = $1; $$->addComma(); }
+				| resource_items ";" { $$ = $1; $$->addSemicolon(); }
+				| resource_items "," resource_item
+					{ $$ = $1; $$->addComma(); $$->addItem($3); $$->location = @1; }
+				| resource_items ";" resource_item
+					{ $$ = $1; $$->addSemicolon(); $$->addItem($3); $$->location = @1; }
 				;
 
 resource_item	: value { $$ = $1; }
@@ -509,7 +522,7 @@ resource_item	: value { $$ = $1; }
 
 data	: "data" res_spec "{" string_expression "}"
 			{
-				world.addData($res_spec, $string_expression->evaluateString(nullptr), @1);
+				world.addData($res_spec, evaluateConstantString($string_expression, world, @1), @1);
 			}
 		| "data" res_spec "{" "}"
 			{

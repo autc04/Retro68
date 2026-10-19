@@ -64,12 +64,15 @@ add_library(RezLib
         Expression.cc
         Expression.h
 
-        ResourceCompiler.cc
-        ResourceCompiler.h
+        BinaryOutput.cc
+        BinaryOutput.h
 
         ResSpec.h
 
         Core/Id.h
+        Core/Value.h
+        Core/Model.h
+        Core/Compile.h Core/Compile.cc
 
         Diagnostic.h Diagnostic.cc
     )

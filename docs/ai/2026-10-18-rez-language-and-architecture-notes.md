@@ -2695,3 +2695,69 @@ commits stay green.
 Explicitly deferred: typed DeRez, `$$CountOf` equation solving,
 `include`/`read`/`change`/`delete`, `$$PackedSize`/`$$Resource`/`$$Format`, and
 full language coverage.
+
+### 13.1 Step 1 implementation status (2026-10-19)
+
+Step 1 is implemented. The new compiler is the only Rez backend; the legacy
+two-pass compiler (`ResourceCompiler`, the `compile()` methods on the schema
+nodes, and the expression evaluators) has been removed.
+
+New core files:
+
+- `Rez/Core/Id.h` -- tagged IDs, append-only arenas, `Range`.
+- `Rez/Core/Value.h` -- `Value`, flat expression arena, `EvalError`.
+- `Rez/Core/Model.h` -- schema/data arenas, `Sym`/`Computation`, layout
+  `Node`, `ResourceInstance`.
+- `Rez/Core/Compile.{h,cc}` -- conversion from the parser AST, instantiation,
+  the lazy evaluator, position/size derivation, and emission.
+- `Rez/BinaryOutput.{h,cc}` -- the small bit writer retained for the unit
+  tests.
+
+What is covered:
+
+- Every unknown is a `Sym` with a data-defined `Computation`; forcing is lazy
+  and cycle-checked.
+- Layout nodes store only `size`; `start` is a memoized `CStart` term computed
+  as `start(parent) + prefix sum of earlier siblings`.
+- Forward `$$CountOf` (EVIL) and forward label references (EVI2) resolve
+  correctly and consistently. The same label can no longer take two values in
+  one resource.
+- All-constant array elements take their count from the separators
+  (`{}`/`{,}`/`{;}`/`{;;}`), and the parser preserves comma/semicolon order.
+- Self-referential string lengths (the ppat idiom) detect the cycle and fall
+  back to the supplied content length, matching Apple Rez.
+- The 16 MB resource-size limit and zero-width writes are guarded.
+
+Validation:
+
+- `RezUnitTests`, `DeRezRoundTrip`, `Issue250` and `SymbolicRegressions` pass.
+  `Issue250` checks the FONT fixture from issue #250: the symbolic core
+  computes `Offset = 192`, while the old compiler produced 48.
+- Before deleting the legacy engine, `Samples/Dialog`, `Samples/SharedLibrary`,
+  `Samples/WDEF/wdefshell`, `LaunchAPPL/Server/LaunchAPPLServer` and
+  `LaunchAPPL/Server/LauncherIcon` were compiled with both backends and the
+  resource forks compared byte-for-byte; all matched. `Samples/WDEF/wdef` and
+  `Samples/SystemExtension` were also checked by hand against the legacy
+  output.
+
+Deviation from the written sub-step ordering (the only one): the parser still
+builds the legacy polymorphic AST, and `Core/Compile.cc` converts it into the
+data-oriented schema/data/expression arenas. The core itself uses the reviewed
+shapes; the remaining mechanical step is to make the parser emit the core AST
+directly and drop the conversion. This kept every intermediate state buildable
+and is not an architectural compromise.
+
+Known limitations carried forward into Step 2:
+
+- DeRez is still data-only; typed decompilation and equation solving are the
+  next milestone.
+- The parser does not yet understand `cstring`, the comparison/logical
+  operators, `%`, or the full escape set; none is needed by the current
+  corpus. The core already models `CString`.
+- `$$ArrayIndex` ignores an explicit subscript argument (not used by the
+  corpus); `$$CountOf` accepts subscripts.
+- Resource IDs/names are still evaluated at parse time.
+- Diagnostics from included files report the main file name with the included
+  file's line number, because the lexer's `curFile` string is overwritten for
+  each token while locations keep a pointer to it. This is a pre-existing
+  diagnostic bug, not a compiler bug.

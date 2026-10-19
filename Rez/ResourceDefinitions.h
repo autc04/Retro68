@@ -2,8 +2,10 @@
 #define RESOURCEDEFINITIONS_H
 
 #include <iosfwd>
-#include <memory>
 #include <map>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "Expression.h"
 #include "ResType.h"
@@ -39,21 +41,12 @@ public:
 
 std::ostream& operator<<(std::ostream& out, TypeSpec ts);
 
-
-class ResourceCompiler;
-
 class Field
 {
 public:
     yy::location location;
 
     virtual ~Field() = default;
-
-    virtual bool needsValue() { return true; }
-
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass) = 0;
-
-    virtual ExprPtr lookupNamedValue(std::string) { return nullptr; }
 };
 typedef std::shared_ptr<Field> FieldPtr;
 
@@ -71,25 +64,16 @@ public:
         none = 0, hex = 1, key = 2, unsigned_ = 4, literal = 8, binary = 16
     };
 
-    Type type;
+    Type type = Type::integer;
     Attrs attrs = Attrs::none;
     ExprPtr arrayCount;
 
-    ExprPtr    value;
+    ExprPtr value;
     std::map<std::string, ExprPtr> namedValues;
     ExprPtr lastNamedValue;
 
     void addNamedValue(std::string n);
     void addNamedValue(std::string n, ExprPtr val);
-    ExprPtr lookupNamedValue(std::string);
-
-    virtual bool needsValue();
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
-
-private:
-    void compileString(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
-    void compileInt(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
-    void compileCompound(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
 };
 typedef std::shared_ptr<SimpleField> SimpleFieldPtr;
 
@@ -102,8 +86,11 @@ public:
     };
 
     FillAlignField(Type type, bool isAlign, ExprPtr count = ExprPtr());
-    virtual bool needsValue();
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
+
+    Type getType() const { return type; }
+    bool isAligned() const { return isAlign; }
+    ExprPtr getCount() const { return count; }
+
 private:
     Type type;
     ExprPtr count;
@@ -115,32 +102,28 @@ inline SimpleField::Attrs operator|(SimpleField::Attrs a, SimpleField::Attrs b)
     return SimpleField::Attrs( int(a) | int(b) );
 }
 
-
 class LabelField : public Field
 {
     std::string name;
 public:
     LabelField(std::string name);
 
-    virtual bool needsValue();
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
+    const std::string& getName() const { return name; }
 };
 typedef std::shared_ptr<LabelField> LabelFieldPtr;
-
 
 class FieldList : public Field
 {
 protected:
     std::vector<FieldPtr> fields;
 public:
-    virtual ~FieldList();
+    ~FieldList() override = default;
     void addField(FieldPtr field, yy::location loc);
     void addLabel(std::string name, yy::location loc);
 
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
+    const std::vector<FieldPtr>& getFields() const { return fields; }
 };
 typedef std::shared_ptr<FieldList> FieldListPtr;
-
 
 class ArrayField : public FieldList
 {
@@ -149,7 +132,8 @@ class ArrayField : public FieldList
 public:
     ArrayField(std::string name /* or empty */, ExprPtr count /* may be null*/);
 
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
+    const std::string& getName() const { return name; }
+    ExprPtr getCount() const { return arrayCount; }
 };
 typedef std::shared_ptr<ArrayField> ArrayFieldPtr;
 
@@ -159,7 +143,7 @@ class SwitchField : public Field
 public:
     void addCase(const std::string name, FieldListPtr alternative);
 
-    virtual void compile(ExprPtr expr, ResourceCompiler *compiler, bool prePass);
+    const std::map<std::string, FieldListPtr>& getCases() const { return cases; }
 };
 typedef std::shared_ptr<SwitchField> SwitchFieldPtr;
 

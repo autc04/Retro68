@@ -1,0 +1,340 @@
+#ifndef REZ_CORE_MODEL_H
+#define REZ_CORE_MODEL_H
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "Value.h"
+
+namespace rez
+{
+
+// ---------------------------------------------------------------------------
+// Schema AST
+// ---------------------------------------------------------------------------
+
+enum class SimpleType
+{
+    Boolean,
+    Byte,
+    Integer,
+    LongInt,
+    Rect,
+    Point,
+    Char,
+    PString,
+    WString,
+    String,
+    BitString,
+    CString
+};
+
+constexpr std::uint8_t AttrHex      = 1u << 0;
+constexpr std::uint8_t AttrKey      = 1u << 1;
+constexpr std::uint8_t AttrUnsigned = 1u << 2;
+constexpr std::uint8_t AttrLiteral  = 1u << 3;
+constexpr std::uint8_t AttrBinary   = 1u << 4;
+
+struct SimpleField
+{
+    SimpleType type = SimpleType::Integer;
+    std::uint8_t attrs = 0;
+    ExprId width = noExpr;            // bitstring width / string length
+    ExprId value = noExpr;            // `= expr`, no input is consumed
+    std::vector<std::pair<std::string, ExprId>> namedValues;
+    yy::location loc;
+};
+
+enum class FillUnit
+{
+    Bit = 1,
+    Nibble = 4,
+    Byte = 8,
+    Word = 16,
+    Long = 32
+};
+
+struct ArrayField
+{
+    std::string name;                 // empty if anonymous
+    ExprId count = noExpr;            // consistency constraint
+    bool wide = false;
+    std::vector<FieldId> fields;
+    yy::location loc;
+};
+
+struct SwitchCase
+{
+    std::string name;
+    std::vector<FieldId> fields;
+    yy::location loc;
+};
+
+struct SwitchField
+{
+    std::vector<SwitchCase> cases;
+    yy::location loc;
+};
+
+struct LabelField
+{
+    std::string name;
+    yy::location loc;
+};
+
+struct FillField
+{
+    FillUnit unit = FillUnit::Bit;
+    ExprId count = noExpr;            // noExpr means one unit
+    bool align = false;
+    yy::location loc;
+};
+
+using Field = std::variant<SimpleField, ArrayField, SwitchField,
+                           LabelField, FillField>;
+
+using FieldArena = Arena<FieldTag, Field>;
+
+// ---------------------------------------------------------------------------
+// Data tree (resource body)
+// ---------------------------------------------------------------------------
+
+enum class DataItemKind
+{
+    Expr,
+    Compound,
+    Case
+};
+
+struct DataItem
+{
+    DataItemKind kind = DataItemKind::Expr;
+    ExprId expr = noExpr;
+    DataId compound = noData;
+    std::string tag;                  // for Case
+    DataId caseBody = noData;         // for Case
+    yy::location loc;
+};
+
+enum class DataTokenKind
+{
+    Item,
+    Comma,
+    Semicolon
+};
+
+struct DataToken
+{
+    DataTokenKind kind = DataTokenKind::Item;
+    DataItem item;
+};
+
+struct DataCompound
+{
+    std::vector<DataToken> tokens;
+};
+
+using DataArena = Arena<DataTag, DataCompound>;
+
+// ---------------------------------------------------------------------------
+// Symbols
+// ---------------------------------------------------------------------------
+
+enum class SymState
+{
+    Unknown,
+    Evaluating,
+    Known,
+    Failed
+};
+
+struct CConstant
+{
+    Value value;
+};
+
+// Evaluate an expression in the context of one schema field instance. The
+// scope supplies field-local named values, the current array subscripts and
+// the current array indices.
+struct CEvalExpr
+{
+    ExprId expr = noExpr;
+    ScopeId scope = noScope;
+};
+
+struct CBinary
+{
+    BinOp op = BinOp::Add;
+    SymId a = noSym;
+    SymId b = noSym;
+};
+
+struct CUnary
+{
+    UnOp op = UnOp::Neg;
+    SymId a = noSym;
+};
+
+// Position of a label, or an array count, looked up lazily. The subscript
+// expressions are evaluated at force time; empty means "use the scope path".
+struct CLabel
+{
+    std::string name;
+    std::vector<SymId> subs;
+};
+
+struct CCountOf
+{
+    std::string name;
+    std::vector<SymId> subs;
+};
+
+// start(node) = derived from anchors and prefix sums.
+struct CStart
+{
+    NodeId node = noNode;
+};
+
+// peek(address, offset, width)
+struct CPeek
+{
+    SymId address = noSym;
+    SymId offset = noSym;
+    SymId width = noSym;
+};
+
+// Sum of the sizes of a node's children (Sequence/Array/Compound/Switch).
+struct CSum
+{
+    NodeId node = noNode;
+};
+
+struct CFillSize
+{
+    int unitBits = 8;
+    SymId count = noSym;
+};
+
+struct CAlignSize
+{
+    NodeId node = noNode;
+    int boundaryBits = 8;
+};
+
+struct CStringSize
+{
+    NodeId node = noNode;
+};
+
+using Computation = std::variant<CConstant, CEvalExpr, CBinary, CUnary,
+                                 CStart, CPeek, CSum,
+                                 CFillSize, CAlignSize, CStringSize>;
+
+struct Sym
+{
+    SymState state = SymState::Unknown;
+    Value value;
+    Computation comp;
+    yy::location loc;
+};
+
+using SymArena = Arena<SymTag, Sym>;
+
+struct Scope
+{
+    FieldId field = noField;          // for named values
+    std::vector<std::int32_t> path;    // current array subscripts (1-based)
+    std::map<std::string, std::int32_t> indices; // array name -> index
+};
+
+using ScopeArena = Arena<ScopeTag, Scope>;
+
+// ---------------------------------------------------------------------------
+// Layout tree
+// ---------------------------------------------------------------------------
+
+enum class NodeKind
+{
+    Sequence,
+    IntField,
+    Compound,
+    StringField,
+    Array,
+    Switch,
+    Label,
+    Fill,
+    Align
+};
+
+struct Node
+{
+    NodeKind kind = NodeKind::Sequence;
+
+    SymId size = noSym;               // the only independent layout quantity
+    SymId start = noSym;              // memoized derived start position
+
+    NodeId parent = noNode;           // noNode for the root
+    std::uint32_t index = 0;          // index within parent
+
+    // Children are IDs stored contiguously in ResourceInstance::childIds.
+    std::uint32_t childFirst = 0;
+    std::uint32_t childCount = 0;
+
+    SimpleType simpleType = SimpleType::Integer;
+    std::uint8_t attrs = 0;
+
+    SymId value = noSym;              // field value / fill count
+    SymId width = noSym;              // int width / declared string length
+
+    yy::location loc;
+};
+
+using NodeArena = Arena<NodeTag, Node>;
+
+struct ResourceInstance
+{
+    ExprArena exprs;
+    FieldArena fields;
+    DataArena data;
+    SymArena syms;
+    ScopeArena scopes;
+    NodeArena nodes;
+    std::vector<NodeId> childIds;
+
+    NodeId root = noNode;
+    SymId rootSize = noSym;
+
+    std::map<std::pair<std::string, std::vector<std::int32_t>>, NodeId> labels;
+    std::map<std::pair<std::string, std::vector<std::int32_t>>, std::uint32_t> counts;
+
+    struct ArrayConstraint
+    {
+        SymId declared = noSym;
+        std::uint32_t actual = 0;
+        yy::location loc;
+    };
+    std::vector<ArrayConstraint> arrayConstraints;
+
+    std::size_t maxBits = std::size_t(16) * 1024 * 1024 * 8;
+
+    // Helpers
+    NodeId child(NodeId parent, std::uint32_t i) const
+    {
+        const Node& p = nodes[parent];
+        return childIds[p.childFirst + i];
+    }
+
+    std::uint32_t childCount(NodeId parent) const
+    {
+        return nodes[parent].childCount;
+    }
+};
+
+} // namespace rez
+
+#endif // REZ_CORE_MODEL_H

@@ -1,5 +1,5 @@
 #include "RezWorld.h"
-#include "ResourceCompiler.h"
+#include "Core/Compile.h"
 #include "ResourceFork.h"
 
 #include <iostream>
@@ -38,10 +38,12 @@ void RezWorld::addResource(ResSpec spec, CompoundExprPtr body, yy::location loc)
     TypeDefinitionPtr def = getTypeDefinition(spec.type(), spec.id(), loc);
     if(!def)
         return;
-    ResourceCompiler compiler(*this, def, body, verboseFlag);
-    compiler.compile();
 
-    resources.addResource(Resource(spec.type(), spec.id(), compiler.resourceData(), spec.name(), spec.attr()));
+    rez::CompileResult result = rez::compileResource(
+        def, body,
+        [this](const Diagnostic& d) { problem(d); });
+    resources.addResource(Resource(spec.type(), spec.id(), result.data,
+                                   spec.name(), spec.attr()));
 }
 
 void RezWorld::addData(ResSpec spec, const std::string &data, yy::location loc)

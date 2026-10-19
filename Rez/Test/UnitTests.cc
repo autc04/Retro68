@@ -5,7 +5,7 @@
 
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
-#include "ResourceCompiler.h"
+#include "BinaryOutput.h"
 #include "RezWorld.h"
 #include "Core/Id.h"
 

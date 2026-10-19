@@ -2,11 +2,12 @@
 #define EXPRESSION_H
 
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "location.hh"
 
-class ResourceCompiler;
+class RezWorld;
 
 class Expression;
 class CompoundExpr;
@@ -16,7 +17,6 @@ typedef std::shared_ptr<Expression> ExprPtr;
 typedef std::shared_ptr<CompoundExpr> CompoundExprPtr;
 typedef std::shared_ptr<IdentifierExpr> IdentifierExprPtr;
 typedef std::shared_ptr<CaseExpr> CaseExprPtr;
-
 
 enum class BinaryOp
 {
@@ -28,54 +28,64 @@ enum class UnaryOp
     MINUS, COMPLEMENT
 };
 
-class TypeError
-{
-};
-
 class Expression
 {
 public:
     yy::location location;
 
-    Expression(yy::location loc) : location(loc) {}
-
-    virtual int evaluateInt(ResourceCompiler *ctx);
-    virtual std::string evaluateString(ResourceCompiler *ctx);
-    virtual ~Expression();
-
-    void error(ResourceCompiler *ctx, std::string err);
+    explicit Expression(yy::location loc) : location(std::move(loc)) {}
+    virtual ~Expression() = default;
 };
 
 class StringExpr : public Expression
 {
     std::string str;
 public:
-    StringExpr(const std::string& str, yy::location loc) : Expression(loc), str(str) {}
-    ~StringExpr();
-    virtual std::string evaluateString(ResourceCompiler *ctx);
+    StringExpr(const std::string& str, yy::location loc)
+        : Expression(std::move(loc)), str(str)
+    {}
+
+    const std::string& getValue() const { return str; }
 };
 
 class IntExpr : public Expression
 {
     int val;
 public:
-    IntExpr(int val, yy::location loc) : Expression(loc), val(val) {}
-    ~IntExpr();
+    IntExpr(int val, yy::location loc) : Expression(std::move(loc)), val(val) {}
 
-    virtual int evaluateInt(ResourceCompiler *ctx);
+    int getValue() const { return val; }
 };
 
 class CompoundExpr : public Expression
 {
-    std::vector<ExprPtr> items;
 public:
-    CompoundExpr(yy::location loc) : Expression(loc) {}
+    enum class Delimiter
+    {
+        none, comma, semicolon
+    };
+
+    struct Token
+    {
+        ExprPtr item;                 // null for a delimiter token
+        Delimiter delimiter = Delimiter::none;
+    };
+
+    explicit CompoundExpr(yy::location loc) : Expression(std::move(loc)) {}
 
     void addItem(ExprPtr item);
-    ExprPtr getItem(int i) const { return items[i]; }
-    int size() const { return items.size(); }
+    void addComma();
+    void addSemicolon();
+    void append(const CompoundExprPtr& other);
 
-    ~CompoundExpr();
+    const std::vector<Token>& getTokens() const { return tokens; }
+
+    // Item view: delimiters are skipped.
+    ExprPtr getItem(int i) const;
+    int size() const;
+
+private:
+    std::vector<Token> tokens;
 };
 
 class CaseExpr : public Expression
@@ -85,6 +95,9 @@ class CaseExpr : public Expression
     friend class SwitchField;
 public:
     CaseExpr(const std::string& tag, CompoundExprPtr expr, yy::location loc);
+
+    const std::string& getTag() const { return tag; }
+    const CompoundExprPtr& getBody() const { return expr; }
 };
 
 class BinaryExpr : public Expression
@@ -93,11 +106,11 @@ class BinaryExpr : public Expression
     ExprPtr a, b;
 public:
     BinaryExpr(BinaryOp op, ExprPtr a, ExprPtr b, yy::location loc)
-        : Expression(loc), op(op), a(a), b(b) {}
-    ~BinaryExpr();
+        : Expression(std::move(loc)), op(op), a(a), b(b) {}
 
-    virtual int evaluateInt(ResourceCompiler *ctx);
-    virtual std::string evaluateString(ResourceCompiler *ctx);
+    BinaryOp getOp() const { return op; }
+    const ExprPtr& getLHS() const { return a; }
+    const ExprPtr& getRHS() const { return b; }
 };
 
 class UnaryExpr : public Expression
@@ -106,10 +119,10 @@ class UnaryExpr : public Expression
     ExprPtr a;
 public:
     UnaryExpr(UnaryOp op, ExprPtr a, yy::location loc)
-        : Expression(loc), op(op), a(a) {}
-    ~UnaryExpr();
+        : Expression(std::move(loc)), op(op), a(a) {}
 
-    virtual int evaluateInt(ResourceCompiler *ctx);
+    UnaryOp getOp() const { return op; }
+    const ExprPtr& getOperand() const { return a; }
 };
 
 class IdentifierExpr : public Expression
@@ -120,42 +133,50 @@ public:
     IdentifierExpr(std::string id, yy::location loc);
 
     void addArgument(ExprPtr e);
-    ExprPtr lookup(ResourceCompiler *ctx);
-    virtual int evaluateInt(ResourceCompiler *ctx);
-    virtual std::string evaluateString(ResourceCompiler *ctx);
 };
 
 class CountOfExpr : public Expression
 {
     IdentifierExprPtr arg;
 public:
-    CountOfExpr(IdentifierExprPtr arg, yy::location loc) : Expression(loc), arg(arg) {}
-    virtual int evaluateInt(ResourceCompiler *ctx);
+    CountOfExpr(IdentifierExprPtr arg, yy::location loc)
+        : Expression(std::move(loc)), arg(arg)
+    {}
+
+    const IdentifierExprPtr& getArgument() const { return arg; }
 };
 
 class ArrayIndexExpr : public Expression
 {
     IdentifierExprPtr arg;
 public:
-    ArrayIndexExpr(IdentifierExprPtr arg, yy::location loc) : Expression(loc), arg(arg) {}
-    virtual int evaluateInt(ResourceCompiler *ctx);
+    ArrayIndexExpr(IdentifierExprPtr arg, yy::location loc)
+        : Expression(std::move(loc)), arg(arg)
+    {}
+
+    const IdentifierExprPtr& getArgument() const { return arg; }
 };
 
 class ReadExpr : public Expression
 {
     ExprPtr arg;
 public:
-    ReadExpr(ExprPtr arg, yy::location loc) : Expression(loc), arg(arg) {}
-    virtual std::string evaluateString(ResourceCompiler *ctx);
+    ReadExpr(ExprPtr arg, yy::location loc)
+        : Expression(std::move(loc)), arg(arg)
+    {}
+
+    const ExprPtr& getArgument() const { return arg; }
 };
 
 class UnimplementedExpr : public Expression
 {
     std::string msg;
 public:
-    UnimplementedExpr(std::string msg, yy::location loc) : Expression(loc), msg(msg) {}
-    virtual int evaluateInt(ResourceCompiler *ctx);
-    virtual std::string evaluateString(ResourceCompiler *ctx);
+    UnimplementedExpr(std::string msg, yy::location loc)
+        : Expression(std::move(loc)), msg(std::move(msg))
+    {}
+
+    const std::string& getMessage() const { return msg; }
 };
 
 class PeekExpr : public Expression
@@ -166,7 +187,15 @@ class PeekExpr : public Expression
 public:
     PeekExpr(ExprPtr addr, ExprPtr offset, ExprPtr size, yy::location loc);
     PeekExpr(ExprPtr addr, int size, yy::location loc);
-    virtual int evaluateInt(ResourceCompiler *ctx);
+
+    const ExprPtr& getAddress() const { return addr; }
+    const ExprPtr& getOffset() const { return offset; }
+    const ExprPtr& getSize() const { return size; }
 };
+
+// Constant evaluation used while parsing resource specs (IDs, names and
+// attributes). Non-constant expressions are reported through the world.
+int evaluateConstantInt(const ExprPtr& expr, RezWorld& world, yy::location loc);
+std::string evaluateConstantString(const ExprPtr& expr, RezWorld& world, yy::location loc);
 
 #endif // EXPRESSION_H
