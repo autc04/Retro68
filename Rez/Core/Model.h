@@ -271,19 +271,18 @@ enum class NodeKind
 
 struct Node
 {
-    NodeKind kind = NodeKind::Sequence;
+    NodeKind kind;
 
     SymId size = noSym;               // the only independent layout quantity
     SymId start = noSym;              // memoized derived start position
 
     NodeId parent = noNode;           // noNode for the root
-    std::uint32_t index = 0;          // index within parent
 
     // Children are IDs stored contiguously in ResourceInstance::childIds.
     std::uint32_t childFirst = 0;
     std::uint32_t childCount = 0;
 
-    SimpleType simpleType = SimpleType::Integer;
+    SimpleType simpleType;
     std::uint8_t attrs = 0;
 
     SymId value = noSym;              // field value / fill count

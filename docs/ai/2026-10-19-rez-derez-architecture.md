@@ -410,8 +410,7 @@ struct Node {
     NodeKind kind;
     SymId size;              // the only independent layout quantity
     SymId start;             // memoized derived position, not source of truth
-    NodeId parent;
-    std::uint32_t index;
+    NodeId parent;                   // sibling rank is derived from the parent's child list
     std::uint32_t childFirst;
     std::uint32_t childCount;
     SimpleType simpleType;

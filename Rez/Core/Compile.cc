@@ -250,11 +250,8 @@ private:
 
         NodeId id = addNode(std::move(node));
 
-        for(std::uint32_t i = 0; i < children.size(); ++i)
-        {
-            inst.nodes[children[i]].parent = id;
-            inst.nodes[children[i]].index = i;
-        }
+        for(NodeId child : children)
+            inst.nodes[child].parent = id;
 
         inst.nodes[id].size = addSym(CSum{id}, loc);
         return id;
@@ -628,7 +625,6 @@ private:
         NodeId id = addNode(std::move(node));
 
         inst.nodes[caseNode].parent = id;
-        inst.nodes[caseNode].index = 0;
         inst.nodes[id].childFirst = static_cast<std::uint32_t>(inst.childIds.size());
         inst.nodes[id].childCount = 1;
         inst.childIds.push_back(caseNode);
@@ -1053,9 +1049,15 @@ private:
             return 0;
 
         std::uint64_t start = startOf(n.parent);
-        for(std::uint32_t i = 0; i < n.index; ++i)
-            start += sizeOf(inst.child(n.parent, i));
-        return start;
+        for(std::uint32_t i = 0; i < inst.nodes[n.parent].childCount; ++i)
+        {
+            NodeId sibling = inst.child(n.parent, i);
+            if(sibling == node)
+                return start;
+            start += sizeOf(sibling);
+        }
+
+        fail("node is not a child of its parent", n.loc);
     }
 
     std::uint64_t sizeOf(NodeId node)
