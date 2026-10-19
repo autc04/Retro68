@@ -60,6 +60,8 @@ add_library(RezLib
 
         TypeSpec.h
 
+        Format.h Format.cc
+
         ResSpec.h
 
         Core/Id.h
