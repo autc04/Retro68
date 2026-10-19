@@ -86,3 +86,17 @@ endif()
 if(NOT limit_error MATCHES "exceeds the limit")
     message(FATAL_ERROR "Missing size-limit diagnostic:\n${limit_output}\n${limit_error}")
 endif()
+
+# A huge declared string length must fail before trying to allocate it.
+get_filename_component(source_dir "${SOURCE}" DIRECTORY)
+execute_process(
+    COMMAND "${REZ}" -o "${WORK}/huge-string.rsrc" "${source_dir}/HugeString.r"
+    RESULT_VARIABLE huge_result
+    OUTPUT_VARIABLE huge_output
+    ERROR_VARIABLE huge_error)
+if(huge_result EQUAL 0)
+    message(FATAL_ERROR "Rez accepted a multi-gigabyte string length")
+endif()
+if(NOT huge_error MATCHES "exceeds the resource size limit")
+    message(FATAL_ERROR "Missing string size-limit diagnostic:\n${huge_output}\n${huge_error}")
+endif()

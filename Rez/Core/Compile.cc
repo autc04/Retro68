@@ -1377,7 +1377,8 @@ private:
         int declared = -1;
         if(node.width.valid())
         {
-            if(!stringFallback.count(nodeId))
+            bool fellBack = stringFallback.count(nodeId) != 0;
+            if(!fellBack)
             {
                 try
                 {
@@ -1389,17 +1390,34 @@ private:
                     // unique solution. The supplied content is the sensible
                     // base, matching Apple Rez.
                     stringFallback[nodeId] = true;
+                    fellBack = true;
                     declared = -1;
                 }
             }
+
+            if(declared < 0 && !fellBack)
+                fail("negative string length", node.loc);
         }
 
         if(declared >= 0)
         {
-            if(static_cast<std::size_t>(declared) < str.size())
-                str.erase(str.begin() + declared, str.end());
+            // pstring/wstring cap their content; do not pad beyond the cap.
+            std::size_t effective = static_cast<std::size_t>(declared);
+            if(node.simpleType == SimpleType::PString)
+                effective = std::min<std::size_t>(effective, 255);
+            else if(node.simpleType == SimpleType::WString)
+                effective = std::min<std::size_t>(effective, 65535);
+
+            std::uint64_t totalBits =
+                (static_cast<std::uint64_t>(effective) + stringPrefixBits(node.simpleType) / 8)
+                * 8;
+            if(totalBits > inst.maxBits)
+                fail("string length exceeds the resource size limit", node.loc);
+
+            if(effective < str.size())
+                str.erase(str.begin() + effective, str.end());
             else
-                str.append(static_cast<std::size_t>(declared) - str.size(), '\0');
+                str.append(effective - str.size(), '\0');
         }
 
         switch(node.simpleType)
