@@ -115,6 +115,10 @@ public:
 
     bool verboseFlag;
     bool hadErrors;
+    // In types-only mode the parser records type definitions but ignores
+    // resource/data statements. DeRez uses this to load type files without
+    // compiling their resources.
+    bool typesOnly = false;
     std::size_t maxResourceSize = std::size_t(16) * 1024 * 1024;
 
     void problem(Diagnostic d);

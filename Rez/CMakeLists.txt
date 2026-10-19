@@ -79,7 +79,7 @@ target_link_libraries(Rez RezLib ResourceFiles Boost::wave Boost::filesystem Boo
 add_executable(DeRez
         DeRez.cc
     )
-target_link_libraries(DeRez ResourceFiles Boost::program_options)
+target_link_libraries(DeRez RezLib ResourceFiles Boost::program_options)
 
 install(TARGETS Rez RUNTIME DESTINATION bin)
 install(TARGETS DeRez RUNTIME DESTINATION bin)

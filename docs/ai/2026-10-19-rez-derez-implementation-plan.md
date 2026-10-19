@@ -42,7 +42,7 @@ Status values:
 |---|---|---|
 | Milestone 0: data-only DeRez | Done | `Rez/DeRez.cc`, `DeRezRoundTrip` |
 | Milestone 1: symbolic core + Rez port | Done | Legacy two-pass engine removed |
-| Current plan Step 1: type-file environment and DeRez mode | Planned | Requires `DeRez` to link `RezLib` |
+| Current plan Step 1: type-file environment and DeRez mode | Done | 68/81 RIncludes parse; see validation divergence |
 | Current plan Step 2a: `Rizz` formatter | Planned | Standalone tool first |
 | Current plan Step 2b: decoder infrastructure and oracle | Planned | No typed decoding yet |
 | Current plan Step 3: special-case decoder | Planned | Restricted vertical slice only |
@@ -110,8 +110,9 @@ Two parser extensions were needed for the round-trip contract:
   - Our Rez accepts both forms, so the round-trip contract is unaffected.
     The output is still useful for differential testing of common attributes,
     but resources with `changed`/reserved bits may not recompile with Apple Rez.
-- Deliberately not implemented at this point: `-only`/`-skip`, typed
-  decompilation, type files, and data-fork output.
+- Deliberately not implemented at this point: typed decompilation, type
+  files, and data-fork output. Resource-filtering options are not planned;
+  Apple CLI compatibility is a non-goal.
 
 ## Milestone 1: symbolic core and Rez port (as built)
 
@@ -251,6 +252,8 @@ beyond step 3 is deliberately not planned here.
 
 ### Step 1: type-file environment and DeRez mode
 
+**Status: Done (2026-10-19).**
+
 #### Goal
 
 Let DeRez reuse the Rez front end to load type definitions without compiling
@@ -269,20 +272,69 @@ build a `rez::Program` containing schemas. No typed decoding exists yet.
   - `-I path` for include paths,
   - `-D define` for preprocessor definitions,
   - `-o file` for output,
-  - `--data-only`,
-  - `--verbose`,
-  - basic `-only` / `-skip` resource filtering.
+  - `--verbose`.
+- Omitting type files means data-only output. No `--data-only` option is
+  needed.
 - Add a "parse types only" mode to `RezWorld` / the parser: type definitions
   are recorded in `rez::Program`; `resource` statements are ignored or
   validated but not compiled.
 - Add a lexer/preprocessor mode for DeRez (`DeRez=1`, `Rez=0`).
 - Link the `DeRez` executable against `RezLib` in `Rez/CMakeLists.txt`.
 
-#### Validation
+#### As built
+
+- `RezLexer` has a `Mode` (`Rez` / `DeRez`). DeRez mode defines
+  `DeRez=1`, `Rez=0` and the lower-case spellings `derez=1`, `rez=0`; Rez
+  mode defines the corresponding zero/one values. Defining both spellings
+  makes `#if derez` work even though Boost.Wave macro names are case-sensitive.
+- `RezWorld::typesOnly` makes `addResource` and `addData` return immediately.
+  Type definitions are still recorded, so a type file may contain resource
+  statements (including resources with undefined types) without compiling
+  them.
+- `DeRez [options] resource-file [type-file...]` accepts `-I`, `-D`, `-o`,
+  and `--verbose`. If no type files are given, DeRez emits data-only output.
+- `DeRez` now links against `RezLib`.
+- New regression test `Rez/Test/DeRezStep1.cmake` (CTest name `DeRezStep1`)
+  covers DeRez-mode preprocessing, types-only parsing, `-D`, and `-I`.
+- An earlier implementation of this step also added `--data-only`, `--only`,
+  `--skip`, and Apple-style single-dash aliases. These were removed because
+  Apple command-line compatibility is a non-goal. See the divergence log.
+
+#### Validation (original)
 
 - Universal RIncludes parse cleanly.
 - Parsing type files has no resource-compilation side effects.
 - The existing data-only `DeRezRoundTrip` test still passes.
+
+#### Validation as built
+
+- The `DeRezStep1` test passes, as do all existing Rez tests.
+- Parsing type files has no resource-compilation side effects; the fixture
+  deliberately contains a resource whose type is undefined.
+- `DeRezRoundTrip` still passes byte-for-byte.
+- **Divergence:** the universal RIncludes do not all parse cleanly: **68 of
+  81** parse. The 13 failures are the parser limitations already known from
+  Milestone 1:
+  - `Components.r` and its includers (`ApplicationServices.r`, `Carbon.r`,
+    `CoreServices.r`, `ImageCodec.r`, `QuickTime.r`), `Cmdo.r`, and
+    `QTStreamingComponents.r`: `cstring` is not supported;
+  - `CommResources.r` and `OSUtils.r`: keywords used as identifiers;
+  - `Pict.r` and `PictUtils.r`: `$$PackedSize` is not parsed;
+  - `SIOW.r`: includes a missing `SIOW.h` and also reports a non-constant
+    expression.
+
+  This does not block Step 1's purpose (DeRez can load supported type files),
+  but it is a divergence from the written validation. It is tracked as the
+  Step 1b follow-up below.
+
+#### Step 1b follow-up (not started)
+
+Raise RIncludes parser coverage from 68/81 to the full set before typed DeRez
+relies on those types. The work is the general front-end coverage already
+listed in the deferred section: `cstring`, keyword/identifier fixes,
+`$$PackedSize`, and handling `SIOW.r`'s missing include cleanly. This is a
+course-correcting follow-up, not a change to the already-recorded history of
+Step 1.
 
 ### Step 2a: `Rizz` — standalone Rez formatter
 
@@ -480,7 +532,7 @@ split into:
 - `2026-10-19-rez-derez-architecture.md` — target architecture;
 - this implementation plan — as-built history and future steps.
 
-### 2026-10-19: Step 1 as-built divergences
+### 2026-10-19: Milestone 1 as-built divergences
 
 Recorded above under Milestone 1:
 
@@ -491,6 +543,27 @@ Recorded above under Milestone 1:
 
 These are preserved as history, not retroactively edited into the original
 sub-step list.
+
+### 2026-10-19: current plan Step 1 as built
+
+Step 1 was implemented as described above. The implementation matched the
+intended purpose, but one written validation criterion was too broad:
+universal RIncludes parse 68/81, not all 81. The remaining failures are the
+previously known parser-feature gaps, not regressions from this step.
+
+A Step 1b follow-up (parser coverage for the remaining RIncludes) was added to
+course-correct. It is not retroactively folded into Step 1, and it does not
+change the already-implemented type-file environment.
+
+### 2026-10-19: DeRez CLI scope narrowed
+
+Step 1 was initially implemented with `--data-only`, `--only`, `--skip`, and
+single-dash aliases for the Apple-style spellings. That was broader than the
+intended CLI scope: Apple command-line compatibility is a deliberate non-goal.
+
+The options were removed. Data-only output is now simply what happens when no
+type files are passed. The history above is left in place; the current Step 1
+as-built description reflects the narrowed CLI.
 
 ### 2026-10-19: future typed-DeRez plan narrowed
 
@@ -585,12 +658,16 @@ a per-type workaround.
 - keyword/identifier fixes for the remaining corpus files;
 - resource IDs/names evaluated in a proper constant context.
 
+These are the same gaps that keep 13 of 81 universal RIncludes from parsing.
+Addressing them together is the Step 1b follow-up recorded above.
+
 ### CLI and tooling
 
-- complete `-only` / `-skip` filtering;
-- data-fork output and other Apple-compatible options where useful;
+- data-fork output and other options only if a concrete workflow needs them;
 - `--dump-ir` / `--trace-expr` diagnostics;
 - performance and memory limits in the test harness.
+
+Apple-compatible option names and single-dash aliases are a non-goal.
 
 ### Explicitly unplanned
 
@@ -611,5 +688,10 @@ At the end of Milestone 1:
   existing HelloWorld application resource fork.
 - Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
 
-The current three-step plan has not started; its validations are listed per
-step above.
+At the end of the current plan Step 1:
+
+- `ctest` passes 5/5 (`RezUnitTests`, `DeRezRoundTrip`, `DeRezStep1`,
+  `Issue250`, `SymbolicRegressions`).
+- Universal RIncludes parse 68/81; the remaining 13 are tracked as the Step 1b
+  follow-up.
+- Steps 2a, 2b, and 3 have not started.

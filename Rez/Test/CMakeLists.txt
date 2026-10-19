@@ -11,6 +11,16 @@ add_test(NAME DeRezRoundTrip
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/DeRezRoundTrip
         -P ${CMAKE_CURRENT_SOURCE_DIR}/DeRezRoundTrip.cmake)
 
+add_test(NAME DeRezStep1
+    COMMAND ${CMAKE_COMMAND}
+        -DREZ=$<TARGET_FILE:Rez>
+        -DDEREZ=$<TARGET_FILE:DeRez>
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/DeRezRoundTrip.r
+        -DTYPES=${CMAKE_CURRENT_SOURCE_DIR}/DeRezStep1Types.r
+        -DINCLUDES=${CMAKE_CURRENT_SOURCE_DIR}/includes
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/DeRezStep1
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/DeRezStep1.cmake)
+
 add_test(NAME Issue250
     COMMAND ${CMAKE_COMMAND}
         -DREZ=$<TARGET_FILE:Rez>

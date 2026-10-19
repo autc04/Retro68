@@ -101,20 +101,35 @@ static std::string readInitial(RezWorld& world, std::string filename)
     return readContents(std::move(in));
 }
 
-RezLexer::RezLexer(RezWorld& world, std::string filename)
-    : RezLexer(world, filename, readInitial(world,filename))
+RezLexer::RezLexer(RezWorld& world, std::string filename, Mode mode)
+    : RezLexer(world, filename, readInitial(world,filename), mode)
 {
 }
 
 
 
-RezLexer::RezLexer(RezWorld& world, std::string filename, const std::string &data)
+RezLexer::RezLexer(RezWorld& world, std::string filename, const std::string &data,
+                   Mode mode)
     : world(world), curFile(filename), lastLocation(&curFile)
 {
     pImpl.reset(new Priv(preFilter(data), filename));
 
-    pImpl->ctx.add_macro_definition("DeRez=0");
-    pImpl->ctx.add_macro_definition("Rez=1");
+    // Apple's predefined Rez/DeRez symbols are case-insensitive. Boost.Wave
+    // macro names are not, so define both spellings used by the corpus.
+    if(mode == Mode::DeRez)
+    {
+        pImpl->ctx.add_macro_definition("DeRez=1");
+        pImpl->ctx.add_macro_definition("derez=1");
+        pImpl->ctx.add_macro_definition("Rez=0");
+        pImpl->ctx.add_macro_definition("rez=0");
+    }
+    else
+    {
+        pImpl->ctx.add_macro_definition("DeRez=0");
+        pImpl->ctx.add_macro_definition("derez=0");
+        pImpl->ctx.add_macro_definition("Rez=1");
+        pImpl->ctx.add_macro_definition("rez=1");
+    }
     pImpl->ctx.add_macro_definition("true=1");
     pImpl->ctx.add_macro_definition("false=0");
     pImpl->ctx.add_macro_definition("TRUE=1");

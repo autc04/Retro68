@@ -25,8 +25,16 @@ class RezLexer
     WaveToken peekWave();
 
 public:
-    RezLexer(RezWorld& world, std::string filename);
-    RezLexer(RezWorld& world, std::string filename, const std::string& data);
+    enum class Mode
+    {
+        Rez,
+        DeRez
+    };
+
+    RezLexer(RezWorld& world, std::string filename,
+             Mode mode = Mode::Rez);
+    RezLexer(RezWorld& world, std::string filename, const std::string& data,
+             Mode mode = Mode::Rez);
     ~RezLexer();
 
     RezSymbol nextToken();

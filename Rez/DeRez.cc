@@ -3,12 +3,18 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "boost/program_options.hpp"
 
 #include "ResType.h"
 #include "ResourceFile.h"
 #include "ResourceFork.h"
+
+#include "Diagnostic.h"
+#include "RezLexer.h"
+#include "RezParser.generated.hh"
+#include "RezWorld.h"
 
 namespace
 {
@@ -156,6 +162,37 @@ void printResource(std::ostream& out, const Resource& resource)
     out << "\n";
 }
 
+bool parseTypeFiles(RezWorld& world,
+                    const std::vector<std::string>& typeFiles,
+                    const std::vector<std::string>& defines,
+                    const std::vector<std::string>& includePaths)
+{
+    for(const std::string& filename : typeFiles)
+    {
+        try
+        {
+            RezLexer lexer(world, filename, RezLexer::Mode::DeRez);
+
+            for(const std::string& define : defines)
+                lexer.addDefine(define);
+            for(const std::string& includePath : includePaths)
+                lexer.addIncludePath(includePath);
+
+            RezParser parser(lexer, world);
+            parser.parse();
+        }
+        catch(...)
+        {
+            world.problem(Diagnostic(Diagnostic::fatalError,
+                                     "unknown error while reading type file "
+                                         + filename,
+                                     yy::location()));
+        }
+    }
+
+    return !world.hadErrors;
+}
+
 } // namespace
 
 int main(int argc, const char *argv[])
@@ -163,24 +200,30 @@ int main(int argc, const char *argv[])
     namespace po = boost::program_options;
 
     bool help = false;
-    std::string input, output;
+    bool verbose = false;
+    std::string output;
+    std::vector<std::string> inputs;
+    std::vector<std::string> defines, includePaths;
 
-    po::options_description visible("Usage: DeRez [options] resource-file");
+    po::options_description visible("Usage: DeRez [options] resource-file [type-file...]");
     visible.add_options()
         ("help,h", po::bool_switch(&help), "show this help message")
         ("output,o", po::value(&output), "write to a file instead of standard output")
+        ("include,I", po::value(&includePaths), "add include file path")
+        ("define,D", po::value(&defines), "predefine preprocessor symbol")
+        ("verbose,v", po::bool_switch(&verbose), "verbose type-file parsing")
         ;
 
     po::options_description hidden;
     hidden.add_options()
-        ("input", po::value(&input), "resource file")
+        ("input", po::value(&inputs), "resource file followed by type files")
         ;
 
     po::options_description all;
     all.add(visible).add(hidden);
 
     po::positional_options_description positional;
-    positional.add("input", 1);
+    positional.add("input", -1);
 
     po::variables_map options;
     try
@@ -203,10 +246,30 @@ int main(int argc, const char *argv[])
         return 0;
     }
 
-    if(input.empty())
+    if(inputs.empty())
     {
         std::cerr << "DeRez: no input file\n\n" << visible << std::endl;
         return 1;
+    }
+
+    const std::string input = inputs.front();
+    const std::vector<std::string> typeFiles(inputs.begin() + 1, inputs.end());
+
+    RezWorld typeWorld;
+    typeWorld.typesOnly = true;
+    typeWorld.verboseFlag = verbose;
+
+    if(!typeFiles.empty())
+    {
+        if(!parseTypeFiles(typeWorld, typeFiles, defines, includePaths))
+            return 1;
+
+        if(verbose)
+        {
+            std::cerr << "DeRez: read "
+                      << typeWorld.getProgram().types.size()
+                      << " type definition(s)\n";
+        }
     }
 
     ResourceFile file;
@@ -229,8 +292,15 @@ int main(int argc, const char *argv[])
         out = &outFile;
     }
 
+    std::size_t written = 0;
     for(const auto& entry : file.resources.resources)
+    {
         printResource(*out, entry.second);
+        ++written;
+    }
+
+    if(verbose)
+        std::cerr << "DeRez: wrote " << written << " resource(s)\n";
 
     return 0;
 }

@@ -458,6 +458,9 @@ std::string RezWorld::evaluateConstantString(rez::ExprId expr, yy::location loc)
 
 void RezWorld::addResource(ResSpec spec, rez::DataId body, yy::location loc)
 {
+    if(typesOnly)
+        return;
+
     if(verboseFlag)
         std::cout << "RESOURCE " << spec.type() << "(" << spec.id() << ", \""
                   << spec.name() << "\"" << spec.attr() << ")" << std::endl;
@@ -478,6 +481,9 @@ void RezWorld::addResource(ResSpec spec, rez::DataId body, yy::location loc)
 
 void RezWorld::addData(ResSpec spec, const std::string& data, yy::location loc)
 {
+    if(typesOnly)
+        return;
+
     if(verboseFlag)
         std::cout << "DATA " << spec.type() << "(" << spec.id() << ", \""
                   << spec.name() << "\"" << spec.attr() << ")" << std::endl;

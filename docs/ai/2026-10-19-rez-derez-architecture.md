@@ -609,13 +609,13 @@ as the parser. The tree can be:
 If decoding fails, consumes the wrong number of bits, fails a constant/key
 check, or fails recompilation, DeRez emits a `data` statement instead.
 
-### Filtering and diagnostics
+### Diagnostics
 
-- `-only` / `-skip` select resource types or IDs for output.
-- `--data-only` bypasses typed decoding entirely.
 - `--verbose` / trace modes report why a resource used the fallback.
 - Diagnostics identify the resource, type, field/label, and the failed
   constraint. A fallback is not a crash and should be explainable.
+- If no type files are supplied, DeRez emits data-only output. There is no
+  separate `--data-only` switch.
 
 ## Rizz formatter
 
@@ -702,9 +702,6 @@ DeRez [options] resource-file [type-file...]
   -o, --output FILE
   -I PATH
   -D NAME
-  --data-only
-  -only TYPE[:ID]
-  -skip TYPE[:ID]
   --verbose
   --max-resource-size BYTES
 ```
