@@ -1,6 +1,7 @@
 #ifndef REZWORLD_H
 #define REZWORLD_H
 
+#include <cstddef>
 #include <map>
 #include <stack>
 #include <string>
@@ -35,6 +36,7 @@ public:
 
     bool verboseFlag;
     bool hadErrors;
+    std::size_t maxResourceSize = std::size_t(16) * 1024 * 1024;
 
     void problem(Diagnostic d);
 };

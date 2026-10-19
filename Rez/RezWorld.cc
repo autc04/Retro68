@@ -41,7 +41,8 @@ void RezWorld::addResource(ResSpec spec, CompoundExprPtr body, yy::location loc)
 
     rez::CompileResult result = rez::compileResource(
         def, body,
-        [this](const Diagnostic& d) { problem(d); });
+        [this](const Diagnostic& d) { problem(d); },
+        maxResourceSize);
     resources.addResource(Resource(spec.type(), spec.id(), result.data,
                                    spec.name(), spec.attr()));
 }

@@ -73,3 +73,16 @@ string(FIND "${compact}" "01020304050607080000" ppat_pos)
 if(ppat_pos EQUAL -1)
     message(FATAL_ERROR "PPAT self-referential length was not resolved from content:\n${generated_text}")
 endif()
+
+# The resource-size limit must reject an oversized resource cleanly.
+execute_process(
+    COMMAND "${REZ}" --max-resource-size 1 -o "${WORK}/too-big.rsrc" "${SOURCE}"
+    RESULT_VARIABLE limit_result
+    OUTPUT_VARIABLE limit_output
+    ERROR_VARIABLE limit_error)
+if(limit_result EQUAL 0)
+    message(FATAL_ERROR "Rez accepted a resource larger than --max-resource-size")
+endif()
+if(NOT limit_error MATCHES "exceeds the limit")
+    message(FATAL_ERROR "Missing size-limit diagnostic:\n${limit_output}\n${limit_error}")
+endif()

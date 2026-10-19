@@ -51,6 +51,8 @@ int main(int argc, const char *argv[])
         ("copy", po::value<std::vector<std::string>>(), "copy resources from other resource file")
         ("cc", po::value<std::vector<std::string>>(), "also write output to another file")
         ("debug,d", "debug logging")
+        ("max-resource-size", po::value<std::size_t>()->default_value(std::size_t(16) * 1024 * 1024),
+            "maximum resource size in bytes")
         ("data", po::value<std::string>(), "copy data fork from another file")
     ;
     po::options_description hidden, alldesc;
@@ -88,6 +90,7 @@ int main(int argc, const char *argv[])
     }
 
     RezWorld world;
+    world.maxResourceSize = options["max-resource-size"].as<std::size_t>();
 
     if(options.count("debug"))
         world.verboseFlag = true;
