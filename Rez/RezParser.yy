@@ -87,32 +87,29 @@
 %token FUN_BYTE "$$byte";
 %token FUN_LONG "$$long";
 
-/*
-%left "|";
-%left "^";
-%left "&";
-%left "==" "!=";
-%left ">>" "<<";
-%left "+" "-";
-%left "*" "/";
-*/
-
 %param { RezLexer& lexer }
 %param { RezWorld& world }
 
 %code requires {
-	#include "ResourceDefinitions.h"
-	#include "Expression.h"
+	#include <cstdint>
+	#include <memory>
+	#include <string>
+	#include <vector>
+
+	#include "Core/Model.h"
 	#include "ResSpec.h"
+	#include "TypeSpec.h"
 
 	#define YY_NULLPTR nullptr
 	class RezLexer;
 	class RezWorld;
+
+	using SimpleFieldBuilder = std::shared_ptr<rez::SimpleField>;
+	using DataCompoundBuilder = std::shared_ptr<rez::DataCompound>;
 }
 
 %code provides {
 	using yy::RezParser;
-	//using RezSymbol = yy::RezParser::symbol_type;
 
 	class RezSymbol : public yy::RezParser::symbol_type
 	{
@@ -140,7 +137,7 @@
 	static std::string fromHex(std::string hex)
 	{
 		std::string bin;
-		int nibble;
+		int nibble = 0;
 		bool haveNibble = false;
 		for(std::string::iterator p = hex.begin(); p != hex.end(); ++p)
 		{
@@ -166,7 +163,6 @@
 		}
 		return bin;
 	}
-
 }
 
 %%
@@ -179,19 +175,11 @@ rez	: %empty
 	;
 
 type_definition	: "type" type_spec
-					{
-						TypeDefinitionPtr td = std::make_shared<TypeDefinition>();
-						world.addTypeDefinition($type_spec, td);
-						world.fieldLists.push(td);
-					}
-				"{" field_definitions "}"
-				{ world.fieldLists.pop(); if(world.verboseFlag) std::cout << "TYPE " << $2 << std::endl; }
+					{ world.beginType($2); }
+				  "{" field_definitions "}"
+					{ world.endType(@1); }
 				| "type" type_spec "as" type_spec
-				{
-					if(world.verboseFlag) std::cout << "TYPE " << $2 << std::endl;
-					auto spec = $4;
-					world.addTypeDefinition($2, world.getTypeDefinition(spec.getType(), spec.getID(), @4));
-				}
+					{ world.addTypeAlias($2, $4, @4); }
 				;
 
 %type <ResType> res_type;
@@ -205,217 +193,210 @@ type_spec : res_type { $$ = TypeSpec($res_type); }
 		  ;
 
 field_definitions	: %empty
-					| field_definitions IDENTIFIER ":"			{ world.fieldLists.top()->addLabel($2, @2); }
+					| field_definitions IDENTIFIER ":" { world.addLabelToCurrent($2, @2); }
 					| field_definitions ";"
-					| field_definitions field_definition ";"	{ world.fieldLists.top()->addField($2, @2); }
+					| field_definitions field_definition ";" { world.addFieldToCurrent($2); }
 					;
 
-%type <FieldPtr> field_definition;
-field_definition: simple_field_definition	{ $$ = $1; }
+%type <rez::FieldId> field_definition;
+field_definition: simple_field_definition { $$ = world.addSimpleField(std::move($1), @1); }
 				| array_definition			{ $$ = $1; }
 				| switch_definition			{ $$ = $1; }
 				| fill_statement			{ $$ = $1; }
 				| align_statement			{ $$ = $1; }
 				;
 
-%type <SimpleFieldPtr> simple_field_definition;
-simple_field_definition: field_attributes simpletype array_count_opt value_spec_opt
+%type <SimpleFieldBuilder> simple_field_definition;
+simple_field_definition:
+	field_attributes simpletype array_count_opt value_spec_opt
 	{
-		$$ = std::make_shared<SimpleField>();
-		$$->attrs = $field_attributes;
-		$$->type = $simpletype;
-		$$->arrayCount = $array_count_opt;
-		$$->value = $value_spec_opt;
+		$$ = std::make_shared<rez::SimpleField>();
+		$$->attrs = $1;
+		$$->type = $2;
+		$$->width = $3;
+		$$->value = $4;
+		$$->loc = @1;
 	}
 	| simple_field_definition IDENTIFIER
-	{ $$ = $1; $$->addNamedValue($IDENTIFIER); }
+	{ $$ = $1; world.addNamedValue(*$$, $2); }
 	| simple_field_definition IDENTIFIER "=" value
-	{ $$ = $1; $$->addNamedValue($IDENTIFIER, $value); }
+	{ $$ = $1; world.addNamedValue(*$$, $2, $4); }
 	| simple_field_definition "," IDENTIFIER
-	{ $$ = $1; $$->addNamedValue($IDENTIFIER); }
+	{ $$ = $1; world.addNamedValue(*$$, $3); }
 	| simple_field_definition "," IDENTIFIER "=" value
-	{ $$ = $1; $$->addNamedValue($IDENTIFIER, $value); }
+	{ $$ = $1; world.addNamedValue(*$$, $3, $5); }
 	;
 
-%type <ExprPtr> array_count array_count_opt value_spec_opt value resource_item;
-%type <ExprPtr> expression expression1 expression2 ;
-%type <ExprPtr> expression3 expression4 expression5 ;
-%type <ExprPtr> expression6 expression7 expression8;
+%type <rez::ExprId> array_count array_count_opt value_spec_opt value;
+%type <rez::ExprId> expression expression1 expression2 ;
+%type <rez::ExprId> expression3 expression4 expression5 ;
+%type <rez::ExprId> expression6 expression7 expression8;
 
-value_spec_opt	: %empty { $$ = nullptr; } | "=" value { $$ = $2; } ;
+value_spec_opt	: %empty { $$ = rez::noExpr; } | "=" value { $$ = $2; } ;
 
-%type <SimpleField::Type> simpletype;
-simpletype	: "boolean"		{ $$ = SimpleField::Type::boolean; }
-			| "byte"		{ $$ = SimpleField::Type::byte; }
-			| "integer"		{ $$ = SimpleField::Type::integer; }
-			| "longint"		{ $$ = SimpleField::Type::longint; }
-			| "rect"		{ $$ = SimpleField::Type::rect; }
-			| "point"		{ $$ = SimpleField::Type::point; }
-			| "char"		{ $$ = SimpleField::Type::char_; }
-			| "pstring" 	{ $$ = SimpleField::Type::pstring; }
-			| "wstring"		{ $$ = SimpleField::Type::wstring; }
-			| "string"		{ $$ = SimpleField::Type::string; }
-			| "bitstring"	{ $$ = SimpleField::Type::bitstring; }
+%type <rez::SimpleType> simpletype;
+simpletype	: "boolean"		{ $$ = rez::SimpleType::Boolean; }
+			| "byte"		{ $$ = rez::SimpleType::Byte; }
+			| "integer"		{ $$ = rez::SimpleType::Integer; }
+			| "longint"		{ $$ = rez::SimpleType::LongInt; }
+			| "rect"		{ $$ = rez::SimpleType::Rect; }
+			| "point"		{ $$ = rez::SimpleType::Point; }
+			| "char"		{ $$ = rez::SimpleType::Char; }
+			| "pstring" 	{ $$ = rez::SimpleType::PString; }
+			| "wstring"		{ $$ = rez::SimpleType::WString; }
+			| "string"		{ $$ = rez::SimpleType::String; }
+			| "bitstring"	{ $$ = rez::SimpleType::BitString; }
 			;
 
-%type <FieldPtr> fill_statement align_statement;
+%type <rez::FieldId> fill_statement align_statement;
 fill_statement	: "fill" fill_unit array_count_opt
-				{ $$ = std::make_shared<FillAlignField>($fill_unit, false, $array_count_opt); }
+				{ $$ = world.addFillField($2, $3, false, @1); }
 				;
 align_statement	: "align" fill_unit
-				{ $$ = std::make_shared<FillAlignField>($fill_unit, true); }
+				{ $$ = world.addFillField($2, rez::noExpr, true, @1); }
 				;
 
-%type <FillAlignField::Type> fill_unit;
-fill_unit	: "bit"		{ $$ = FillAlignField::Type::bit; }
-			| "nibble"	{ $$ = FillAlignField::Type::nibble; }
-			| "byte"	{ $$ = FillAlignField::Type::byte; }
-			| "word"	{ $$ = FillAlignField::Type::word; }
-			| "long"	{ $$ = FillAlignField::Type::long_; }
+%type <rez::FillUnit> fill_unit;
+fill_unit	: "bit"		{ $$ = rez::FillUnit::Bit; }
+			| "nibble"	{ $$ = rez::FillUnit::Nibble; }
+			| "byte"	{ $$ = rez::FillUnit::Byte; }
+			| "word"	{ $$ = rez::FillUnit::Word; }
+			| "long"	{ $$ = rez::FillUnit::Long; }
 			;
 
-%type <FieldPtr> array_definition;
+%type <rez::FieldId> array_definition;
 array_definition:
 	array_attributes "array" array_name_opt array_count_opt
-	{
-		ArrayFieldPtr af = std::make_shared<ArrayField>($array_name_opt, $array_count_opt);
-		world.fieldLists.push(af);
-	}
+	{ world.beginArray($1, $3, $4, @2); }
 	"{" field_definitions "}"
-	{
-		$$ = world.fieldLists.top();
-		world.fieldLists.pop();
-	}
+	{ $$ = world.endArray(@1); }
 	;
 
 array_count : "[" expression "]" { $$ = $2; }
-array_count_opt : %empty { $$ = nullptr; } | array_count { $$ = $1; };
+array_count_opt : %empty { $$ = rez::noExpr; } | array_count { $$ = $1; };
 
 %type <std::string> array_name_opt;
 array_name_opt : %empty { $$ = ""; } | IDENTIFIER { $$ = $1; } ;
 
-array_attributes: %empty | "wide" ;
+%type <bool> array_attributes;
+array_attributes: %empty { $$ = false; } | "wide" { $$ = true; } ;
 
-%type <SimpleField::Attrs> field_attributes field_attribute;
-field_attributes: %empty { $$ = SimpleField::Attrs::none; }
+%type <std::uint8_t> field_attributes field_attribute;
+field_attributes: %empty { $$ = 0; }
 				| field_attributes field_attribute { $$ = $1 | $2; }
 				;
 
-field_attribute : "hex"			{ $$ = SimpleField::Attrs::hex; }
-				| "key"			{ $$ = SimpleField::Attrs::key; }
-				| "unsigned"	{ $$ = SimpleField::Attrs::unsigned_; }
-				| "literal"		{ $$ = SimpleField::Attrs::literal; }
-                | "binary"      { $$ = SimpleField::Attrs::binary; }
+field_attribute : "hex"			{ $$ = rez::AttrHex; }
+				| "key"			{ $$ = rez::AttrKey; }
+				| "unsigned"	{ $$ = rez::AttrUnsigned; }
+				| "literal"		{ $$ = rez::AttrLiteral; }
+				| "binary"		{ $$ = rez::AttrBinary; }
 				;
 
-%type <FieldPtr> switch_definition;
+%type <rez::FieldId> switch_definition;
 switch_definition:
 	"switch"
-		{ world.switches.push(std::make_shared<SwitchField>()); }
+		{ world.beginSwitch(); }
 	"{"
 		switch_cases
 	"}"
-		{
-			$$ = world.switches.top();
-			world.switches.pop();
-		}
+		{ $$ = world.endSwitch(@1); }
 	;
 
 switch_cases : %empty | switch_cases switch_case ;
 
 switch_case : "case" IDENTIFIER ":"
 	{
-		world.fieldLists.push(std::make_shared<FieldList>());
+		world.beginCase();
 	}
 	field_definitions
 	{
-		world.switches.top()->addCase($IDENTIFIER, world.fieldLists.top());
-		world.fieldLists.pop();
+		world.endCase($2, @2);
 	}
 	;
 
 
 value	: expression	{ $$ = $1; }
-		| "{" resource_body "}"	{ $$ = $2; }
+		| "{" resource_body "}"	{ $$ = world.compoundToExpr(world.addCompound($2), @1); }
 		| string_expression { $$ = $1; }
 		;
 
 expression	: expression1	{ $$ = $1; }
-			| expression "^" expression1	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::XOR, $1, $3, @1); }
+			| expression "^" expression1	{ $$ = world.addBinaryExpr(rez::BinOp::Xor, $1, $3, @1); }
 			;
 
 expression1	: expression2	{ $$ = $1; }
-			| expression1 "&" expression2	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::AND, $1, $3, @1); }
+			| expression1 "&" expression2	{ $$ = world.addBinaryExpr(rez::BinOp::And, $1, $3, @1); }
 			;
 
 expression2 : expression3	{ $$ = $1; }
-			| expression2 "|" expression3	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::OR, $1, $3, @1); }
+			| expression2 "|" expression3	{ $$ = world.addBinaryExpr(rez::BinOp::Or, $1, $3, @1); }
 			;
 
 expression3 : expression4	{ $$ = $1; }
-			| expression3 "==" expression4	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::EQUAL, $1, $3, @1); }
-			| expression3 "!=" expression4	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::NOTEQUAL, $1, $3, @1); }
+			| expression3 "==" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Eq, $1, $3, @1); }
+			| expression3 "!=" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Ne, $1, $3, @1); }
 			;
 
 expression4 : expression5	{ $$ = $1; }
-			| expression4 ">>" expression5	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::SHIFTRIGHT, $1, $3, @1); }
-			| expression4 "<<" expression5	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::SHIFTLEFT, $1, $3, @1); }
+			| expression4 ">>" expression5	{ $$ = world.addBinaryExpr(rez::BinOp::Shr, $1, $3, @1); }
+			| expression4 "<<" expression5	{ $$ = world.addBinaryExpr(rez::BinOp::Shl, $1, $3, @1); }
 			;
 
 expression5 : expression6	{ $$ = $1; }
-			| expression5 "+" expression6	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::PLUS, $1, $3, @1); }
-			| expression5 "-" expression6	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::MINUS, $1, $3, @1); }
+			| expression5 "+" expression6	{ $$ = world.addBinaryExpr(rez::BinOp::Add, $1, $3, @1); }
+			| expression5 "-" expression6	{ $$ = world.addBinaryExpr(rez::BinOp::Sub, $1, $3, @1); }
 			;
 
 expression6 : expression7	{ $$ = $1; }
-			| expression6 "*" expression7	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::MULTIPLY, $1, $3, @1); }
-			| expression6 "/" expression7	{ $$ = std::make_shared<BinaryExpr>(BinaryOp::DIVIDE, $1, $3, @1); }
+			| expression6 "*" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Mul, $1, $3, @1); }
+			| expression6 "/" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Div, $1, $3, @1); }
 			;
 expression7	: expression8		{ $$ = $1; }
-			| "-" expression7	{ $$ = std::make_shared<UnaryExpr>(UnaryOp::MINUS, $2, @1); }
+			| "-" expression7	{ $$ = world.addUnaryExpr(rez::UnOp::Neg, $2, @1); }
 			| "+" expression7	{ $$ = $2; }
-			| "~" expression7	{ $$ = std::make_shared<UnaryExpr>(UnaryOp::COMPLEMENT, $2, @1); }
+			| "~" expression7	{ $$ = world.addUnaryExpr(rez::UnOp::Complement, $2, @1); }
 			;
 
-expression8	: INTLIT	{ $$ = std::make_shared<IntExpr>($1, @1); }
-			| CHARLIT	{ $$ = std::make_shared<IntExpr>($1, @1); }
+expression8	: INTLIT	{ $$ = world.addIntExpr($1, @1); }
+			| CHARLIT	{ $$ = world.addIntExpr($1, @1); }
 
-			| identifier_expression	{ $$ = $1; }
+			| identifier_expression	{ $$ = world.addIdentifierExpr($1); }
 			| "(" expression ")"	{ $$ = $2; }
 
 			| "$$countof" "(" identifier_expression ")"
-				{ $$ = std::make_shared<CountOfExpr>($identifier_expression, @1); }
+				{ $$ = world.addCountOfExpr($3, @1); }
 			| "$$arrayindex" "(" identifier_expression ")"
-				{ $$ = std::make_shared<ArrayIndexExpr>($identifier_expression, @1); }
+				{ $$ = world.addArrayIndexExpr($3, @1); }
 			| "$$bitfield" "(" expression "," expression "," expression ")"
-				{ $$ = std::make_shared<PeekExpr>($3, $5, $7, @1); }
+				{ $$ = world.addPeekExpr($3, $5, $7, @1); }
 			| "$$word" "(" expression ")"
-				{ $$ = std::make_shared<PeekExpr>($3, 16, @1); }
+				{ $$ = world.addPeekExpr($3, world.addIntExpr(0, @1), world.addIntExpr(16, @1), @1); }
 			| "$$byte" "(" expression ")"
-				{ $$ = std::make_shared<PeekExpr>($3, 8, @1); }
+				{ $$ = world.addPeekExpr($3, world.addIntExpr(0, @1), world.addIntExpr(8, @1), @1); }
 			| "$$long" "(" expression ")"
-				{ $$ = std::make_shared<PeekExpr>($3, 32, @1); }
+				{ $$ = world.addPeekExpr($3, world.addIntExpr(0, @1), world.addIntExpr(32, @1), @1); }
 			;
 
-%type <IdentifierExprPtr> identifier_expression;
-identifier_expression	: IDENTIFIER	{ $$ = std::make_shared<IdentifierExpr>($1, @1); }
+%type <rez::IdentifierRef> identifier_expression;
+identifier_expression	: IDENTIFIER	{ $$ = rez::IdentifierRef{$1, {}, @1}; }
 						| IDENTIFIER
-							{ world.functionCalls.push(std::make_shared<IdentifierExpr>($1, @1)); }
+							{ world.beginFunctionCall($1, @1); }
 							"[" function_argument_list1 "]"
-							{ $$ = world.functionCalls.top(); world.functionCalls.pop(); }
+							{ $$ = world.endFunctionCall(); }
 						;
 
 function_argument_list : %empty | function_argument_list1 ;
 function_argument_list1 : expression
-							{ world.functionCalls.top()->addArgument($expression); }
+							{ world.addFunctionArgument($expression); }
 						| function_argument_list "," expression
-							{ world.functionCalls.top()->addArgument($expression); }
+							{ world.addFunctionArgument($expression); }
 						;
 
-%type <ExprPtr> string_expression string_expression1;
+%type <rez::ExprId> string_expression string_expression1;
 string_expression	: string_expression1	{ $$ = $1; }
 					| string_expression string_expression1
-						{ $$ = std::make_shared<BinaryExpr>(BinaryOp::CONCAT, $1, $2, @1); }
+						{ $$ = world.addBinaryExpr(rez::BinOp::Concat, $1, $2, @1); }
 					;
 
 %type <std::string> stringlit;
@@ -423,14 +404,14 @@ stringlit	: STRINGLIT { $$ = $1; }
 			| DOLLAR STRINGLIT { $$ = fromHex($2); }
 			;
 
-string_expression1	:	stringlit	{ $$ = std::make_shared<StringExpr>($1, @1); }
-					|	"$$read" "(" string_expression ")"
-						{ $$ = std::make_shared<ReadExpr>($string_expression, @1); }
+string_expression1	:	stringlit	{ $$ = world.addStringExpr($1, @1); }
+					| "$$read" "(" string_expression ")"
+						{ $$ = world.addReadExpr($3, @1); }
 					;
 
 resource	: "resource" res_spec "{" resource_body "}"
 			{
-				world.addResource($res_spec, $resource_body, @1);
+				world.addResource($2, world.addCompound($4), @1);
 			}
 			;
 
@@ -439,9 +420,9 @@ resource	: "resource" res_spec "{" resource_body "}"
 
 res_spec : res_type "(" expression resource_attributes ")"
 			{
-				$$ = $resource_attributes;
-				$$.type() = $res_type;
-				$$.id() = evaluateConstantInt($expression, world, @1);
+				$$ = $4;
+				$$.type() = $1;
+				$$.id() = world.evaluateConstantInt($3, @1);
 			}
 			;
 
@@ -479,7 +460,7 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 					| resource_attributes "," string_expression
 						{
 							$$ = $1;
-							$$.name() = evaluateConstantString($3, world, @1);
+							$$.name() = world.evaluateConstantString($3, @1);
 						}
 					| resource_attributes "," INTLIT
 						{
@@ -489,44 +470,63 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 					;
 
 
-
-%type <CompoundExprPtr> resource_body resource_items leading_delimiters;
-resource_body	: %empty { $$ = std::make_shared<CompoundExpr>(yy::location()); }
+%type <DataCompoundBuilder> resource_body resource_items leading_delimiters;
+resource_body	: %empty { $$ = std::make_shared<rez::DataCompound>(); }
 				| resource_items { $$ = $1; }
 				| leading_delimiters { $$ = $1; }
 				| leading_delimiters resource_items
-					{ $1->append($2); $$ = $1; $$->location = @1; }
+					{ $1->tokens.insert($1->tokens.end(), $2->tokens.begin(), $2->tokens.end()); $$ = $1; }
 				;
 
 leading_delimiters
-				: "," { $$ = std::make_shared<CompoundExpr>(@1); $$->addComma(); }
-				| ";" { $$ = std::make_shared<CompoundExpr>(@1); $$->addSemicolon(); }
-				| leading_delimiters "," { $$ = $1; $$->addComma(); }
-				| leading_delimiters ";" { $$ = $1; $$->addSemicolon(); }
+				: "," { $$ = std::make_shared<rez::DataCompound>();
+						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}}); }
+				| ";" { $$ = std::make_shared<rez::DataCompound>();
+						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}}); }
+				| leading_delimiters "," { $$ = $1;
+						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}}); }
+				| leading_delimiters ";" { $$ = $1;
+						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}}); }
 				;
 
 resource_items	: resource_item
-					{ $$ = std::make_shared<CompoundExpr>(@1); $$->addItem($1); }
-				| resource_items "," { $$ = $1; $$->addComma(); }
-				| resource_items ";" { $$ = $1; $$->addSemicolon(); }
+					{ $$ = std::make_shared<rez::DataCompound>();
+					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Item, $1}); }
+				| resource_items "," { $$ = $1;
+						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}}); }
+				| resource_items ";" { $$ = $1;
+						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}}); }
 				| resource_items "," resource_item
-					{ $$ = $1; $$->addComma(); $$->addItem($3); $$->location = @1; }
+					{ $$ = $1;
+					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}});
+					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Item, $3}); }
 				| resource_items ";" resource_item
-					{ $$ = $1; $$->addSemicolon(); $$->addItem($3); $$->location = @1; }
+					{ $$ = $1;
+					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}});
+					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Item, $3}); }
 				;
 
-resource_item	: value { $$ = $1; }
-				| IDENTIFIER "{" resource_body "}" { $$ = std::make_shared<CaseExpr>($IDENTIFIER, $resource_body, @1); }
+%type <rez::DataItem> resource_item;
+resource_item	: expression
+					{ $$ = rez::DataItem{rez::DataItemKind::Expr, $1, rez::noData, "", rez::noData, @1}; }
+				| string_expression
+					{ $$ = rez::DataItem{rez::DataItemKind::Expr, $1, rez::noData, "", rez::noData, @1}; }
+				| "{" resource_body "}"
+					{ $$ = rez::DataItem{rez::DataItemKind::Compound, rez::noExpr,
+										 world.addCompound($resource_body), "", rez::noData, @1}; }
+				| IDENTIFIER "{" resource_body "}"
+					{ $$ = rez::DataItem{rez::DataItemKind::Case, rez::noExpr, rez::noData,
+										 $IDENTIFIER, world.addCompound($resource_body), @1}; }
 				;
 
 
 data	: "data" res_spec "{" string_expression "}"
 			{
-				world.addData($res_spec, evaluateConstantString($string_expression, world, @1), @1);
+				world.addData($2, world.evaluateConstantString($4, @1), @1);
 			}
 		| "data" res_spec "{" "}"
 			{
-				world.addData($res_spec, "", @1);
+				world.addData($2, "", @1);
 			}
 		;
 

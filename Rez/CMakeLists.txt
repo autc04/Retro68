@@ -58,14 +58,7 @@ add_library(RezLib
         RezWorld.cc
         RezWorld.h
 
-        ResourceDefinitions.cc
-        ResourceDefinitions.h
-
-        Expression.cc
-        Expression.h
-
-        BinaryOutput.cc
-        BinaryOutput.h
+        TypeSpec.h
 
         ResSpec.h
 

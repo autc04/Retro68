@@ -2752,17 +2752,20 @@ nodes, and the expression evaluators) has been removed.
 
 New core files:
 
-- `Rez/Core/Id.h` -- tagged IDs, append-only arenas, `Range`.
+- `Rez/Core/Id.h` -- tagged IDs, append-only arenas.
 - `Rez/Core/Value.h` -- `Value`, flat expression arena, `EvalError`.
-- `Rez/Core/Model.h` -- schema/data arenas, `Sym`/`Computation`, layout
-  `Node`, `ResourceInstance`.
-- `Rez/Core/Compile.{h,cc}` -- conversion from the parser AST, instantiation,
-  the lazy evaluator, position/size derivation, and emission.
-- `Rez/BinaryOutput.{h,cc}` -- the small bit writer retained for the unit
-  tests.
+- `Rez/Core/Model.h` -- schema/data arenas, `Program`/`TypeDefinition`/
+  `FieldRange`, `Sym`/`Computation`, layout `Node`, `ResourceInstance`.
+- `Rez/Core/Compile.{h,cc}` -- instantiation, the lazy evaluator,
+  position/size derivation, and emission.
+- `Rez/TypeSpec.h` -- the type-definition lookup key.
 
 What is covered:
 
+- The parser emits `ExprId`, `FieldId` and `DataId` directly; the old
+  polymorphic AST and the conversion layer are gone. Type definitions and
+  expression ASTs live in the shared `Program`; `Sym`/`Scope`/`Node` and the
+  per-resource `childIds` live in `ResourceInstance`.
 - Every unknown is a `Sym` with a data-defined `Computation`; forcing is lazy
   and cycle-checked.
 - Layout nodes store only `size`; `start` is a memoized `CStart` term computed
@@ -2812,12 +2815,11 @@ Decisions taken while implementing (formerly §10.3 gaps):
   elements. Zero-slot (all-constant) elements count delimiters directly. The
   documented `{}`/`{,}`/`{;}`/`{;;}` cases pass.
 
-Deviation from the written sub-step ordering (the only one): the parser still
-builds the legacy polymorphic AST, and `Core/Compile.cc` converts it into the
-data-oriented schema/data/expression arenas. The core itself uses the reviewed
-shapes; the remaining mechanical step is to make the parser emit the core AST
-directly and drop the conversion. This kept every intermediate state buildable
-and is not an architectural compromise.
+Deviation from the written sub-step ordering: none remains. The earlier
+conversion adapter was removed once the parser was switched to emit the core
+arenas directly. The arena shapes were corrected during that switch (§7.9.1.1,
+§7.9.3, §7.9.5): direct children live in an ID-list arena, and parsed schema
+and data expressions share the `Program` expression arena.
 
 Known limitations carried forward into Step 2:
 

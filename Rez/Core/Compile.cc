@@ -137,61 +137,7 @@ const std::string& toString(const Value& v, yy::location loc)
     return asString(v);
 }
 
-// ---------------------------------------------------------------------------
-// Schema/data conversion from the legacy AST
-// ---------------------------------------------------------------------------
-
-SimpleType convertSimpleType(::SimpleField::Type t)
-{
-    switch(t)
-    {
-        case ::SimpleField::Type::boolean:   return SimpleType::Boolean;
-        case ::SimpleField::Type::byte:      return SimpleType::Byte;
-        case ::SimpleField::Type::integer:   return SimpleType::Integer;
-        case ::SimpleField::Type::longint:   return SimpleType::LongInt;
-        case ::SimpleField::Type::rect:      return SimpleType::Rect;
-        case ::SimpleField::Type::point:     return SimpleType::Point;
-        case ::SimpleField::Type::char_:     return SimpleType::Char;
-        case ::SimpleField::Type::pstring:   return SimpleType::PString;
-        case ::SimpleField::Type::wstring:   return SimpleType::WString;
-        case ::SimpleField::Type::string:    return SimpleType::String;
-        case ::SimpleField::Type::bitstring: return SimpleType::BitString;
-    }
-    return SimpleType::Integer;
-}
-
-BinOp convertBinOp(BinaryOp op)
-{
-    switch(op)
-    {
-        case BinaryOp::XOR:        return BinOp::Xor;
-        case BinaryOp::OR:         return BinOp::Or;
-        case BinaryOp::AND:        return BinOp::And;
-        case BinaryOp::SHIFTLEFT:  return BinOp::Shl;
-        case BinaryOp::SHIFTRIGHT: return BinOp::Shr;
-        case BinaryOp::EQUAL:      return BinOp::Eq;
-        case BinaryOp::NOTEQUAL:   return BinOp::Ne;
-        case BinaryOp::PLUS:       return BinOp::Add;
-        case BinaryOp::MINUS:      return BinOp::Sub;
-        case BinaryOp::MULTIPLY:   return BinOp::Mul;
-        case BinaryOp::DIVIDE:     return BinOp::Div;
-        case BinaryOp::CONCAT:     return BinOp::Concat;
-    }
-    return BinOp::Add;
-}
-
-UnOp convertUnOp(UnaryOp op)
-{
-    switch(op)
-    {
-        case UnaryOp::MINUS:      return UnOp::Neg;
-        case UnaryOp::COMPLEMENT: return UnOp::Complement;
-    }
-    return UnOp::Neg;
-}
-
-// ---------------------------------------------------------------------------
-// Compiler: conversion + instantiation
+// Compiler: instantiation
 // ---------------------------------------------------------------------------
 
 struct Cursor
@@ -241,262 +187,15 @@ public:
         : inst(inst), ctx(ctx)
     {}
 
-    // --- conversion ---
-
-    ExprId convertExpr(const ExprPtr& expr)
-    {
-        if(!expr)
-            fail("missing expression", yy::location());
-
-        if(auto e = std::dynamic_pointer_cast<IntExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::IntLit;
-            out.loc = e->location;
-            out.intValue = e->getValue();
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<StringExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::StringLit;
-            out.loc = e->location;
-            out.text = e->getValue();
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<CompoundExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::Compound;
-            out.loc = e->location;
-            for(const auto& token : e->getTokens())
-            {
-                if(!token.item)
-                    continue;
-                if(std::dynamic_pointer_cast<CaseExpr>(token.item))
-                    fail("case value used as an expression", token.item->location);
-                out.args.push_back(convertExpr(token.item));
-            }
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<BinaryExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::Binary;
-            out.loc = e->location;
-            out.binOp = convertBinOp(e->getOp());
-            out.args.push_back(convertExpr(e->getLHS()));
-            out.args.push_back(convertExpr(e->getRHS()));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<UnaryExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::Unary;
-            out.loc = e->location;
-            out.unOp = convertUnOp(e->getOp());
-            out.args.push_back(convertExpr(e->getOperand()));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<IdentifierExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::Identifier;
-            out.loc = e->location;
-            out.text = e->id;
-            for(const auto& arg : e->arguments)
-                out.args.push_back(convertExpr(arg));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<CountOfExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::CountOf;
-            out.loc = e->location;
-            out.text = e->getArgument()->id;
-            for(const auto& arg : e->getArgument()->arguments)
-                out.args.push_back(convertExpr(arg));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<ArrayIndexExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::ArrayIndex;
-            out.loc = e->location;
-            out.text = e->getArgument()->id;
-            for(const auto& arg : e->getArgument()->arguments)
-                out.args.push_back(convertExpr(arg));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<ReadExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::ReadFile;
-            out.loc = e->location;
-            out.args.push_back(convertExpr(e->getArgument()));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<PeekExpr>(expr))
-        {
-            Expr out;
-            out.kind = ExprKind::Peek;
-            out.loc = e->location;
-            out.args.push_back(convertExpr(e->getAddress()));
-            out.args.push_back(convertExpr(e->getOffset()));
-            out.args.push_back(convertExpr(e->getSize()));
-            return inst.exprs.add(std::move(out));
-        }
-
-        if(auto e = std::dynamic_pointer_cast<UnimplementedExpr>(expr))
-            fail(e->getMessage(), e->location);
-
-        fail("unsupported expression", expr->location);
-    }
-
-    DataId convertCompound(const CompoundExprPtr& compound)
-    {
-        DataCompound out;
-        if(compound)
-        {
-            for(const auto& token : compound->getTokens())
-            {
-                if(!token.item)
-                {
-                    DataToken t;
-                    t.kind = token.delimiter == CompoundExpr::Delimiter::comma
-                                ? DataTokenKind::Comma
-                                : DataTokenKind::Semicolon;
-                    out.tokens.push_back(std::move(t));
-                    continue;
-                }
-
-                DataItem item;
-                item.loc = token.item->location;
-
-                if(auto c = std::dynamic_pointer_cast<CaseExpr>(token.item))
-                {
-                    item.kind = DataItemKind::Case;
-                    item.tag = c->getTag();
-                    item.caseBody = convertCompound(c->getBody());
-                }
-                else if(auto nested = std::dynamic_pointer_cast<CompoundExpr>(token.item))
-                {
-                    item.kind = DataItemKind::Compound;
-                    item.compound = convertCompound(nested);
-                }
-                else
-                {
-                    item.kind = DataItemKind::Expr;
-                    item.expr = convertExpr(token.item);
-                }
-
-                DataToken t;
-                t.kind = DataTokenKind::Item;
-                t.item = std::move(item);
-                out.tokens.push_back(std::move(t));
-            }
-        }
-        return inst.data.add(std::move(out));
-    }
-
-    std::vector<FieldId> convertFields(const std::vector<FieldPtr>& fields)
-    {
-        std::vector<FieldId> out;
-        out.reserve(fields.size());
-        for(const auto& field : fields)
-            out.push_back(convertField(field));
-        return out;
-    }
-
-    FieldId convertField(const FieldPtr& field)
-    {
-        if(auto f = std::dynamic_pointer_cast<::SimpleField>(field))
-        {
-            SimpleField out;
-            out.type = convertSimpleType(f->type);
-            out.attrs = static_cast<std::uint8_t>(static_cast<int>(f->attrs));
-            out.loc = f->location;
-            if(f->arrayCount)
-                out.width = convertExpr(f->arrayCount);
-            if(f->value)
-                out.value = convertExpr(f->value);
-            for(const auto& named : f->namedValues)
-                out.namedValues.emplace_back(named.first, convertExpr(named.second));
-            return inst.fields.add(std::move(out));
-        }
-
-        if(auto f = std::dynamic_pointer_cast<::ArrayField>(field))
-        {
-            ArrayField out;
-            out.name = f->getName();
-            if(f->getCount())
-                out.count = convertExpr(f->getCount());
-            out.fields = convertFields(f->getFields());
-            out.loc = f->location;
-            return inst.fields.add(std::move(out));
-        }
-
-        if(auto f = std::dynamic_pointer_cast<::SwitchField>(field))
-        {
-            SwitchField out;
-            out.loc = f->location;
-            for(const auto& c : f->getCases())
-            {
-                SwitchCase sc;
-                sc.name = c.first;
-                sc.fields = convertFields(c.second->getFields());
-                sc.loc = c.second->location;
-                out.cases.push_back(std::move(sc));
-            }
-            return inst.fields.add(std::move(out));
-        }
-
-        if(auto f = std::dynamic_pointer_cast<::LabelField>(field))
-        {
-            LabelField out;
-            out.name = f->getName();
-            out.loc = f->location;
-            return inst.fields.add(std::move(out));
-        }
-
-        if(auto f = std::dynamic_pointer_cast<::FillAlignField>(field))
-        {
-            FillField out;
-            switch(f->getType())
-            {
-                case ::FillAlignField::Type::bit:    out.unit = FillUnit::Bit; break;
-                case ::FillAlignField::Type::nibble: out.unit = FillUnit::Nibble; break;
-                case ::FillAlignField::Type::byte:   out.unit = FillUnit::Byte; break;
-                case ::FillAlignField::Type::word:   out.unit = FillUnit::Word; break;
-                case ::FillAlignField::Type::long_:  out.unit = FillUnit::Long; break;
-            }
-            out.align = f->isAligned();
-            if(f->getCount())
-                out.count = convertExpr(f->getCount());
-            out.loc = f->location;
-            return inst.fields.add(std::move(out));
-        }
-
-        fail("unsupported field definition", field->location);
-    }
-
     // --- instantiation ---
 
-    NodeId build(const std::vector<FieldId>& fields, DataId body)
+    NodeId build(const TypeDefinition& type, DataId body)
     {
-        Cursor cur{&inst.data[body].tokens, 0};
-        NodeId root = instantiateFields(fields, cur, false, true,
-                                        inst.data[body].tokens.empty()
-                                            ? yy::location() : inst.data[body].tokens.front().item.loc);
+        const std::vector<DataToken>& tokens = inst.data(body).tokens;
+        Cursor cur{&tokens, 0};
+        NodeId root = instantiateFields(type.fields, cur, false, true,
+                                        tokens.empty() ? yy::location()
+                                                       : tokens.front().item.loc);
         inst.root = root;
         return root;
     }
@@ -561,13 +260,13 @@ private:
         return id;
     }
 
-    NodeId instantiateFields(const std::vector<FieldId>& fields, Cursor& cur,
+    NodeId instantiateFields(const FieldRange& fields, Cursor& cur,
                              bool elementMode, bool checkExtra, yy::location loc)
     {
         std::vector<NodeId> children;
-        children.reserve(fields.size());
-        for(FieldId field : fields)
-            children.push_back(instantiateField(field, cur, elementMode));
+        children.reserve(fields.count);
+        for(std::uint32_t i = 0; i < fields.count; ++i)
+            children.push_back(instantiateField(inst.fieldAt(fields, i), cur, elementMode));
 
         if(checkExtra)
         {
@@ -581,7 +280,7 @@ private:
 
     NodeId instantiateField(FieldId fieldId, Cursor& cur, bool elementMode)
     {
-        Field& field = inst.fields[fieldId];
+        const Field& field = inst.field(fieldId);
 
         if(auto f = std::get_if<SimpleField>(&field))
             return instantiateSimpleField(fieldId, *f, cur, elementMode);
@@ -721,19 +420,19 @@ private:
     ExprId resolveNamedValue(ExprId expr, ScopeId scope, int depth)
     {
         if(depth > 64)
-            fail("recursive named value", inst.exprs[expr].loc);
+            fail("recursive named value", inst.expr(expr).loc);
 
-        const Expr& e = inst.exprs[expr];
+        const Expr& e = inst.expr(expr);
         if(e.kind != ExprKind::Identifier || !e.args.empty())
             return expr;
 
         const Scope& s = inst.scopes[scope];
         if(!s.field.valid())
             return expr;
-        if(!std::holds_alternative<SimpleField>(inst.fields[s.field]))
+        if(!std::holds_alternative<SimpleField>(inst.field(s.field)))
             return expr;
 
-        const SimpleField& field = std::get<SimpleField>(inst.fields[s.field]);
+        const SimpleField& field = std::get<SimpleField>(inst.field(s.field));
         for(const auto& named : field.namedValues)
             if(named.first == e.text)
                 return resolveNamedValue(named.second, scope, depth + 1);
@@ -743,7 +442,7 @@ private:
     std::vector<ExprId> compoundComponents(DataId compound, yy::location loc)
     {
         std::vector<ExprId> out;
-        for(const DataToken& token : inst.data[compound].tokens)
+        for(const DataToken& token : inst.data(compound).tokens)
         {
             if(token.kind != DataTokenKind::Item)
                 continue;
@@ -767,7 +466,7 @@ private:
             else
             {
                 ExprId resolved = resolveNamedValue(item->expr, scope, 0);
-                const Expr& e = inst.exprs[resolved];
+                const Expr& e = inst.expr(resolved);
                 if(e.kind != ExprKind::Compound)
                     fail("expected a compound value", item->loc);
                 components = e.args;
@@ -776,7 +475,7 @@ private:
         else
         {
             ExprId resolved = resolveNamedValue(f.value, scope, 0);
-            const Expr& e = inst.exprs[resolved];
+            const Expr& e = inst.expr(resolved);
             if(e.kind != ExprKind::Compound)
                 fail("expected a compound value", f.loc);
             components = e.args;
@@ -803,12 +502,12 @@ private:
         return makeSequence(children, f.loc, NodeKind::Compound);
     }
 
-    std::uint32_t countSlots(const std::vector<FieldId>& fields) const
+    std::uint32_t countSlots(FieldRange fields) const
     {
         std::uint32_t n = 0;
-        for(FieldId id : fields)
+        for(std::uint32_t i = 0; i < fields.count; ++i)
         {
-            const Field& f = inst.fields[id];
+            const Field& f = inst.field(inst.fieldAt(fields, i));
             if(auto s = std::get_if<SimpleField>(&f))
             {
                 if(!s->value.valid())
@@ -826,7 +525,7 @@ private:
         if(item.kind != DataItemKind::Compound)
             fail("expected { ... } for array " + f.name, item.loc);
 
-        const std::vector<DataToken>& tokens = inst.data[item.compound].tokens;
+        const std::vector<DataToken>& tokens = inst.data(item.compound).tokens;
         Cursor cur{&tokens, 0};
 
         std::vector<int32_t> savedPath = path;
@@ -919,7 +618,7 @@ private:
         if(!selected)
             fail("unknown switch case " + item.tag, item.loc);
 
-        Cursor body{&inst.data[item.caseBody].tokens, 0};
+        Cursor body{&inst.data(item.caseBody).tokens, 0};
         NodeId caseNode = instantiateFields(selected->fields, body, false, true,
                                             selected->loc);
 
@@ -1192,9 +891,9 @@ private:
     Value evalExpr(ExprId id, ScopeId scope, int depth)
     {
         if(depth > 256)
-            fail("expression nesting too deep", inst.exprs[id].loc);
+            fail("expression nesting too deep", inst.expr(id).loc);
 
-        const Expr& e = inst.exprs[id];
+        const Expr& e = inst.expr(id);
         switch(e.kind)
         {
             case ExprKind::IntLit:
@@ -1259,9 +958,9 @@ private:
         {
             const Scope& s = inst.scopes[scope];
             if(s.field.valid()
-               && std::holds_alternative<SimpleField>(inst.fields[s.field]))
+               && std::holds_alternative<SimpleField>(inst.field(s.field)))
             {
-                const SimpleField& field = std::get<SimpleField>(inst.fields[s.field]);
+                const SimpleField& field = std::get<SimpleField>(inst.field(s.field));
                 for(const auto& named : field.namedValues)
                     if(named.first == e.text)
                         return evalExpr(named.second, scope, depth + 1);
@@ -1700,8 +1399,9 @@ private:
 
 } // namespace
 
-CompileResult compileResource(const TypeDefinitionPtr& type,
-                              const CompoundExprPtr& body,
+CompileResult compileResource(const Program& program,
+                              const TypeDefinition& type,
+                              DataId body,
                               const DiagnosticSink& sink,
                               std::size_t maxBytes)
 {
@@ -1711,15 +1411,14 @@ CompileResult compileResource(const TypeDefinitionPtr& type,
     try
     {
         ResourceInstance inst;
+        inst.program = &program;
+        inst.body = body;
         inst.maxBits = maxBytes > std::numeric_limits<std::size_t>::max() / 8
                            ? std::numeric_limits<std::size_t>::max()
                            : maxBytes * 8;
 
         Compiler compiler(inst, ctx);
-        std::vector<FieldId> fields = compiler.convertFields(type->getFields());
-        DataId bodyId = compiler.convertCompound(body);
-
-        NodeId root = compiler.build(fields, bodyId);
+        NodeId root = compiler.build(type, body);
         inst.root = root;
         inst.rootSize = inst.nodes[root].size;
 

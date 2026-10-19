@@ -5,9 +5,8 @@
 #include <functional>
 #include <string>
 
+#include "Core/Model.h"
 #include "Diagnostic.h"
-#include "Expression.h"
-#include "ResourceDefinitions.h"
 
 namespace rez
 {
@@ -24,8 +23,9 @@ using DiagnosticSink = std::function<void(const Diagnostic&)>;
 // Compile one typed resource body using the symbolic core. No fixed number of
 // passes: the layout is instantiated once, sizes are forced lazily, and the
 // bit stream is emitted in source order.
-CompileResult compileResource(const TypeDefinitionPtr& type,
-                              const CompoundExprPtr& body,
+CompileResult compileResource(const Program& program,
+                              const TypeDefinition& type,
+                              DataId body,
                               const DiagnosticSink& sink,
                               std::size_t maxBytes = std::size_t(16) * 1024 * 1024);
 

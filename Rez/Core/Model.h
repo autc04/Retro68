@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "TypeSpec.h"
 #include "Value.h"
 
 namespace rez
@@ -40,6 +41,16 @@ constexpr std::uint8_t AttrUnsigned = 1u << 2;
 constexpr std::uint8_t AttrLiteral  = 1u << 3;
 constexpr std::uint8_t AttrBinary   = 1u << 4;
 
+// A range into Program::fieldChildren. A range is not an ID, and it cannot be
+// indexed without the owning Program.
+struct FieldRange
+{
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+
+    bool empty() const { return count == 0; }
+};
+
 struct SimpleField
 {
     SimpleType type = SimpleType::Integer;
@@ -47,6 +58,7 @@ struct SimpleField
     ExprId width = noExpr;            // bitstring width / string length
     ExprId value = noExpr;            // `= expr`, no input is consumed
     std::vector<std::pair<std::string, ExprId>> namedValues;
+    ExprId lastNamedValue = noExpr;   // parser helper for implicit enums
     yy::location loc;
 };
 
@@ -64,14 +76,14 @@ struct ArrayField
     std::string name;                 // empty if anonymous
     ExprId count = noExpr;            // consistency constraint
     bool wide = false;
-    std::vector<FieldId> fields;
+    FieldRange fields;                // element schema
     yy::location loc;
 };
 
 struct SwitchCase
 {
     std::string name;
-    std::vector<FieldId> fields;
+    FieldRange fields;
     yy::location loc;
 };
 
@@ -282,11 +294,45 @@ struct Node
 
 using NodeArena = Arena<NodeTag, Node>;
 
-struct ResourceInstance
+// A syntactic identifier with optional subscript expressions. Used by the
+// parser for labels, named values and the argument of $$CountOf/$$ArrayIndex.
+struct IdentifierRef
+{
+    std::string name;
+    std::vector<ExprId> args;
+    yy::location loc;
+};
+using NodeArena = Arena<NodeTag, Node>;
+
+struct TypeDefinition
+{
+    FieldRange fields;
+};
+
+// Everything produced by parsing: type definitions and the AST for schema and
+// resource-body expressions. Shared by every ResourceInstance.
+struct Program
 {
     ExprArena exprs;
     FieldArena fields;
+    std::vector<FieldId> fieldChildren;
     DataArena data;
+    std::map<TypeSpec, TypeDefinition> types;
+
+    FieldId fieldAt(FieldRange range, std::uint32_t i) const
+    {
+        assert(range.first + i < fieldChildren.size());
+        return fieldChildren[range.first + i];
+    }
+
+    const Field& field(FieldId id) const { return fields[id]; }
+};
+
+struct ResourceInstance
+{
+    const Program* program = nullptr;
+    DataId body = noData;
+
     SymArena syms;
     ScopeArena scopes;
     NodeArena nodes;
@@ -309,6 +355,14 @@ struct ResourceInstance
     std::size_t maxBits = std::size_t(16) * 1024 * 1024 * 8;
 
     // Helpers
+    const Expr& expr(ExprId id) const { return program->exprs[id]; }
+    const Field& field(FieldId id) const { return program->fields[id]; }
+    const DataCompound& data(DataId id) const { return program->data[id]; }
+    FieldId fieldAt(FieldRange range, std::uint32_t i) const
+    {
+        return program->fieldAt(range, i);
+    }
+
     NodeId child(NodeId parent, std::uint32_t i) const
     {
         const Node& p = nodes[parent];

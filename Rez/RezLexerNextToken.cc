@@ -199,7 +199,7 @@ RezSymbol RezLexer::nextToken()
                     KEYWORD(LONG, "long"),
                     KEYWORD(LONGINT, "longint"),
                     KEYWORD(PSTRING, "pstring"),
-                    KEYWORD(PSTRING, "wstring"),
+                    KEYWORD(WSTRING, "wstring"),
                     KEYWORD(STRING, "string"),
                     KEYWORD(POINT, "point"),
                     KEYWORD(RECT, "rect"),

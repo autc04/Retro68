@@ -5,7 +5,6 @@
 
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
-#include "BinaryOutput.h"
 #include "RezWorld.h"
 #include "Core/Id.h"
 
@@ -102,67 +101,6 @@ BOOST_AUTO_TEST_CASE(strings)
     CHECKSYM(RezParser::token::STRINGLIT, std::string, "\x42\x43");
     CHECKSYM(RezParser::token::STRINGLIT, std::string, "Blah \x5F");
     CHECKSYM_((RezParser::token::yytokentype)0);
-}
-
-BOOST_AUTO_TEST_SUITE_END()
-
-BOOST_AUTO_TEST_SUITE(BinarySuite)
-
-BOOST_AUTO_TEST_CASE(bytes)
-{
-    BinaryOutput out;
-    out.write(8, 'a');
-    out.write(8, 'b');
-    out.write(8, 'c');
-    BOOST_CHECK_EQUAL(out.resourceData(), "abc");
-}
-
-BOOST_AUTO_TEST_CASE(multibyte)
-{
-    BinaryOutput out;
-    out.write(32, 'abcd');
-    BOOST_CHECK_EQUAL(out.resourceData(), "abcd");
-}
-
-BOOST_AUTO_TEST_CASE(subbyte)
-{
-    BinaryOutput out;
-    out.write(4, 6);
-    out.write(4, 1);
-
-    out.write(2, 1);
-    out.write(2, 2);
-    out.write(4, 2);
-
-    out.write(3, 3);
-    out.write(2, 0);
-    out.write(3, 3);
-    BOOST_CHECK_EQUAL(out.resourceData(), "abc");
-}
-
-
-BOOST_AUTO_TEST_CASE(peek)
-{
-    BinaryOutput out;
-    for(char c : "Hello, world.")
-        if(c != 0)
-            out.write(8, c);
-
-    BOOST_CHECK_EQUAL(out.resourceData(), "Hello, world.");
-
-    BOOST_CHECK_EQUAL(out.peek(0,8), 'H');
-    BOOST_CHECK_EQUAL(out.peek(32,8), 'o');
-
-    BOOST_CHECK_EQUAL(out.peek(0,32), 'Hell');
-    BOOST_CHECK_EQUAL(out.peek(40,32), ', wo');
-
-    BOOST_CHECK_EQUAL(out.peek(1,8), 'H' * 2);
-    BOOST_CHECK_EQUAL(out.peek(2,8), 0x21);
-
-    BOOST_CHECK_EQUAL(out.peek(2,30), 'Hell' & 0x3FFFFFFF);
-    BOOST_CHECK_EQUAL(out.peek(2,32), ('Hell' & 0x3FFFFFFF) << 2 | ('o' >> 6) );
-
-    BOOST_CHECK_EQUAL(out.peek(4,3), 4);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
