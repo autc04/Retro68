@@ -581,11 +581,11 @@ NodeId Compiler::instantiateSwitch(FieldId, const SwitchField& f,
 // Evaluator
 // ---------------------------------------------------------------------------
 
-class Evaluator
+class Evaluator : private EvalServices
 {
 public:
     Evaluator(ResourceInstance& inst, Context& ctx)
-        : inst(inst), ctx(ctx), services(makeServices())
+        : inst(inst), ctx(ctx)
     {}
 
     std::size_t forceRootSize();
@@ -606,7 +606,14 @@ private:
 
     // --- expressions ---
 
-    EvalServices makeServices();
+    std::optional<std::int32_t> label(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override;
+    std::optional<std::int32_t> count(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override;
+    std::int32_t peek(std::int64_t position, std::int32_t width,
+                      const yy::location& loc) override;
     Value evalExpression(ExprId id, ScopeId scope);
 
     // --- positions and sizes ---
@@ -644,7 +651,6 @@ private:
 
     ResourceInstance& inst;
     Context& ctx;
-    EvalServices services;
     BitWriter writer;
     std::vector<SymId> stack;
     std::map<NodeId, bool> stringFallback;
@@ -831,42 +837,33 @@ Value Evaluator::compute(SymId id)
         sym.comp);
 }
 
-EvalServices Evaluator::makeServices()
+std::optional<std::int32_t> Evaluator::label(
+    const std::string& name, const std::vector<std::int32_t>& path)
 {
-    EvalServices result;
+    auto it = inst.labels.find(std::make_pair(name, path));
+    if(it == inst.labels.end())
+        return std::nullopt;
+    return static_cast<std::int32_t>(startOf(it->second));
+}
 
-    result.label = [this](const std::string& name,
-                          const std::vector<std::int32_t>& path)
-        -> std::optional<std::int32_t>
-    {
-        auto it = inst.labels.find(std::make_pair(name, path));
-        if(it == inst.labels.end())
-            return std::nullopt;
-        return static_cast<std::int32_t>(startOf(it->second));
-    };
+std::optional<std::int32_t> Evaluator::count(
+    const std::string& name, const std::vector<std::int32_t>& path)
+{
+    auto it = inst.counts.find(std::make_pair(name, path));
+    if(it == inst.counts.end())
+        return std::nullopt;
+    return static_cast<std::int32_t>(it->second);
+}
 
-    result.count = [this](const std::string& name,
-                          const std::vector<std::int32_t>& path)
-        -> std::optional<std::int32_t>
-    {
-        auto it = inst.counts.find(std::make_pair(name, path));
-        if(it == inst.counts.end())
-            return std::nullopt;
-        return static_cast<std::int32_t>(it->second);
-    };
-
-    result.peek = [this](std::int64_t pos, std::int32_t width,
-                         const yy::location& loc) -> std::int32_t
-    {
-        return readBits(pos, width, loc);
-    };
-
-    return result;
+std::int32_t Evaluator::peek(std::int64_t position, std::int32_t width,
+                             const yy::location& loc)
+{
+    return readBits(position, width, loc);
 }
 
 Value Evaluator::evalExpression(ExprId id, ScopeId scope)
 {
-    ExprEvaluator evaluator(*inst.program, services);
+    ExprEvaluator evaluator(*inst.program, *this);
     return evaluator.eval(id, inst.scopes[scope], 0);
 }
 

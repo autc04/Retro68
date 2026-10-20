@@ -3,6 +3,7 @@
 #define BOOST_TEST_MAIN
 #include <boost/test/unit_test.hpp>
 
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -61,6 +62,40 @@ ExprId binary(Program& program, BinOp op, ExprId a, ExprId b)
     return addExpr(program, std::move(e));
 }
 
+using BindingLookup = std::function<std::optional<std::int32_t>(
+    const std::string&, const std::vector<std::int32_t>&)>;
+
+class TestServices : public EvalServices
+{
+public:
+    BindingLookup labelFn;
+    BindingLookup countFn;
+    std::function<std::int32_t(std::int64_t, std::int32_t,
+                               const yy::location&)> peekFn;
+
+    std::optional<std::int32_t> label(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override
+    {
+        return labelFn ? labelFn(name, path) : std::nullopt;
+    }
+
+    std::optional<std::int32_t> count(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override
+    {
+        return countFn ? countFn(name, path) : std::nullopt;
+    }
+
+    std::int32_t peek(std::int64_t position, std::int32_t width,
+                      const yy::location& loc) override
+    {
+        if(peekFn)
+            return peekFn(position, width, loc);
+        return EvalServices::peek(position, width, loc);
+    }
+};
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(EvalSuite)
@@ -110,9 +145,9 @@ BOOST_AUTO_TEST_CASE(labelProvider)
     Scope scope;
     scope.field = program.fieldAt(type.fields, 0);
 
-    EvalServices services;
-    services.label = [](const std::string& name,
-                        const std::vector<std::int32_t>& path)
+    TestServices services;
+    services.labelFn = [](const std::string& name,
+                          const std::vector<std::int32_t>& path)
         -> std::optional<std::int32_t>
     {
         if(name == "Here" && path.empty())
@@ -141,9 +176,9 @@ BOOST_AUTO_TEST_CASE(peekProvider)
     Scope scope;
     scope.field = program.fieldAt(type.fields, 0);
 
-    EvalServices services;
-    services.peek = [](std::int64_t position, std::int32_t width,
-                       const yy::location&) -> std::int32_t
+    TestServices services;
+    services.peekFn = [](std::int64_t position, std::int32_t width,
+                         const yy::location&) -> std::int32_t
     {
         BOOST_CHECK_EQUAL(position, 13);
         BOOST_CHECK_EQUAL(width, 8);
@@ -172,9 +207,9 @@ BOOST_AUTO_TEST_CASE(countsAndArrayIndex)
     scope.field = program.fieldAt(type.fields, 0);
     scope.indices["Items"] = 2;
 
-    EvalServices services;
-    services.count = [](const std::string& name,
-                        const std::vector<std::int32_t>&)
+    TestServices services;
+    services.countFn = [](const std::string& name,
+                          const std::vector<std::int32_t>&)
         -> std::optional<std::int32_t>
     {
         return name == "Items" ? std::optional<std::int32_t>{3} : std::nullopt;

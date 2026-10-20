@@ -29,11 +29,11 @@ std::int32_t signExtend(std::uint64_t value, unsigned width)
     return static_cast<std::int32_t>(result);
 }
 
-class Decoder
+class Decoder : private EvalServices
 {
 public:
     explicit Decoder(DeRezContext& ctx)
-        : ctx(ctx), services(makeServices()), evaluator(ctx.program, services)
+        : ctx(ctx), evaluator(ctx.program, *this)
     {}
 
     bool decode(const TypeDefinition& type, DataCompound& compound)
@@ -43,7 +43,14 @@ public:
 
 private:
     bool fail(std::string message, yy::location loc);
-    EvalServices makeServices();
+    std::optional<std::int32_t> label(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override;
+    std::optional<std::int32_t> count(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override;
+    std::int32_t peek(std::int64_t position, std::int32_t width,
+                      const yy::location& loc) override;
     std::string matchNamedValue(const SimpleField& field, const Scope& scope,
                                 std::uint64_t value, unsigned width) const;
     ExprId addInt(std::int32_t value, yy::location loc);
@@ -59,7 +66,6 @@ private:
     bool decodeFields(const FieldRange& fields, DataCompound& compound);
 
     DeRezContext& ctx;
-    EvalServices services;
     ExprEvaluator evaluator;
 };
 
@@ -78,44 +84,35 @@ bool Decoder::fail(std::string message, yy::location loc)
     return false;
 }
 
-EvalServices Decoder::makeServices()
+std::optional<std::int32_t> Decoder::label(
+    const std::string& name, const std::vector<std::int32_t>& path)
 {
-    EvalServices result;
+    auto it = ctx.labels.find(std::make_pair(name, path));
+    if(it == ctx.labels.end())
+        return std::nullopt;
+    return static_cast<std::int32_t>(it->second);
+}
 
-    result.label = [this](const std::string& name,
-                          const std::vector<std::int32_t>& path)
-        -> std::optional<std::int32_t>
-    {
-        auto it = ctx.labels.find(std::make_pair(name, path));
-        if(it == ctx.labels.end())
-            return std::nullopt;
-        return static_cast<std::int32_t>(it->second);
-    };
+std::optional<std::int32_t> Decoder::count(
+    const std::string& name, const std::vector<std::int32_t>& path)
+{
+    auto it = ctx.counts.find(std::make_pair(name, path));
+    if(it == ctx.counts.end() || !it->second)
+        return std::nullopt;
+    return static_cast<std::int32_t>(*it->second);
+}
 
-    result.count = [this](const std::string& name,
-                          const std::vector<std::int32_t>& path)
-        -> std::optional<std::int32_t>
-    {
-        auto it = ctx.counts.find(std::make_pair(name, path));
-        if(it == ctx.counts.end() || !it->second)
-            return std::nullopt;
-        return static_cast<std::int32_t>(*it->second);
-    };
+std::int32_t Decoder::peek(std::int64_t position, std::int32_t width,
+                           const yy::location& loc)
+{
+    if(position < 0 || width < 0 || width > 32)
+        throw EvalError("invalid peek", loc);
 
-    result.peek = [this](std::int64_t position, std::int32_t width,
-                         const yy::location& loc) -> std::int32_t
-    {
-        if(position < 0 || width < 0 || width > 32)
-            throw EvalError("invalid peek", loc);
-
-        std::uint64_t value = 0;
-        if(!ctx.reader.peekBits(static_cast<std::size_t>(position),
-                                static_cast<unsigned>(width), value))
-            throw EvalError("peek outside the resource", loc);
-        return static_cast<std::int32_t>(value);
-    };
-
-    return result;
+    std::uint64_t value = 0;
+    if(!ctx.reader.peekBits(static_cast<std::size_t>(position),
+                            static_cast<unsigned>(width), value))
+        throw EvalError("peek outside the resource", loc);
+    return static_cast<std::int32_t>(value);
 }
 
 std::string Decoder::matchNamedValue(const SimpleField& field,
@@ -217,7 +214,7 @@ bool Decoder::decodeSimple(const SimpleField& field, const Scope& scope,
     if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
         return decodeCompound(field, compound);
 
-    auto width = fieldWidth(ctx.program, field, scope, &services);
+    auto width = fieldWidth(ctx.program, field, scope, this);
     if(!width)
         return fail("field type is not supported by the Step 3 decoder",
                     field.loc);

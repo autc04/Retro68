@@ -695,20 +695,24 @@ Replace the duplicated expression walkers and constant folders with one
 #### As built
 
 - Added `Core/Eval.{h,cc}`. `ExprEvaluator::eval` implements the full `ExprKind`
-  walk; `EvalServices` supplies label, count, and peek bindings. Field-local
-  named values and array indices are read from `Program` and `Scope`.
+  walk. `EvalServices` is a concrete base whose default methods describe
+  constant-only evaluation; field-local named values and array indices are
+  read from `Program` and `Scope`.
 - `UnknownValue` derives from `EvalError`. `CycleError` now derives from
   `UnknownValue`, so a cycle is explicitly an unknown, not an invalid value.
 - `Compile.cc` keeps the symbolic graph (`force`, `compute`, node sizes) but
   `CEvalExpr` calls the shared evaluator, `CBinary` calls `applyBinary`, and
-  `CUnary` calls `applyUnary`. Its providers resolve labels through `startOf`,
-  counts through array nodes, and peeks through the symbolic bit reader.
+  `CUnary` calls `applyUnary`. `Evaluator` implements `EvalServices`
+  privately: labels resolve through `startOf`, counts through array nodes, and
+  peeks through the symbolic bit reader.
 - `Decompile.cc` no longer has `constantInt`, `namedValueInt`,
-  `constantBinary`, or its own width mapping. It evaluates widths, fill counts,
-  and named values through the shared evaluator and supplies providers from
-  `DeRezContext`; peeks read `BitReader` directly.
-- `RezWorld` resource-spec folding uses the shared evaluator with no
-  providers; an unknown or invalid constant becomes a diagnostic there.
+  `constantBinary`, or its own width mapping. `Decoder` implements
+  `EvalServices` privately from `DeRezContext`, and widths, fill counts, and
+  named values evaluate through the shared evaluator; peeks read `BitReader`
+  directly.
+- `RezWorld` resource-spec folding uses the shared evaluator with the default
+  constant-only services; an unknown or invalid constant becomes a diagnostic
+  there.
 - Consequence: DeRez now accepts any evaluable constant width or fill count,
   not just a literal. The fixed-size requirement is unchanged.
 - Added `EvalTests` covering arithmetic/concatenation, named values, label,

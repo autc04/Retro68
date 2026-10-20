@@ -2,7 +2,6 @@
 #define REZ_CORE_EVAL_H
 
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,24 +20,39 @@ public:
 // External bindings used by the expression evaluator. Field-local named
 // values and array indices are read directly from Program and Scope; these
 // providers supply everything else.
-struct EvalServices
+//
+// The defaults describe constant-only evaluation: no labels, no counts, and
+// no bit source. Concrete evaluators override the providers they can answer.
+class EvalServices
 {
-    using BindingLookup = std::function<std::optional<std::int32_t>(
-        const std::string&, const std::vector<std::int32_t>&)>;
+public:
+    virtual ~EvalServices() = default;
 
     // Exact lookup; the evaluator handles walking out of enclosing arrays.
-    BindingLookup label;
-    BindingLookup count;
+    virtual std::optional<std::int32_t> label(
+        const std::string&, const std::vector<std::int32_t>&)
+    {
+        return std::nullopt;
+    }
+
+    virtual std::optional<std::int32_t> count(
+        const std::string&, const std::vector<std::int32_t>&)
+    {
+        return std::nullopt;
+    }
 
     // Read width bits at an absolute bit position.
-    std::function<std::int32_t(std::int64_t position, std::int32_t width,
-                               const yy::location&)> peek;
+    virtual std::int32_t peek(std::int64_t, std::int32_t,
+                              const yy::location& loc)
+    {
+        throw EvalError("peek is not available", loc);
+    }
 };
 
 class ExprEvaluator
 {
 public:
-    ExprEvaluator(const Program& program, const EvalServices& services)
+    ExprEvaluator(const Program& program, EvalServices& services)
         : program(program), services(services)
     {}
 
@@ -51,7 +65,7 @@ private:
                                          int depth) const;
 
     const Program& program;
-    const EvalServices& services;
+    EvalServices& services;
 };
 
 std::int32_t toInt(const Value& v, yy::location loc);
@@ -75,6 +89,6 @@ std::optional<unsigned> fieldWidth(const Program& program,
 std::optional<unsigned> fieldWidth(const Program& program,
                                    const SimpleField& field,
                                    const Scope& scope,
-                                   const EvalServices* services = nullptr);
+                                   EvalServices* services = nullptr);
 
 #endif // REZ_CORE_EVAL_H

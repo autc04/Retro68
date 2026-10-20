@@ -109,9 +109,6 @@ Value ExprEvaluator::evalIdentifier(const Expr& e, const Scope& scope,
                     return eval(named.second, scope, depth + 1);
     }
 
-    if(!services.label)
-        throw UnknownValue("expected a constant expression", e.loc);
-
     // Exact match, then walk out of enclosing arrays.
     std::vector<std::int32_t> key = subscripts(e, scope, depth);
     for(;;)
@@ -133,9 +130,6 @@ Value ExprEvaluator::evalIdentifier(const Expr& e, const Scope& scope,
 Value ExprEvaluator::evalCountOf(const Expr& e, const Scope& scope,
                                  int depth) const
 {
-    if(!services.count)
-        throw UnknownValue("expected a constant expression", e.loc);
-
     std::vector<std::int32_t> key = subscripts(e, scope, depth);
     for(;;)
     {
@@ -197,9 +191,6 @@ Value ExprEvaluator::eval(ExprId id, const Scope& scope, int depth) const
                 toInt(eval(e.args[1], scope, depth + 1), e.loc);
             std::int32_t width =
                 toInt(eval(e.args[2], scope, depth + 1), e.loc);
-
-            if(!services.peek)
-                evalFail("peek is not available", e.loc);
 
             return Value{services.peek(static_cast<std::int64_t>(address)
                                            + offset,
@@ -298,7 +289,7 @@ std::optional<unsigned> fieldWidth(const Program& program,
 std::optional<unsigned> fieldWidth(const Program& program,
                                    const SimpleField& field,
                                    const Scope& scope,
-                                   const EvalServices* services)
+                                   EvalServices* services)
 {
     if(auto width = staticWidth(field.type))
         return width;

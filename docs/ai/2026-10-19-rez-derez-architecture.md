@@ -414,14 +414,22 @@ There is one expression evaluator for the whole toolchain, in
 readers; those enter through providers.
 
 ```cpp
-struct EvalServices {
-    // Exact lookups; the evaluator handles walking out of enclosing arrays.
-    std::function<std::optional<std::int32_t>(
-        const std::string& name, const std::vector<std::int32_t>& path)> label;
-    std::function<std::optional<std::int32_t>(
-        const std::string& name, const std::vector<std::int32_t>& path)> count;
-    // Read width bits at an absolute bit position.
-    std::function<std::int32_t(std::int64_t position, std::int32_t width)> peek;
+class EvalServices {
+public:
+    virtual ~EvalServices() = default;
+
+    // Defaults describe constant-only evaluation.
+    virtual std::optional<std::int32_t> label(
+        const std::string&, const std::vector<std::int32_t>&)
+    { return std::nullopt; }
+
+    virtual std::optional<std::int32_t> count(
+        const std::string&, const std::vector<std::int32_t>&)
+    { return std::nullopt; }
+
+    virtual std::int32_t peek(std::int64_t, std::int32_t,
+                              const yy::location& loc)
+    { throw EvalError("peek is not available", loc); }
 };
 
 Value ExprEvaluator::eval(ExprId, const Scope&);
@@ -429,7 +437,9 @@ Value ExprEvaluator::eval(ExprId, const Scope&);
 
 - Field-local named values and array indices come directly from `Scope` and
   `Program`.
-- Labels, array counts, and peeks come from the caller's providers.
+- Labels, array counts, and peeks are virtual providers. `Evaluator` (Rez) and
+  `Decoder` (DeRez) implement `EvalServices` privately; the provider role is an
+  implementation detail. Constant-only callers use the base defaults.
 - Constant folding (`literalInt`), `applyBinary`, `applyUnary`, `toInt`, and
   `toString` are shared by every consumer.
 - Outcomes are three-valued:
