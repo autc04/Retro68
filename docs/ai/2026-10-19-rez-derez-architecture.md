@@ -51,6 +51,13 @@ C++20 is the required language standard. This is a global build setting; if an
 older cross-compiler is ever reintroduced, scope the standard to the host
 branch rather than reverting it.
 
+### Class layout
+
+A class definition larger than roughly 80 lines must define its non-trivial
+methods out-of-line. Only constructors, one-line accessors, and similarly
+trivial helpers stay in the class body. This keeps the data members and the
+interface visible without scrolling through implementations.
+
 ### Layout model
 
 - Every layout node has exactly one independent layout quantity: its symbolic

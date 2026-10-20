@@ -22,163 +22,170 @@ public:
     {
     }
 
-    std::string render(DocId doc)
-    {
-        renderDoc(doc, false, 0, std::nullopt);
-        if(options.finalNewline && !out.empty() && out.back() != '\n')
-            out.push_back('\n');
-        return std::move(out);
-    }
+    std::string render(DocId doc);
 
 private:
     void renderDoc(DocId id, bool flat, int indentLevel,
-                   std::optional<int> alignColumn)
-    {
-        if(!id.valid())
-            return;
-
-        const DocNode& node = arena[id];
-        switch(node.kind)
-        {
-            case DocKind::Empty:
-                break;
-
-            case DocKind::Text:
-                out += node.text;
-                column += static_cast<int>(node.text.size());
-                break;
-
-            case DocKind::Concat:
-                for(DocId child : node.children)
-                    renderDoc(child, flat, indentLevel, alignColumn);
-                break;
-
-            case DocKind::Line:
-                if(flat)
-                {
-                    out.push_back(' ');
-                    ++column;
-                }
-                else
-                    newline(indentLevel, alignColumn);
-                break;
-
-            case DocKind::SoftLine:
-                if(!flat)
-                    newline(indentLevel, alignColumn);
-                break;
-
-            case DocKind::HardLine:
-                newline(indentLevel, alignColumn);
-                break;
-
-            case DocKind::Indent:
-                renderDoc(node.first, flat, indentLevel + 1, alignColumn);
-                break;
-
-            case DocKind::Align:
-                renderDoc(node.first, flat, indentLevel, column);
-                break;
-
-            case DocKind::Group:
-            {
-                int remaining = options.maxWidth - column;
-                bool childFlat = fits(node.first, remaining);
-                renderDoc(node.first, childFlat, indentLevel, alignColumn);
-                break;
-            }
-
-            case DocKind::IfBreak:
-                renderDoc(flat ? node.second : node.first, flat, indentLevel,
-                          alignColumn);
-                break;
-        }
-    }
-
-    bool fits(DocId id, int& remaining) const
-    {
-        if(!id.valid())
-            return true;
-
-        const DocNode& node = arena[id];
-        switch(node.kind)
-        {
-            case DocKind::Empty:
-                return true;
-
-            case DocKind::Text:
-                remaining -= static_cast<int>(node.text.size());
-                return remaining >= 0;
-
-            case DocKind::Concat:
-                for(DocId child : node.children)
-                    if(!fits(child, remaining))
-                        return false;
-                return true;
-
-            case DocKind::Line:
-                --remaining;
-                return remaining >= 0;
-
-            case DocKind::SoftLine:
-                return true;
-
-            case DocKind::HardLine:
-                return true;
-
-            case DocKind::Indent:
-            case DocKind::Align:
-            case DocKind::Group:
-                return fits(node.first, remaining);
-
-            case DocKind::IfBreak:
-                return fits(node.second, remaining);
-        }
-        return true;
-    }
-
-    void newline(int indentLevel, std::optional<int> alignColumn)
-    {
-        out.push_back('\n');
-        column = 0;
-
-        int unit = std::max(1, options.indentWidth);
-        if(alignColumn)
-        {
-            int target = std::max(0, *alignColumn);
-            if(options.indentStyle == IndentStyle::Tabs)
-            {
-                int tabs = target / unit;
-                int spaces = target % unit;
-                out.append(static_cast<std::size_t>(tabs), '\t');
-                out.append(static_cast<std::size_t>(spaces), ' ');
-            }
-            else
-            {
-                out.append(static_cast<std::size_t>(target), ' ');
-            }
-            column = target;
-            return;
-        }
-
-        if(options.indentStyle == IndentStyle::Tabs)
-        {
-            out.append(static_cast<std::size_t>(indentLevel), '\t');
-            column = indentLevel * unit;
-        }
-        else
-        {
-            int spaces = indentLevel * unit;
-            out.append(static_cast<std::size_t>(spaces), ' ');
-            column = spaces;
-        }
-    }
+                   std::optional<int> alignColumn);
+    bool fits(DocId id, int& remaining) const;
+    void newline(int indentLevel, std::optional<int> alignColumn);
 
     const DocArena& arena;
     const RenderOptions& options;
     std::string out;
     int column = 0;
 };
+
+std::string Renderer::render(DocId doc)
+{
+    renderDoc(doc, false, 0, std::nullopt);
+    if(options.finalNewline && !out.empty() && out.back() != '\n')
+        out.push_back('\n');
+    return std::move(out);
+}
+
+void Renderer::renderDoc(DocId id, bool flat, int indentLevel,
+                         std::optional<int> alignColumn)
+{
+    if(!id.valid())
+        return;
+
+    const DocNode& node = arena[id];
+    switch(node.kind)
+    {
+        case DocKind::Empty:
+            break;
+
+        case DocKind::Text:
+            out += node.text;
+            column += static_cast<int>(node.text.size());
+            break;
+
+        case DocKind::Concat:
+            for(DocId child : node.children)
+                renderDoc(child, flat, indentLevel, alignColumn);
+            break;
+
+        case DocKind::Line:
+            if(flat)
+            {
+                out.push_back(' ');
+                ++column;
+            }
+            else
+                newline(indentLevel, alignColumn);
+            break;
+
+        case DocKind::SoftLine:
+            if(!flat)
+                newline(indentLevel, alignColumn);
+            break;
+
+        case DocKind::HardLine:
+            newline(indentLevel, alignColumn);
+            break;
+
+        case DocKind::Indent:
+            renderDoc(node.first, flat, indentLevel + 1, alignColumn);
+            break;
+
+        case DocKind::Align:
+            renderDoc(node.first, flat, indentLevel, column);
+            break;
+
+        case DocKind::Group:
+        {
+            int remaining = options.maxWidth - column;
+            bool childFlat = fits(node.first, remaining);
+            renderDoc(node.first, childFlat, indentLevel, alignColumn);
+            break;
+        }
+
+        case DocKind::IfBreak:
+            renderDoc(flat ? node.second : node.first, flat, indentLevel,
+                      alignColumn);
+            break;
+    }
+}
+
+bool Renderer::fits(DocId id, int& remaining) const
+{
+    if(!id.valid())
+        return true;
+
+    const DocNode& node = arena[id];
+    switch(node.kind)
+    {
+        case DocKind::Empty:
+            return true;
+
+        case DocKind::Text:
+            remaining -= static_cast<int>(node.text.size());
+            return remaining >= 0;
+
+        case DocKind::Concat:
+            for(DocId child : node.children)
+                if(!fits(child, remaining))
+                    return false;
+            return true;
+
+        case DocKind::Line:
+            --remaining;
+            return remaining >= 0;
+
+        case DocKind::SoftLine:
+            return true;
+
+        case DocKind::HardLine:
+            return true;
+
+        case DocKind::Indent:
+        case DocKind::Align:
+        case DocKind::Group:
+            return fits(node.first, remaining);
+
+        case DocKind::IfBreak:
+            return fits(node.second, remaining);
+    }
+    return true;
+}
+
+void Renderer::newline(int indentLevel, std::optional<int> alignColumn)
+{
+    out.push_back('\n');
+    column = 0;
+
+    int unit = std::max(1, options.indentWidth);
+    if(alignColumn)
+    {
+        int target = std::max(0, *alignColumn);
+        if(options.indentStyle == IndentStyle::Tabs)
+        {
+            int tabs = target / unit;
+            int spaces = target % unit;
+            out.append(static_cast<std::size_t>(tabs), '\t');
+            out.append(static_cast<std::size_t>(spaces), ' ');
+        }
+        else
+        {
+            out.append(static_cast<std::size_t>(target), ' ');
+        }
+        column = target;
+        return;
+    }
+
+    if(options.indentStyle == IndentStyle::Tabs)
+    {
+        out.append(static_cast<std::size_t>(indentLevel), '\t');
+        column = indentLevel * unit;
+    }
+    else
+    {
+        int spaces = indentLevel * unit;
+        out.append(static_cast<std::size_t>(spaces), ' ');
+        column = spaces;
+    }
+}
 
 DocId makeNode(DocArena& arena, DocKind kind)
 {
