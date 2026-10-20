@@ -13,6 +13,62 @@
 namespace
 {
 
+std::optional<std::int32_t> constantBinary(BinOp op, std::int32_t a,
+                                           std::int32_t b)
+{
+    std::uint32_t ua = static_cast<std::uint32_t>(a);
+    std::uint32_t ub = static_cast<std::uint32_t>(b);
+
+    switch(op)
+    {
+        case BinOp::Xor: return static_cast<std::int32_t>(ua ^ ub);
+        case BinOp::Or:  return static_cast<std::int32_t>(ua | ub);
+        case BinOp::And: return static_cast<std::int32_t>(ua & ub);
+        case BinOp::Shl:
+            if(b < 0 || b > 31)
+                return std::nullopt;
+            return static_cast<std::int32_t>(ua << b);
+        case BinOp::Shr:
+            if(b < 0 || b > 31)
+                return std::nullopt;
+            return static_cast<std::int32_t>(ua >> b);
+        case BinOp::Eq:  return a == b ? 1 : 0;
+        case BinOp::Ne:  return a != b ? 1 : 0;
+        case BinOp::Lt:  return a < b ? 1 : 0;
+        case BinOp::Le:  return a <= b ? 1 : 0;
+        case BinOp::Gt:  return a > b ? 1 : 0;
+        case BinOp::Ge:  return a >= b ? 1 : 0;
+        case BinOp::Add: return static_cast<std::int32_t>(ua + ub);
+        case BinOp::Sub: return static_cast<std::int32_t>(ua - ub);
+        case BinOp::Mul: return static_cast<std::int32_t>(ua * ub);
+        case BinOp::Div:
+            if(b == 0)
+                return std::nullopt;
+            return static_cast<std::int32_t>(a / b);
+        case BinOp::Mod:
+            if(b == 0)
+                return std::nullopt;
+            return static_cast<std::int32_t>(a % b);
+        case BinOp::Concat:
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::int32_t signExtend(std::uint64_t value, unsigned width)
+{
+    if(width == 0)
+        return 0;
+    if(width >= 32)
+        return static_cast<std::int32_t>(value);
+
+    std::uint32_t mask = (std::uint32_t{1} << width) - 1;
+    std::uint32_t result = static_cast<std::uint32_t>(value) & mask;
+    if(result & (std::uint32_t{1} << (width - 1)))
+        result |= ~mask;
+    return static_cast<std::int32_t>(result);
+}
+
 class Decoder
 {
 public:
@@ -26,11 +82,19 @@ public:
 private:
     bool fail(std::string message, yy::location loc);
     std::optional<std::int32_t> constantInt(ExprId id, int depth = 0) const;
+    std::optional<std::int32_t> namedValueInt(const SimpleField& field, ExprId id,
+                                              int depth = 0) const;
     std::optional<unsigned> fieldWidth(const SimpleField& field) const;
+    std::string matchNamedValue(const SimpleField& field, std::uint64_t value,
+                                unsigned width) const;
     ExprId addInt(std::int32_t value, yy::location loc);
     ExprId addString(std::string value, yy::location loc);
+    ExprId addIdentifier(std::string name, yy::location loc);
     void addValueItem(DataCompound& compound, ExprId expr, yy::location loc);
+    void addCompoundItem(DataCompound& compound, DataId data,
+                         yy::location loc);
     bool decodeSimple(const SimpleField& field, DataCompound& compound);
+    bool decodeCompound(const SimpleField& field, DataCompound& compound);
     bool decodeFill(const FillField& field);
     bool decodeFields(const FieldRange& fields, DataCompound& compound);
 
@@ -80,6 +144,76 @@ std::optional<std::int32_t> Decoder::constantInt(ExprId id, int depth) const
     }
 }
 
+std::optional<std::int32_t> Decoder::namedValueInt(const SimpleField& field,
+                                                   ExprId id, int depth) const
+{
+    if(!id.valid() || depth > 64)
+        return std::nullopt;
+
+    const Expr& e = ctx.program.exprs[id];
+    switch(e.kind)
+    {
+        case ExprKind::IntLit:
+            return e.intValue;
+
+        case ExprKind::Unary:
+        {
+            auto value = namedValueInt(field, e.args[0], depth + 1);
+            if(!value)
+                return std::nullopt;
+            if(e.unOp == UnOp::Neg)
+                return static_cast<std::int32_t>(
+                    -static_cast<std::uint32_t>(*value));
+            return static_cast<std::int32_t>(
+                ~static_cast<std::uint32_t>(*value));
+        }
+
+        case ExprKind::Binary:
+        {
+            auto a = namedValueInt(field, e.args[0], depth + 1);
+            auto b = namedValueInt(field, e.args[1], depth + 1);
+            if(!a || !b)
+                return std::nullopt;
+            return constantBinary(e.binOp, *a, *b);
+        }
+
+        case ExprKind::Identifier:
+        {
+            if(!e.args.empty())
+                return std::nullopt;
+            for(const auto& named : field.namedValues)
+                if(named.first == e.text)
+                    return namedValueInt(field, named.second, depth + 1);
+            return std::nullopt;
+        }
+
+        default:
+            return std::nullopt;
+    }
+}
+
+std::string Decoder::matchNamedValue(const SimpleField& field,
+                                     std::uint64_t value,
+                                     unsigned width) const
+{
+    if(width == 0)
+        return {};
+
+    std::uint32_t mask = width >= 32
+                             ? std::uint32_t{0xFFFFFFFFu}
+                             : ((std::uint32_t{1} << width) - 1);
+    std::uint32_t bits = static_cast<std::uint32_t>(value) & mask;
+
+    for(const auto& named : field.namedValues)
+    {
+        auto namedValue = namedValueInt(field, named.second, 0);
+        if(namedValue
+           && (static_cast<std::uint32_t>(*namedValue) & mask) == bits)
+            return named.first;
+    }
+    return {};
+}
+
 std::optional<unsigned> Decoder::fieldWidth(const SimpleField& field) const
 {
     switch(field.type)
@@ -93,8 +227,9 @@ std::optional<unsigned> Decoder::fieldWidth(const SimpleField& field) const
         {
             if(!field.width.valid())
                 return std::nullopt;
+            // The expression core represents values as 32-bit integers.
             auto width = constantInt(field.width);
-            if(!width || *width < 0 || *width > 64)
+            if(!width || *width < 0 || *width > 32)
                 return std::nullopt;
             return static_cast<unsigned>(*width);
         }
@@ -121,6 +256,15 @@ ExprId Decoder::addString(std::string value, yy::location loc)
     return ctx.program.exprs.add(std::move(e));
 }
 
+ExprId Decoder::addIdentifier(std::string name, yy::location loc)
+{
+    Expr e;
+    e.kind = ExprKind::Identifier;
+    e.loc = std::move(loc);
+    e.text = std::move(name);
+    return ctx.program.exprs.add(std::move(e));
+}
+
 void Decoder::addValueItem(DataCompound& compound, ExprId expr,
                            yy::location loc)
 {
@@ -135,27 +279,38 @@ void Decoder::addValueItem(DataCompound& compound, ExprId expr,
     compound.tokens.push_back(std::move(token));
 }
 
+void Decoder::addCompoundItem(DataCompound& compound, DataId data,
+                              yy::location loc)
+{
+    DataItem item;
+    item.kind = DataItemKind::Compound;
+    item.compound = data;
+    item.loc = std::move(loc);
+
+    DataToken token;
+    token.kind = DataTokenKind::Item;
+    token.item = std::move(item);
+    compound.tokens.push_back(std::move(token));
+}
+
 bool Decoder::decodeSimple(const SimpleField& field, DataCompound& compound)
 {
-    bool stringOrCompound = field.type == SimpleType::String
-                         || field.type == SimpleType::PString
-                         || field.type == SimpleType::WString
-                         || field.type == SimpleType::CString
-                         || field.type == SimpleType::Point
-                         || field.type == SimpleType::Rect;
-    if(stringOrCompound)
-        return fail("string and compound fields are not supported by the "
-                    "decoder infrastructure",
+    if(field.type == SimpleType::String
+       || field.type == SimpleType::PString
+       || field.type == SimpleType::WString
+       || field.type == SimpleType::CString)
+        return fail("string fields are not supported by the Step 3 decoder",
                     field.loc);
+
+    if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
+        return decodeCompound(field, compound);
 
     auto width = fieldWidth(field);
     if(!width)
-        return fail("field type is not supported by the decoder infrastructure",
+        return fail("field type is not supported by the Step 3 decoder",
                     field.loc);
 
-    bool constant = field.value.valid();
-
-    if(constant)
+    if(field.value.valid())
     {
         if(!ctx.reader.skip(*width))
             return fail("resource is too short for a constant field",
@@ -172,13 +327,53 @@ bool Decoder::decodeSimple(const SimpleField& field, DataCompound& compound)
         std::string text(1, static_cast<char>(value & 0xFF));
         addValueItem(compound, addString(std::move(text), field.loc),
                      field.loc);
+        return true;
     }
+
+    std::int32_t decoded;
+    if(field.type == SimpleType::Boolean)
+        decoded = static_cast<std::int32_t>(value & 1);
+    else if(field.type == SimpleType::BitString)
+        decoded = static_cast<std::int32_t>(value);
     else
+        decoded = signExtend(value, *width);
+
+    std::string name = matchNamedValue(field, value, *width);
+    if(!name.empty())
+        addValueItem(compound, addIdentifier(std::move(name), field.loc),
+                     field.loc);
+    else
+        addValueItem(compound, addInt(decoded, field.loc), field.loc);
+    return true;
+}
+
+bool Decoder::decodeCompound(const SimpleField& field, DataCompound& compound)
+{
+    unsigned count = field.type == SimpleType::Rect ? 4 : 2;
+    std::size_t bits = std::size_t(count) * 16;
+
+    if(field.value.valid())
     {
-        addValueItem(compound,
-                     addInt(static_cast<std::int32_t>(value), field.loc),
+        if(!ctx.reader.skip(bits))
+            return fail("resource is too short for a constant field",
+                        field.loc);
+        return true;
+    }
+
+    DataCompound values;
+    for(unsigned i = 0; i < count; ++i)
+    {
+        std::uint64_t value = 0;
+        if(!ctx.reader.readBits(16, value))
+            return fail("resource is too short for a compound field",
+                        field.loc);
+        addValueItem(values,
+                     addInt(signExtend(value, 16), field.loc),
                      field.loc);
     }
+
+    DataId id = ctx.program.data.add(std::move(values));
+    addCompoundItem(compound, id, field.loc);
     return true;
 }
 
@@ -347,10 +542,25 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         return result;
     }
 
-    if(ctx.reader.remaining() != 0)
+    if(ctx.reader.remaining() >= 8)
     {
         result.error = "trailing bytes after decoding";
         return result;
+    }
+
+    // Resources are byte-granular, so a schema that is not a whole number of
+    // bytes leaves zero padding in the final byte.
+    if(ctx.reader.remaining() > 0)
+    {
+        std::uint64_t padding = 0;
+        if(!ctx.reader.peekBits(ctx.reader.position(),
+                                static_cast<unsigned>(ctx.reader.remaining()),
+                                padding)
+           || padding != 0)
+        {
+            result.error = "non-zero padding after decoding";
+            return result;
+        }
     }
 
     DataId body = program.data.add(std::move(compound));

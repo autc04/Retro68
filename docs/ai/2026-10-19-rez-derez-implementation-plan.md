@@ -49,7 +49,7 @@ Status values:
 | Current plan Step 2a-ii: `Rizz` source formatter | Postponed | Needs a lossless token/trivia layer |
 | Current plan Step 2b: decoder infrastructure and oracle | Done | Minimal scalar/fill/align decoder |
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
-| Current plan Step 3: special-case decoder | Planned | Restricted vertical slice only |
+| Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -251,9 +251,8 @@ steps:
 
 ## Current plan
 
-This was originally a three-step plan. Step 2a is now split: only 2a-i is
-currently planned; 2a-ii (`Rizz`) is postponed. The rest of the plan is
-unchanged.
+The current plan is complete: Steps 1-3 are implemented. Step 2a was split;
+2a-i is done and 2a-ii (`Rizz`) is postponed.
 
 ### Step 1: type-file environment and DeRez mode
 
@@ -567,6 +566,8 @@ variant.
 
 ### Step 3: special-case decoder (vertical slice)
 
+**Status: Done (2026-10-20).**
+
 #### Goal
 
 Validate the whole framework end-to-end with a deliberately restricted decoder.
@@ -617,13 +618,50 @@ values. There are no string fields, arrays, or switches in this step.
 
 Anything outside the supported subset emits `data`.
 
-#### Validation
+#### Validation (original)
 
 - At least one real typed resource that fits the supported subset decompiles,
   recompiles byte-identically, and is verified through the oracle.
 - Every other resource in the test set falls back to `data` and still
   round-trips byte-identically.
 - No type-specific code paths are added to make the fixture pass.
+
+#### As built
+
+- The decoder handles fixed-width scalars (`boolean`, `byte`, `integer`,
+  `longint`, `char`), `bitstring` with a literal width up to 32 bits,
+  `point` and `rect`, constant fields (skipped), labels, and literal-count
+  `fill`/`align`.
+- Named values are matched by masked bit pattern, so signed and unsigned
+  spellings of the same bits both match, and are emitted as identifiers.
+- `point` and `rect` components are emitted as nested compounds.
+- Non-byte-aligned schemas accept zero padding in the final byte; any further
+  trailing data is rejected.
+- Added `formatTypedResource` to the shared formatter. It renders `resource`
+  statements and honors the `hex`, `binary`, `literal`, and `unsigned`
+  display attributes.
+- DeRez looks up the ID-specific type definition first, then the type-wide
+  definition, decodes through the oracle, and emits a typed `resource`
+  statement on success. Unknown types and decode failures fall back to
+  `data`; `-v` reports the fallback reason.
+- Strings, arrays, and switches are rejected by the decoder, so those
+  resources keep the data fallback.
+- Divergence from the original representation plan: Step 3 decodes directly
+  into the data tree and does not build a partial LayoutTree or use Hole
+  payloads. With fixed-size, strictly left-to-right schemas there is nothing
+  to search or backtrack; the round-trip oracle is the safety net. Holes
+  remain part of the future general design.
+
+#### Validation as built
+
+- `DeRezStep3` compiles `Step3.r`, decompiles it with `Step3Types.r`, checks
+  that the fixed-size resource is typed (including named values, `point`,
+  `hex`, `binary`, `literal`, and `unsigned`), checks that the string and
+  array resources fall back to `data`, recompiles the output, and re-DeRezes
+  it to the same text.
+- `RezDecompileTests` covers point/rect, named values, sign extension,
+  constant-width bitstrings, string rejection, and typed output.
+- The full host suite passes 10/10.
 
 ## Test strategy
 
@@ -783,6 +821,15 @@ shape ahead of holes. Common layout fields are inline in `Node`; `NodeKind` is
 derived from the payload; field-specific data lives only in the field
 payloads. No Hole payloads were added in this step.
 
+### 2026-10-20: Step 3 implemented with a direct decoder
+
+Step 3 was implemented as a direct left-to-right decoder that produces the
+data tree and verifies it with the round-trip oracle. It does not build a
+partial LayoutTree and does not use Hole payloads. For the fixed-size subset
+there is nothing to search or backtrack, so the hole machinery has no role
+yet; it remains part of the future general design for variable-size and
+ambiguous decoding.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -902,10 +949,12 @@ At the end of Milestone 1:
   existing HelloWorld application resource fork.
 - Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
 
-At the end of Step 2c:
+At the end of Step 3:
 
-- `ctest` passes 9/9 (`RezUnitTests`, `RezFormatTests`,
+- `ctest` passes 10/10 (`RezUnitTests`, `RezFormatTests`,
   `RezDecompileTests`, `DeRezRoundTrip`, `DeRezStep1`, `Step1b`,
-  `RIncludesParse`, `Issue250`, `SymbolicRegressions`).
+  `DeRezStep3`, `RIncludesParse`, `Issue250`, `SymbolicRegressions`).
 - Universal RIncludes parse 80/80; `SIOW.r` is exempt by design.
-- Step 3 has not started; Step 2a-ii (`Rizz`) is postponed.
+- Step 3 emits typed resources for the fixed-size subset and falls back to
+  `data` for everything else.
+- Step 2a-ii (`Rizz`) remains postponed.

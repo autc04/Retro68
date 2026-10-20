@@ -7,6 +7,8 @@
 #include <string_view>
 
 #include "Core/Decompile.h"
+#include "Format.h"
+#include "ResourceFork.h"
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
 #include "RezWorld.h"
@@ -118,6 +120,110 @@ BOOST_AUTO_TEST_CASE(rejectsTrailingBytes)
 
     BOOST_CHECK(!result.ok);
     BOOST_CHECK(result.error.find("trailing") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(decodePointAndRect)
+{
+    RezWorld pointWorld;
+    parse(pointWorld, "type 'PONT' { point; };");
+
+    std::string pointData("\x00\x0A\x00\x14", 4);
+    BOOST_CHECK(decodeResource(pointWorld.getProgram(),
+                               typeDefinition(pointWorld, "PONT"),
+                               pointData).ok);
+
+    RezWorld rectWorld;
+    parse(rectWorld, "type 'RECT' { rect; };");
+
+    std::string rectData("\x00\x01\x00\x02\x00\x03\x00\x04", 8);
+    BOOST_CHECK(decodeResource(rectWorld.getProgram(),
+                               typeDefinition(rectWorld, "RECT"),
+                               rectData).ok);
+}
+
+BOOST_AUTO_TEST_CASE(decodeNamedValue)
+{
+    RezWorld world;
+    parse(world, "type 'NAMD' { integer zero, one, two; };");
+
+    std::string data("\x00\x02", 2);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "NAMD"), data);
+    BOOST_REQUIRE(result.ok);
+
+    const DataCompound& compound = world.getProgram().data[result.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
+    const DataItem& item = compound.tokens[0].item;
+    BOOST_REQUIRE(item.kind == DataItemKind::Expr);
+
+    const Expr& expr = world.getProgram().exprs[item.expr];
+    BOOST_CHECK(expr.kind == ExprKind::Identifier);
+    BOOST_CHECK_EQUAL(expr.text, "two");
+}
+
+BOOST_AUTO_TEST_CASE(decodeSignExtension)
+{
+    RezWorld world;
+    parse(world, "type 'SIGN' { integer; };");
+
+    std::string data("\xFF\xFF", 2);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "SIGN"), data);
+    BOOST_REQUIRE(result.ok);
+
+    const DataCompound& compound = world.getProgram().data[result.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
+    const Expr& expr =
+        world.getProgram().exprs[compound.tokens[0].item.expr];
+    BOOST_CHECK(expr.kind == ExprKind::IntLit);
+    BOOST_CHECK_EQUAL(expr.intValue, -1);
+}
+
+BOOST_AUTO_TEST_CASE(decodeBitString)
+{
+    RezWorld world;
+    parse(world, "type 'BITS' { bitstring[4]; };");
+
+    std::string data("\xA0", 1);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "BITS"), data);
+    BOOST_REQUIRE(result.ok);
+
+    const DataCompound& compound = world.getProgram().data[result.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
+    const Expr& expr =
+        world.getProgram().exprs[compound.tokens[0].item.expr];
+    BOOST_CHECK(expr.kind == ExprKind::IntLit);
+    BOOST_CHECK_EQUAL(expr.intValue, 0xA);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsStringField)
+{
+    RezWorld world;
+    parse(world, "type 'VARI' { pstring; };");
+
+    std::string data("\x02hi", 3);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "VARI"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK(result.error.find("string") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(typedResourceOutput)
+{
+    RezWorld world;
+    parse(world, "type 'TYP ' { integer zero, one; hex byte flags; };");
+
+    std::string data("\x00\x01\xAB", 3);
+    const TypeDefinition& type = typeDefinition(world, "TYP ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("TYP "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'TYP ' (1) {one, $AB};\n");
 }
 
 BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)

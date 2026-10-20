@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Core/Id.h"
+#include "Core/Model.h"
 #include "ResType.h"
 
 class Resource;
@@ -82,5 +83,12 @@ std::string formatAttributes(int attr);
 // Canonical data-only statement for a resource.
 std::string formatDataResource(const Resource& resource,
                                const RenderOptions& options = RenderOptions());
+
+// Canonical typed statement for a decoded resource body.
+std::string formatTypedResource(const Program& program,
+                                const TypeDefinition& type,
+                                DataId body,
+                                const Resource& resource,
+                                const RenderOptions& options = RenderOptions());
 
 #endif // REZ_FORMAT_H

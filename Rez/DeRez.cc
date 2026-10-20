@@ -1,3 +1,4 @@
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -8,7 +9,9 @@
 #include "Format.h"
 #include "ResourceFile.h"
 
+#include "Core/Decompile.h"
 #include "Diagnostic.h"
+#include "TypeSpec.h"
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
 #include "RezWorld.h"
@@ -45,6 +48,15 @@ bool parseTypeFiles(RezWorld& world,
     }
 
     return !world.hadErrors;
+}
+
+const TypeDefinition* findTypeDefinition(const Program& program,
+                                         const Resource& resource)
+{
+    auto it = program.types.find(TypeSpec(resource.getType(), resource.getID()));
+    if(it == program.types.end())
+        it = program.types.find(TypeSpec(resource.getType()));
+    return it == program.types.end() ? nullptr : &it->second;
 }
 
 } // namespace
@@ -149,7 +161,52 @@ int main(int argc, const char *argv[])
     std::size_t written = 0;
     for(const auto& entry : file.resources.resources)
     {
-        *out << formatDataResource(entry.second);
+        const Resource& resource = entry.second;
+        bool typed = false;
+
+        if(!typeFiles.empty())
+        {
+            const TypeDefinition* definition =
+                findTypeDefinition(typeWorld.getProgram(), resource);
+            if(definition)
+            {
+                DecodeResult decoded = decodeResource(
+                    typeWorld.getProgram(), *definition, resource.getData());
+                if(decoded.ok)
+                {
+                    try
+                    {
+                        *out << formatTypedResource(typeWorld.getProgram(),
+                                                    *definition,
+                                                    decoded.body, resource);
+                        typed = true;
+                    }
+                    catch(const std::exception& e)
+                    {
+                        if(verbose)
+                            std::cerr << "DeRez: "
+                                      << formatTypeCode(resource.getType())
+                                      << " (" << resource.getID() << "): "
+                                      << e.what() << "; using data\n";
+                    }
+                }
+                else if(verbose)
+                {
+                    std::cerr << "DeRez: " << formatTypeCode(resource.getType())
+                              << " (" << resource.getID() << "): "
+                              << decoded.error << "; using data\n";
+                }
+            }
+            else if(verbose)
+            {
+                std::cerr << "DeRez: " << formatTypeCode(resource.getType())
+                          << " (" << resource.getID()
+                          << "): no type definition; using data\n";
+            }
+        }
+
+        if(!typed)
+            *out << formatDataResource(resource);
         ++written;
     }
 

@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -217,6 +218,210 @@ std::string formatHexLine(const std::string& data, std::size_t offset,
     return line;
 }
 
+std::string resourceSpec(const Resource& resource, const char* keyword)
+{
+    std::string spec = std::string(keyword) + " "
+                     + formatTypeCode(resource.getType())
+                     + " (" + std::to_string(resource.getID());
+
+    const std::string name = resource.getName();
+    if(!name.empty())
+        spec += ", " + formatStringLiteral(name);
+
+    spec += formatAttributes(resource.getAttr());
+    spec += ") ";
+    return spec;
+}
+
+std::optional<std::int32_t> literalInt(const Program& program, ExprId id,
+                                       int depth = 0)
+{
+    if(!id.valid() || depth > 64)
+        return std::nullopt;
+
+    const Expr& e = program.exprs[id];
+    switch(e.kind)
+    {
+        case ExprKind::IntLit:
+            return e.intValue;
+
+        case ExprKind::Unary:
+        {
+            auto value = literalInt(program, e.args[0], depth + 1);
+            if(!value)
+                return std::nullopt;
+            if(e.unOp == UnOp::Neg)
+                return static_cast<std::int32_t>(
+                    -static_cast<std::uint32_t>(*value));
+            return static_cast<std::int32_t>(
+                ~static_cast<std::uint32_t>(*value));
+        }
+
+        default:
+            return std::nullopt;
+    }
+}
+
+unsigned scalarWidth(const Program& program, const SimpleField& field)
+{
+    switch(field.type)
+    {
+        case SimpleType::Boolean: return 1;
+        case SimpleType::Byte:    return 8;
+        case SimpleType::Char:    return 8;
+        case SimpleType::Integer: return 16;
+        case SimpleType::LongInt: return 32;
+        case SimpleType::BitString:
+        {
+            auto width = literalInt(program, field.width);
+            if(width && *width >= 0 && *width <= 32)
+                return static_cast<unsigned>(*width);
+            break;
+        }
+        default:
+            break;
+    }
+    throw std::logic_error("unsupported width in typed resource");
+}
+
+std::uint32_t maskBits(unsigned width)
+{
+    return width >= 32 ? std::uint32_t{0xFFFFFFFFu}
+                       : ((std::uint32_t{1} << width) - 1);
+}
+
+std::string formatHexValue(std::uint32_t value, unsigned width)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    unsigned count = (width + 3) / 4;
+
+    std::string result = "$";
+    for(unsigned i = count; i > 0; --i)
+        result.push_back(digits[(value >> ((i - 1) * 4)) & 0xF]);
+    return result;
+}
+
+std::string formatBinaryValue(std::uint32_t value, unsigned width)
+{
+    std::string result = "0b";
+    for(unsigned i = width; i > 0; --i)
+        result.push_back(((value >> (i - 1)) & 1u) ? '1' : '0');
+    return result;
+}
+
+bool isLiteralText(std::uint32_t value)
+{
+    for(int i = 3; i >= 0; --i)
+    {
+        unsigned char c = static_cast<unsigned char>((value >> (i * 8)) & 0xFF);
+        if(c < 0x20 || c > 0x7E || c == '\'' || c == '\\')
+            return false;
+    }
+    return true;
+}
+
+std::string formatIntegerValue(SimpleType type, std::uint8_t attrs,
+                               std::int32_t value, unsigned width)
+{
+    if(width == 0)
+        return "0";
+
+    std::uint32_t raw = static_cast<std::uint32_t>(value) & maskBits(width);
+
+    if(attrs & AttrHex)
+        return formatHexValue(raw, width);
+    if(attrs & AttrBinary)
+        return formatBinaryValue(raw, width);
+    if((attrs & AttrLiteral) && width == 32 && isLiteralText(raw))
+    {
+        std::string result = "'";
+        for(int i = 3; i >= 0; --i)
+            result.push_back(static_cast<char>((raw >> (i * 8)) & 0xFF));
+        result.push_back('\'');
+        return result;
+    }
+    if((attrs & AttrUnsigned) || type == SimpleType::BitString)
+        return std::to_string(raw);
+    return std::to_string(value);
+}
+
+DocId bracedList(DocArena& arena, const std::vector<DocId>& items)
+{
+    if(items.empty())
+        return concat(arena, {
+            text(arena, "{"),
+            hardline(arena),
+            text(arena, "}")
+        });
+
+    DocId inner = joined(arena,
+                         concat(arena, { text(arena, ","), line(arena) }),
+                         items);
+    return group(arena, concat(arena, {
+        text(arena, "{"),
+        indent(arena, concat(arena, { softline(arena), inner })),
+        softline(arena),
+        text(arena, "}")
+    }));
+}
+
+DocId formatSimpleItem(const Program& program, const SimpleField& field,
+                       const DataItem& item, DocArena& arena)
+{
+    if(field.type == SimpleType::Char)
+    {
+        if(item.kind != DataItemKind::Expr)
+            throw std::logic_error("expected a char value");
+        const Expr& e = program.exprs[item.expr];
+        if(e.kind != ExprKind::StringLit)
+            throw std::logic_error("expected a char string");
+        return text(arena, formatStringLiteral(e.text));
+    }
+
+    if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
+    {
+        if(item.kind != DataItemKind::Compound)
+            throw std::logic_error("expected a compound value");
+
+        std::vector<DocId> components;
+        for(const DataToken& token : program.data[item.compound].tokens)
+        {
+            if(token.kind != DataTokenKind::Item)
+                continue;
+            if(token.item.kind != DataItemKind::Expr)
+                throw std::logic_error("expected a compound component");
+            const Expr& e = program.exprs[token.item.expr];
+            if(e.kind != ExprKind::IntLit)
+                throw std::logic_error("expected an integer component");
+            components.push_back(text(arena, formatIntegerValue(
+                SimpleType::Integer, field.attrs, e.intValue, 16)));
+        }
+        return bracedList(arena, components);
+    }
+
+    if(item.kind != DataItemKind::Expr)
+        throw std::logic_error("expected a scalar value");
+    const Expr& e = program.exprs[item.expr];
+    if(e.kind == ExprKind::Identifier)
+        return text(arena, e.text);
+    if(e.kind != ExprKind::IntLit)
+        throw std::logic_error("expected an integer value");
+
+    return text(arena, formatIntegerValue(field.type, field.attrs, e.intValue,
+                                          scalarWidth(program, field)));
+}
+
+const DataItem& nextItem(const DataCompound& compound, std::size_t& pos,
+                         const char* message)
+{
+    while(pos < compound.tokens.size()
+          && compound.tokens[pos].kind != DataTokenKind::Item)
+        ++pos;
+    if(pos >= compound.tokens.size())
+        throw std::logic_error(message);
+    return compound.tokens[pos++].item;
+}
+
 } // namespace
 
 DocId empty(DocArena& arena)
@@ -407,16 +612,6 @@ std::string formatAttributes(int attr)
 std::string formatDataResource(const Resource& resource,
                                const RenderOptions& options)
 {
-    std::string spec = "data " + formatTypeCode(resource.getType())
-                     + " (" + std::to_string(resource.getID());
-
-    const std::string name = resource.getName();
-    if(!name.empty())
-        spec += ", " + formatStringLiteral(name);
-
-    spec += formatAttributes(resource.getAttr());
-    spec += ") ";
-
     DocArena arena;
     const std::string& data = resource.getData();
     DocId body;
@@ -451,8 +646,56 @@ std::string formatDataResource(const Resource& resource,
     }
 
     DocId statement = concat(arena, {
-        text(arena, spec),
+        text(arena, resourceSpec(resource, "data")),
         body,
+        text(arena, ";")
+    });
+    return render(arena, statement, options);
+}
+
+std::string formatTypedResource(const Program& program,
+                                const TypeDefinition& type,
+                                DataId body,
+                                const Resource& resource,
+                                const RenderOptions& options)
+{
+    DocArena arena;
+    const DataCompound& compound = program.data[body];
+    std::size_t pos = 0;
+    std::vector<DocId> items;
+
+    for(std::uint32_t i = 0; i < type.fields.count; ++i)
+    {
+        const Field& field = program.field(program.fieldAt(type.fields, i));
+        if(auto simple = std::get_if<SimpleField>(&field))
+        {
+            if(simple->value.valid())
+                continue;
+            const DataItem& item = nextItem(
+                compound, pos, "typed resource is missing a value");
+            items.push_back(formatSimpleItem(program, *simple, item, arena));
+        }
+        else if(std::holds_alternative<LabelField>(field)
+             || std::holds_alternative<FillField>(field))
+        {
+            continue;
+        }
+        else
+        {
+            throw std::logic_error(
+                "typed resource contains an unsupported field");
+        }
+    }
+
+    while(pos < compound.tokens.size()
+          && compound.tokens[pos].kind != DataTokenKind::Item)
+        ++pos;
+    if(pos != compound.tokens.size())
+        throw std::logic_error("typed resource has unused values");
+
+    DocId statement = concat(arena, {
+        text(arena, resourceSpec(resource, "resource")),
+        bracedList(arena, items),
         text(arena, ";")
     });
     return render(arena, statement, options);

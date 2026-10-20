@@ -37,6 +37,16 @@ add_test(NAME Step1b
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/Step1b
         -P ${CMAKE_CURRENT_SOURCE_DIR}/Step1b.cmake)
 
+add_test(NAME DeRezStep3
+    COMMAND ${CMAKE_COMMAND}
+        -DREZ=$<TARGET_FILE:Rez>
+        -DDEREZ=$<TARGET_FILE:DeRez>
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/Step3.r
+        -DTYPES=${CMAKE_CURRENT_SOURCE_DIR}/Step3Types.r
+        -DTYPES_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/DeRezStep3
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/DeRezStep3.cmake)
+
 add_test(NAME RIncludesParse
     COMMAND ${CMAKE_COMMAND}
         -DREZ=$<TARGET_FILE:Rez>
