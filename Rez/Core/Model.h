@@ -13,9 +13,6 @@
 #include "TypeSpec.h"
 #include "Value.h"
 
-namespace rez
-{
-
 // ---------------------------------------------------------------------------
 // Schema AST
 // ---------------------------------------------------------------------------
@@ -437,7 +434,5 @@ struct ResourceInstance
         return nodes[parent].childCount;
     }
 };
-
-} // namespace rez
 
 #endif // REZ_CORE_MODEL_H

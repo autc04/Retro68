@@ -11,9 +11,6 @@
 
 class Resource;
 
-namespace rez
-{
-
 struct DocTag;
 using DocId = Id<DocTag>;
 inline constexpr DocId noDoc{};
@@ -85,7 +82,5 @@ std::string formatAttributes(int attr);
 // Canonical data-only statement for a resource.
 std::string formatDataResource(const Resource& resource,
                                const RenderOptions& options = RenderOptions());
-
-} // namespace rez
 
 #endif // REZ_FORMAT_H

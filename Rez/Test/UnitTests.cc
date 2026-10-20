@@ -109,8 +109,8 @@ BOOST_AUTO_TEST_SUITE(CoreSuite)
 
 struct TestTag;
 struct OtherTag;
-using TestId = rez::Id<TestTag>;
-using OtherId = rez::Id<OtherTag>;
+using TestId = Id<TestTag>;
+using OtherId = Id<OtherTag>;
 
 BOOST_AUTO_TEST_CASE(idIsTypedAndInvalidByDefault)
 {
@@ -126,7 +126,7 @@ BOOST_AUTO_TEST_CASE(idIsTypedAndInvalidByDefault)
 
 BOOST_AUTO_TEST_CASE(arenaReturnsTypedIds)
 {
-    rez::Arena<TestTag, int> arena;
+    Arena<TestTag, int> arena;
     TestId a = arena.add(10);
     TestId b = arena.add(20);
 
@@ -146,7 +146,7 @@ BOOST_AUTO_TEST_CASE(arenaReturnsTypedIds)
 
 BOOST_AUTO_TEST_CASE(arenaReserveAndSet)
 {
-    rez::Arena<TestTag, std::string> arena;
+    Arena<TestTag, std::string> arena;
     TestId a = arena.reserve();
     TestId b = arena.add("second");
     arena.set(a, "first");
@@ -157,13 +157,13 @@ BOOST_AUTO_TEST_CASE(arenaReserveAndSet)
 
 BOOST_AUTO_TEST_CASE(rangeIndexesTypedIds)
 {
-    rez::Range<TestId> range{TestId{3}, 3};
+    Range<TestId> range{TestId{3}, 3};
     BOOST_CHECK(!range.empty());
     BOOST_CHECK_EQUAL(range[0].value, 3u);
     BOOST_CHECK_EQUAL(range[1].value, 4u);
     BOOST_CHECK_EQUAL(range[2].value, 5u);
 
-    rez::Range<TestId> empty;
+    Range<TestId> empty;
     BOOST_CHECK(empty.empty());
     BOOST_CHECK(empty.count == 0);
 }

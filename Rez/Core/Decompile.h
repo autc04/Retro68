@@ -12,9 +12,6 @@
 
 #include "Core/Model.h"
 
-namespace rez
-{
-
 class BitReader
 {
 public:
@@ -76,7 +73,5 @@ struct DecodeResult
 DecodeResult decodeResource(Program& program, const TypeDefinition& type,
                             std::string_view data,
                             std::size_t maxBytes = std::size_t(16) * 1024 * 1024);
-
-} // namespace rez
 
 #endif // REZ_CORE_DECOMPILE_H

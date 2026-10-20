@@ -149,7 +149,7 @@ int main(int argc, const char *argv[])
     std::size_t written = 0;
     for(const auto& entry : file.resources.resources)
     {
-        *out << rez::formatDataResource(entry.second);
+        *out << formatDataResource(entry.second);
         ++written;
     }
 

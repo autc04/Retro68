@@ -26,7 +26,7 @@ states live in the implementation plan, not here.
 All three share:
 
 - the lexer/preprocessor,
-- the parser and the `rez::Program` model,
+- the parser and the `Program` model,
 - the expression and schema representation,
 - source locations and diagnostics,
 - resource-file I/O (`ResourceFiles`).
@@ -96,7 +96,7 @@ flowchart TB
     subgraph FrontEnd[Shared front end]
         L[Lexer and preprocessor in Rez or DeRez mode]
         P[Parser]
-        Prog[rez::Program with schemas, expressions, and data]
+        Prog[Program with schemas, expressions, and data]
         L --> P --> Prog
     end
 
@@ -149,7 +149,7 @@ tree it decodes. Both use the same canonical output rules.
 
 ### Parser
 
-The parser emits the shared `rez::Program` directly. It does not build a
+The parser emits the shared `Program` directly. It does not build a
 separate temporary AST.
 
 It must preserve:
@@ -202,7 +202,8 @@ The architecture expects the front end to eventually support:
 
 ## Shared data model
 
-All core types are in `namespace rez`.
+All core types are in the global namespace, like the front-end types they are
+used with.
 
 ### IDs, arenas, and ranges
 
@@ -694,7 +695,7 @@ The decoder builds a data tree using the same `DataItem`/`DataCompound` shapes
 as the parser. The tree can be:
 
 - rendered by the shared document/layout backend (Step 2a-i), and
-- passed to `rez::compileResource` for byte comparison.
+- passed to `compileResource` for byte comparison.
 
 If decoding fails, consumes the wrong number of bits, fails a constant/key
 check, or fails recompilation, DeRez emits a `data` statement instead.
@@ -1029,6 +1030,15 @@ project and risks overengineering. The architecture keeps the `EvalContext`
 and decoder boundaries isolated so a solver can grow later without rewriting
 the core.
 
+### Chosen: no namespace for the core
+
+The core was first written inside `namespace rez`, but that was removed. It
+added qualification noise at every call site and provided no isolation: the
+core already depended on the global `TypeSpec`, `ResType`, `Diagnostic`, and
+`yy::location`, and the parser and drivers are the only consumers. The core
+names are specific enough in this codebase, so the shared model, compiler,
+decoder, and formatter live in the global namespace alongside the front end.
+
 ### Cycles
 
 - Rez: a hard cycle in a size/value used for layout is an error with a
@@ -1053,7 +1063,7 @@ recompiled bytes must match the input.
 
 Shared core and tools:
 
-- `Rez/RezParser.yy` — grammar; emits `rez::Program`.
+- `Rez/RezParser.yy` — grammar; emits `Program`.
 - `Rez/RezLexer.{h,cc}`, `Rez/RezLexerNextToken.cc` — preprocessing and
   tokens.
 - `Rez/RezWorld.{h,cc}` — parser state, type registry, resource entry points.

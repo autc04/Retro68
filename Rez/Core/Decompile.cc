@@ -10,8 +10,6 @@
 #include "Core/Compile.h"
 #include "Diagnostic.h"
 
-namespace rez
-{
 namespace
 {
 
@@ -374,5 +372,3 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
     result.body = body;
     return result;
 }
-
-} // namespace rez

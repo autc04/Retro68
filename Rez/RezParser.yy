@@ -111,8 +111,8 @@
 	class RezLexer;
 	class RezWorld;
 
-	using SimpleFieldBuilder = std::shared_ptr<rez::SimpleField>;
-	using DataCompoundBuilder = std::shared_ptr<rez::DataCompound>;
+	using SimpleFieldBuilder = std::shared_ptr<SimpleField>;
+	using DataCompoundBuilder = std::shared_ptr<DataCompound>;
 }
 
 %code provides {
@@ -205,7 +205,7 @@ field_definitions	: %empty
 					| field_definitions field_definition ";" { world.addFieldToCurrent($2); }
 					;
 
-%type <rez::FieldId> field_definition;
+%type <FieldId> field_definition;
 field_definition: simple_field_definition { $$ = world.addSimpleField(std::move($1), @1); }
 				| array_definition			{ $$ = $1; }
 				| switch_definition			{ $$ = $1; }
@@ -217,7 +217,7 @@ field_definition: simple_field_definition { $$ = world.addSimpleField(std::move(
 simple_field_definition:
 	field_attributes simpletype array_count_opt value_spec_opt
 	{
-		$$ = std::make_shared<rez::SimpleField>();
+		$$ = std::make_shared<SimpleField>();
 		$$->attrs = $1;
 		$$->type = $2;
 		$$->width = $3;
@@ -234,45 +234,45 @@ simple_field_definition:
 	{ $$ = $1; world.addNamedValue(*$$, $3, $5); }
 	;
 
-%type <rez::ExprId> array_count array_count_opt value_spec_opt value;
-%type <rez::ExprId> expression expression1 expression2 ;
-%type <rez::ExprId> expression3 expression3a expression4 expression5 ;
-%type <rez::ExprId> expression6 expression7 expression8;
+%type <ExprId> array_count array_count_opt value_spec_opt value;
+%type <ExprId> expression expression1 expression2 ;
+%type <ExprId> expression3 expression3a expression4 expression5 ;
+%type <ExprId> expression6 expression7 expression8;
 
-value_spec_opt	: %empty { $$ = rez::noExpr; } | "=" value { $$ = $2; } ;
+value_spec_opt	: %empty { $$ = noExpr; } | "=" value { $$ = $2; } ;
 
-%type <rez::SimpleType> simpletype;
-simpletype	: "boolean"		{ $$ = rez::SimpleType::Boolean; }
-			| "byte"		{ $$ = rez::SimpleType::Byte; }
-			| "integer"		{ $$ = rez::SimpleType::Integer; }
-			| "longint"		{ $$ = rez::SimpleType::LongInt; }
-			| "rect"		{ $$ = rez::SimpleType::Rect; }
-			| "point"		{ $$ = rez::SimpleType::Point; }
-			| "char"		{ $$ = rez::SimpleType::Char; }
-			| "pstring" 	{ $$ = rez::SimpleType::PString; }
-			| "wstring"		{ $$ = rez::SimpleType::WString; }
-			| "cstring"		{ $$ = rez::SimpleType::CString; }
-			| "string"		{ $$ = rez::SimpleType::String; }
-			| "bitstring"	{ $$ = rez::SimpleType::BitString; }
+%type <SimpleType> simpletype;
+simpletype	: "boolean"		{ $$ = SimpleType::Boolean; }
+			| "byte"		{ $$ = SimpleType::Byte; }
+			| "integer"		{ $$ = SimpleType::Integer; }
+			| "longint"		{ $$ = SimpleType::LongInt; }
+			| "rect"		{ $$ = SimpleType::Rect; }
+			| "point"		{ $$ = SimpleType::Point; }
+			| "char"		{ $$ = SimpleType::Char; }
+			| "pstring" 	{ $$ = SimpleType::PString; }
+			| "wstring"		{ $$ = SimpleType::WString; }
+			| "cstring"		{ $$ = SimpleType::CString; }
+			| "string"		{ $$ = SimpleType::String; }
+			| "bitstring"	{ $$ = SimpleType::BitString; }
 			;
 
-%type <rez::FieldId> fill_statement align_statement;
+%type <FieldId> fill_statement align_statement;
 fill_statement	: "fill" fill_unit array_count_opt
 				{ $$ = world.addFillField($2, $3, false, @1); }
 				;
 align_statement	: "align" fill_unit
-				{ $$ = world.addFillField($2, rez::noExpr, true, @1); }
+				{ $$ = world.addFillField($2, noExpr, true, @1); }
 				;
 
-%type <rez::FillUnit> fill_unit;
-fill_unit	: "bit"		{ $$ = rez::FillUnit::Bit; }
-			| "nibble"	{ $$ = rez::FillUnit::Nibble; }
-			| "byte"	{ $$ = rez::FillUnit::Byte; }
-			| "word"	{ $$ = rez::FillUnit::Word; }
-			| "long"	{ $$ = rez::FillUnit::Long; }
+%type <FillUnit> fill_unit;
+fill_unit	: "bit"		{ $$ = FillUnit::Bit; }
+			| "nibble"	{ $$ = FillUnit::Nibble; }
+			| "byte"	{ $$ = FillUnit::Byte; }
+			| "word"	{ $$ = FillUnit::Word; }
+			| "long"	{ $$ = FillUnit::Long; }
 			;
 
-%type <rez::FieldId> array_definition;
+%type <FieldId> array_definition;
 array_definition:
 	array_attributes "array" array_name_opt array_count_opt
 	{ world.beginArray($1, $3, $4, @2); }
@@ -281,7 +281,7 @@ array_definition:
 	;
 
 array_count : "[" expression "]" { $$ = $2; }
-array_count_opt : %empty { $$ = rez::noExpr; } | array_count { $$ = $1; };
+array_count_opt : %empty { $$ = noExpr; } | array_count { $$ = $1; };
 
 %type <std::string> array_name_opt;
 array_name_opt : %empty { $$ = ""; } | identifier { $$ = $1; } ;
@@ -294,14 +294,14 @@ field_attributes: %empty { $$ = 0; }
 				| field_attributes field_attribute { $$ = $1 | $2; }
 				;
 
-field_attribute : "hex"			{ $$ = rez::AttrHex; }
-				| "key"			{ $$ = rez::AttrKey; }
-				| "unsigned"	{ $$ = rez::AttrUnsigned; }
-				| "literal"		{ $$ = rez::AttrLiteral; }
-				| "binary"		{ $$ = rez::AttrBinary; }
+field_attribute : "hex"			{ $$ = AttrHex; }
+				| "key"			{ $$ = AttrKey; }
+				| "unsigned"	{ $$ = AttrUnsigned; }
+				| "literal"		{ $$ = AttrLiteral; }
+				| "binary"		{ $$ = AttrBinary; }
 				;
 
-%type <rez::FieldId> switch_definition;
+%type <FieldId> switch_definition;
 switch_definition:
 	"switch"
 		{ world.beginSwitch(); }
@@ -330,48 +330,48 @@ value	: expression	{ $$ = $1; }
 		;
 
 expression	: expression1	{ $$ = $1; }
-			| expression "^" expression1	{ $$ = world.addBinaryExpr(rez::BinOp::Xor, $1, $3, @1); }
+			| expression "^" expression1	{ $$ = world.addBinaryExpr(BinOp::Xor, $1, $3, @1); }
 			;
 
 expression1	: expression2	{ $$ = $1; }
-			| expression1 "&" expression2	{ $$ = world.addBinaryExpr(rez::BinOp::And, $1, $3, @1); }
+			| expression1 "&" expression2	{ $$ = world.addBinaryExpr(BinOp::And, $1, $3, @1); }
 			;
 
 expression2 : expression3	{ $$ = $1; }
-			| expression2 "|" expression3	{ $$ = world.addBinaryExpr(rez::BinOp::Or, $1, $3, @1); }
+			| expression2 "|" expression3	{ $$ = world.addBinaryExpr(BinOp::Or, $1, $3, @1); }
 			;
 
 expression3 : expression3a	{ $$ = $1; }
-			| expression3 "==" expression3a	{ $$ = world.addBinaryExpr(rez::BinOp::Eq, $1, $3, @1); }
-			| expression3 "!=" expression3a	{ $$ = world.addBinaryExpr(rez::BinOp::Ne, $1, $3, @1); }
+			| expression3 "==" expression3a	{ $$ = world.addBinaryExpr(BinOp::Eq, $1, $3, @1); }
+			| expression3 "!=" expression3a	{ $$ = world.addBinaryExpr(BinOp::Ne, $1, $3, @1); }
 			;
 
 expression3a : expression4	{ $$ = $1; }
-			| expression3a "<" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Lt, $1, $3, @1); }
-			| expression3a "<=" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Le, $1, $3, @1); }
-			| expression3a ">" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Gt, $1, $3, @1); }
-			| expression3a ">=" expression4	{ $$ = world.addBinaryExpr(rez::BinOp::Ge, $1, $3, @1); }
+			| expression3a "<" expression4	{ $$ = world.addBinaryExpr(BinOp::Lt, $1, $3, @1); }
+			| expression3a "<=" expression4	{ $$ = world.addBinaryExpr(BinOp::Le, $1, $3, @1); }
+			| expression3a ">" expression4	{ $$ = world.addBinaryExpr(BinOp::Gt, $1, $3, @1); }
+			| expression3a ">=" expression4	{ $$ = world.addBinaryExpr(BinOp::Ge, $1, $3, @1); }
 			;
 
 expression4 : expression5	{ $$ = $1; }
-			| expression4 ">>" expression5	{ $$ = world.addBinaryExpr(rez::BinOp::Shr, $1, $3, @1); }
-			| expression4 "<<" expression5	{ $$ = world.addBinaryExpr(rez::BinOp::Shl, $1, $3, @1); }
+			| expression4 ">>" expression5	{ $$ = world.addBinaryExpr(BinOp::Shr, $1, $3, @1); }
+			| expression4 "<<" expression5	{ $$ = world.addBinaryExpr(BinOp::Shl, $1, $3, @1); }
 			;
 
 expression5 : expression6	{ $$ = $1; }
-			| expression5 "+" expression6	{ $$ = world.addBinaryExpr(rez::BinOp::Add, $1, $3, @1); }
-			| expression5 "-" expression6	{ $$ = world.addBinaryExpr(rez::BinOp::Sub, $1, $3, @1); }
+			| expression5 "+" expression6	{ $$ = world.addBinaryExpr(BinOp::Add, $1, $3, @1); }
+			| expression5 "-" expression6	{ $$ = world.addBinaryExpr(BinOp::Sub, $1, $3, @1); }
 			;
 
 expression6 : expression7	{ $$ = $1; }
-			| expression6 "*" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Mul, $1, $3, @1); }
-			| expression6 "/" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Div, $1, $3, @1); }
-			| expression6 "%" expression7	{ $$ = world.addBinaryExpr(rez::BinOp::Mod, $1, $3, @1); }
+			| expression6 "*" expression7	{ $$ = world.addBinaryExpr(BinOp::Mul, $1, $3, @1); }
+			| expression6 "/" expression7	{ $$ = world.addBinaryExpr(BinOp::Div, $1, $3, @1); }
+			| expression6 "%" expression7	{ $$ = world.addBinaryExpr(BinOp::Mod, $1, $3, @1); }
 			;
 expression7	: expression8		{ $$ = $1; }
-			| "-" expression7	{ $$ = world.addUnaryExpr(rez::UnOp::Neg, $2, @1); }
+			| "-" expression7	{ $$ = world.addUnaryExpr(UnOp::Neg, $2, @1); }
 			| "+" expression7	{ $$ = $2; }
-			| "~" expression7	{ $$ = world.addUnaryExpr(rez::UnOp::Complement, $2, @1); }
+			| "~" expression7	{ $$ = world.addUnaryExpr(UnOp::Complement, $2, @1); }
 			;
 
 expression8	: INTLIT	{ $$ = world.addIntExpr($1, @1); }
@@ -438,8 +438,8 @@ case_tag : identifier { $$ = $1; }
          | "bitstring" { $$ = "bitstring"; }
          ;
 
-%type <rez::IdentifierRef> identifier_expression;
-identifier_expression	: IDENTIFIER	{ $$ = rez::IdentifierRef{$1, {}, @1}; }
+%type <IdentifierRef> identifier_expression;
+identifier_expression	: IDENTIFIER	{ $$ = IdentifierRef{$1, {}, @1}; }
 						| IDENTIFIER
 							{ world.beginFunctionCall($1, @1); }
 							"[" function_argument_list1 "]"
@@ -453,10 +453,10 @@ function_argument_list1 : expression
 							{ world.addFunctionArgument($expression); }
 						;
 
-%type <rez::ExprId> string_expression string_expression1;
+%type <ExprId> string_expression string_expression1;
 string_expression	: string_expression1	{ $$ = $1; }
 					| string_expression string_expression1
-						{ $$ = world.addBinaryExpr(rez::BinOp::Concat, $1, $2, @1); }
+						{ $$ = world.addBinaryExpr(BinOp::Concat, $1, $2, @1); }
 					;
 
 %type <std::string> stringlit;
@@ -531,7 +531,7 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 
 
 %type <DataCompoundBuilder> resource_body resource_items leading_delimiters;
-resource_body	: %empty { $$ = std::make_shared<rez::DataCompound>(); }
+resource_body	: %empty { $$ = std::make_shared<DataCompound>(); }
 				| resource_items { $$ = $1; }
 				| leading_delimiters { $$ = $1; }
 				| leading_delimiters resource_items
@@ -539,43 +539,43 @@ resource_body	: %empty { $$ = std::make_shared<rez::DataCompound>(); }
 				;
 
 leading_delimiters
-				: "," { $$ = std::make_shared<rez::DataCompound>();
-						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}}); }
-				| ";" { $$ = std::make_shared<rez::DataCompound>();
-						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}}); }
+				: "," { $$ = std::make_shared<DataCompound>();
+						$$->tokens.push_back(DataToken{DataTokenKind::Comma, {}}); }
+				| ";" { $$ = std::make_shared<DataCompound>();
+						$$->tokens.push_back(DataToken{DataTokenKind::Semicolon, {}}); }
 				| leading_delimiters "," { $$ = $1;
-						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}}); }
+						$$->tokens.push_back(DataToken{DataTokenKind::Comma, {}}); }
 				| leading_delimiters ";" { $$ = $1;
-						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}}); }
+						$$->tokens.push_back(DataToken{DataTokenKind::Semicolon, {}}); }
 				;
 
 resource_items	: resource_item
-					{ $$ = std::make_shared<rez::DataCompound>();
-					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Item, $1}); }
+					{ $$ = std::make_shared<DataCompound>();
+					  $$->tokens.push_back(DataToken{DataTokenKind::Item, $1}); }
 				| resource_items "," { $$ = $1;
-						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}}); }
+						$$->tokens.push_back(DataToken{DataTokenKind::Comma, {}}); }
 				| resource_items ";" { $$ = $1;
-						$$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}}); }
+						$$->tokens.push_back(DataToken{DataTokenKind::Semicolon, {}}); }
 				| resource_items "," resource_item
 					{ $$ = $1;
-					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Comma, {}});
-					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Item, $3}); }
+					  $$->tokens.push_back(DataToken{DataTokenKind::Comma, {}});
+					  $$->tokens.push_back(DataToken{DataTokenKind::Item, $3}); }
 				| resource_items ";" resource_item
 					{ $$ = $1;
-					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Semicolon, {}});
-					  $$->tokens.push_back(rez::DataToken{rez::DataTokenKind::Item, $3}); }
+					  $$->tokens.push_back(DataToken{DataTokenKind::Semicolon, {}});
+					  $$->tokens.push_back(DataToken{DataTokenKind::Item, $3}); }
 				;
 
-%type <rez::DataItem> resource_item;
+%type <DataItem> resource_item;
 resource_item	: expression
-					{ $$ = rez::DataItem{rez::DataItemKind::Expr, $1, rez::noData, "", rez::noData, @1}; }
+					{ $$ = DataItem{DataItemKind::Expr, $1, noData, "", noData, @1}; }
 				| string_expression
-					{ $$ = rez::DataItem{rez::DataItemKind::Expr, $1, rez::noData, "", rez::noData, @1}; }
+					{ $$ = DataItem{DataItemKind::Expr, $1, noData, "", noData, @1}; }
 				| "{" resource_body "}"
-					{ $$ = rez::DataItem{rez::DataItemKind::Compound, rez::noExpr,
-										 world.addCompound($resource_body), "", rez::noData, @1}; }
+					{ $$ = DataItem{DataItemKind::Compound, noExpr,
+										 world.addCompound($resource_body), "", noData, @1}; }
 				|	case_tag "{" resource_body "}"
-					{ $$ = rez::DataItem{rez::DataItemKind::Case, rez::noExpr, rez::noData,
+					{ $$ = DataItem{DataItemKind::Case, noExpr, noData,
 										 $case_tag, world.addCompound($resource_body), @1}; }
 				;
 

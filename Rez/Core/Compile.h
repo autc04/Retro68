@@ -8,9 +8,6 @@
 #include "Core/Model.h"
 #include "Diagnostic.h"
 
-namespace rez
-{
-
 struct CompileResult
 {
     bool ok = false;
@@ -28,7 +25,5 @@ CompileResult compileResource(const Program& program,
                               DataId body,
                               const DiagnosticSink& sink,
                               std::size_t maxBytes = std::size_t(16) * 1024 * 1024);
-
-} // namespace rez
 
 #endif // REZ_CORE_COMPILE_H

@@ -11,9 +11,6 @@
 
 #include "Id.h"
 
-namespace rez
-{
-
 struct ExprTag;
 struct SymTag;
 struct NodeTag;
@@ -109,7 +106,5 @@ struct Expr
 };
 
 using ExprArena = Arena<ExprTag, Expr>;
-
-} // namespace rez
 
 #endif // REZ_CORE_VALUE_H

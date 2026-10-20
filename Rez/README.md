@@ -12,13 +12,14 @@ Known Bugs & Limitations
 Data structures by role
 -----------------------
 
-All core types are in `namespace rez`.
+All core types are in the global namespace, like the older front-end types
+(`RezWorld`, `Diagnostic`, `TypeSpec`, `ResType`).
 
 ### High-level structures
 
 | Conceptual name | Concrete representation | What it is |
 |---|---|---|
-| **Parsed program** (`Program`) | `rez::Program` | Everything produced by parsing, shared by all resources: schema AST, expression AST, data tree and type map. Owned by `RezWorld`. |
+| **Parsed program** | `Program` | Everything produced by parsing, shared by all resources: schema AST, expression AST, data tree and type map. Owned by `RezWorld`. |
 | **Schema AST** | `Program::fields`, `Program::fieldChildren`, `Program::types`, `TypeDefinition`, `FieldRange`, `FieldId` | The parsed `type` declarations. `Field` is a variant of `SimpleField`, `ArrayField`, `SwitchField`, `LabelField`, `FillField`. `FieldRange` selects one list's direct children from `fieldChildren`. Immutable after parsing. |
 | **Expression AST** | `Program::exprs`, `Expr`, `ExprId` | The parsed expressions from **both** type definitions and resource bodies. Stored in one flat arena; `Expr::args` are `ExprId`s. |
 | **Data tree** | `Program::data`, `DataCompound`, `DataToken`, `DataItem`, `DataId` | The parsed resource body: nested `{...}` compounds, `Case` items, expressions, and the comma/semicolon tokens between them. This is the **input** data tree. It is not the layout tree. |

@@ -14,30 +14,30 @@ namespace
 
 struct ConstantEvalFailure {};
 
-int constantInt(const rez::Program& program, rez::ExprId id, RezWorld& world);
+int constantInt(const Program& program, ExprId id, RezWorld& world);
 
-int applyBinary(rez::BinOp op, int a, int b, RezWorld& world, yy::location loc)
+int applyBinary(BinOp op, int a, int b, RezWorld& world, yy::location loc)
 {
     std::uint32_t ua = static_cast<std::uint32_t>(a);
     std::uint32_t ub = static_cast<std::uint32_t>(b);
 
     switch(op)
     {
-        case rez::BinOp::Xor: return static_cast<std::int32_t>(ua ^ ub);
-        case rez::BinOp::Or:  return static_cast<std::int32_t>(ua | ub);
-        case rez::BinOp::And: return static_cast<std::int32_t>(ua & ub);
-        case rez::BinOp::Shl: return static_cast<std::int32_t>(ua << b);
-        case rez::BinOp::Shr: return static_cast<std::int32_t>(ua >> b);
-        case rez::BinOp::Eq:  return a == b;
-        case rez::BinOp::Ne:  return a != b;
-        case rez::BinOp::Lt:  return a < b;
-        case rez::BinOp::Le:  return a <= b;
-        case rez::BinOp::Gt:  return a > b;
-        case rez::BinOp::Ge:  return a >= b;
-        case rez::BinOp::Add: return static_cast<std::int32_t>(ua + ub);
-        case rez::BinOp::Sub: return static_cast<std::int32_t>(ua - ub);
-        case rez::BinOp::Mul: return static_cast<std::int32_t>(ua * ub);
-        case rez::BinOp::Div:
+        case BinOp::Xor: return static_cast<std::int32_t>(ua ^ ub);
+        case BinOp::Or:  return static_cast<std::int32_t>(ua | ub);
+        case BinOp::And: return static_cast<std::int32_t>(ua & ub);
+        case BinOp::Shl: return static_cast<std::int32_t>(ua << b);
+        case BinOp::Shr: return static_cast<std::int32_t>(ua >> b);
+        case BinOp::Eq:  return a == b;
+        case BinOp::Ne:  return a != b;
+        case BinOp::Lt:  return a < b;
+        case BinOp::Le:  return a <= b;
+        case BinOp::Gt:  return a > b;
+        case BinOp::Ge:  return a >= b;
+        case BinOp::Add: return static_cast<std::int32_t>(ua + ub);
+        case BinOp::Sub: return static_cast<std::int32_t>(ua - ub);
+        case BinOp::Mul: return static_cast<std::int32_t>(ua * ub);
+        case BinOp::Div:
             if(b == 0)
             {
                 world.problem(Diagnostic(Diagnostic::error,
@@ -45,7 +45,7 @@ int applyBinary(rez::BinOp op, int a, int b, RezWorld& world, yy::location loc)
                 return 0;
             }
             return a / b;
-        case rez::BinOp::Mod:
+        case BinOp::Mod:
             if(b == 0)
             {
                 world.problem(Diagnostic(Diagnostic::error,
@@ -53,7 +53,7 @@ int applyBinary(rez::BinOp op, int a, int b, RezWorld& world, yy::location loc)
                 return 0;
             }
             return a % b;
-        case rez::BinOp::Concat:
+        case BinOp::Concat:
             break;
     }
 
@@ -62,25 +62,25 @@ int applyBinary(rez::BinOp op, int a, int b, RezWorld& world, yy::location loc)
     throw ConstantEvalFailure{};
 }
 
-int constantInt(const rez::Program& program, rez::ExprId id, RezWorld& world)
+int constantInt(const Program& program, ExprId id, RezWorld& world)
 {
-    const rez::Expr& e = program.exprs[id];
+    const Expr& e = program.exprs[id];
     switch(e.kind)
     {
-        case rez::ExprKind::IntLit:
+        case ExprKind::IntLit:
             return e.intValue;
 
-        case rez::ExprKind::Binary:
+        case ExprKind::Binary:
         {
             int a = constantInt(program, e.args[0], world);
             int b = constantInt(program, e.args[1], world);
             return applyBinary(e.binOp, a, b, world, e.loc);
         }
 
-        case rez::ExprKind::Unary:
+        case ExprKind::Unary:
         {
             int a = constantInt(program, e.args[0], world);
-            return e.unOp == rez::UnOp::Neg
+            return e.unOp == UnOp::Neg
                        ? static_cast<std::int32_t>(-static_cast<std::uint32_t>(a))
                        : static_cast<std::int32_t>(~static_cast<std::uint32_t>(a));
         }
@@ -92,16 +92,16 @@ int constantInt(const rez::Program& program, rez::ExprId id, RezWorld& world)
     }
 }
 
-std::string constantString(const rez::Program& program, rez::ExprId id,
+std::string constantString(const Program& program, ExprId id,
                            RezWorld& world)
 {
-    const rez::Expr& e = program.exprs[id];
-    if(e.kind == rez::ExprKind::StringLit)
+    const Expr& e = program.exprs[id];
+    if(e.kind == ExprKind::StringLit)
         return e.text;
-    if(e.kind == rez::ExprKind::Binary && e.binOp == rez::BinOp::Concat)
+    if(e.kind == ExprKind::Binary && e.binOp == BinOp::Concat)
         return constantString(program, e.args[0], world)
              + constantString(program, e.args[1], world);
-    if(e.kind == rez::ExprKind::ReadFile)
+    if(e.kind == ExprKind::ReadFile)
     {
         std::string filename = constantString(program, e.args[0], world);
         std::ifstream in(filename, std::ios::binary);
@@ -131,111 +131,111 @@ RezWorld::RezWorld()
 // Expressions
 // ---------------------------------------------------------------------------
 
-rez::ExprId RezWorld::addIntExpr(std::int32_t value, yy::location loc)
+ExprId RezWorld::addIntExpr(std::int32_t value, yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::IntLit;
+    Expr e;
+    e.kind = ExprKind::IntLit;
     e.loc = std::move(loc);
     e.intValue = value;
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addStringExpr(std::string value, yy::location loc)
+ExprId RezWorld::addStringExpr(std::string value, yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::StringLit;
+    Expr e;
+    e.kind = ExprKind::StringLit;
     e.loc = std::move(loc);
     e.text = std::move(value);
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addBinaryExpr(rez::BinOp op, rez::ExprId a, rez::ExprId b,
+ExprId RezWorld::addBinaryExpr(BinOp op, ExprId a, ExprId b,
                                     yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::Binary;
+    Expr e;
+    e.kind = ExprKind::Binary;
     e.loc = std::move(loc);
     e.binOp = op;
     e.args = {a, b};
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addUnaryExpr(rez::UnOp op, rez::ExprId a, yy::location loc)
+ExprId RezWorld::addUnaryExpr(UnOp op, ExprId a, yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::Unary;
+    Expr e;
+    e.kind = ExprKind::Unary;
     e.loc = std::move(loc);
     e.unOp = op;
     e.args = {a};
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addIdentifierExpr(const rez::IdentifierRef& ref)
+ExprId RezWorld::addIdentifierExpr(const IdentifierRef& ref)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::Identifier;
+    Expr e;
+    e.kind = ExprKind::Identifier;
     e.loc = ref.loc;
     e.text = ref.name;
     e.args = ref.args;
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addCountOfExpr(const rez::IdentifierRef& ref,
+ExprId RezWorld::addCountOfExpr(const IdentifierRef& ref,
                                      yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::CountOf;
+    Expr e;
+    e.kind = ExprKind::CountOf;
     e.loc = std::move(loc);
     e.text = ref.name;
     e.args = ref.args;
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addArrayIndexExpr(const rez::IdentifierRef& ref,
+ExprId RezWorld::addArrayIndexExpr(const IdentifierRef& ref,
                                         yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::ArrayIndex;
+    Expr e;
+    e.kind = ExprKind::ArrayIndex;
     e.loc = std::move(loc);
     e.text = ref.name;
     e.args = ref.args;
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addPeekExpr(rez::ExprId address, rez::ExprId offset,
-                                  rez::ExprId width, yy::location loc)
+ExprId RezWorld::addPeekExpr(ExprId address, ExprId offset,
+                                  ExprId width, yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::Peek;
+    Expr e;
+    e.kind = ExprKind::Peek;
     e.loc = std::move(loc);
     e.args = {address, offset, width};
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addReadExpr(rez::ExprId filename, yy::location loc)
+ExprId RezWorld::addReadExpr(ExprId filename, yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::ReadFile;
+    Expr e;
+    e.kind = ExprKind::ReadFile;
     e.loc = std::move(loc);
     e.args = {filename};
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addPackedSizeExpr(rez::ExprId start, rez::ExprId rowBytes,
-                                        rez::ExprId rowCount, yy::location loc)
+ExprId RezWorld::addPackedSizeExpr(ExprId start, ExprId rowBytes,
+                                        ExprId rowCount, yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::PackedSize;
+    Expr e;
+    e.kind = ExprKind::PackedSize;
     e.loc = std::move(loc);
     e.args = {start, rowBytes, rowCount};
     return addExpr(std::move(e));
 }
 
-rez::ExprId RezWorld::addCompoundExpr(std::vector<rez::ExprId> items,
+ExprId RezWorld::addCompoundExpr(std::vector<ExprId> items,
                                       yy::location loc)
 {
-    rez::Expr e;
-    e.kind = rez::ExprKind::Compound;
+    Expr e;
+    e.kind = ExprKind::Compound;
     e.loc = std::move(loc);
     e.args = std::move(items);
     return addExpr(std::move(e));
@@ -246,16 +246,16 @@ void RezWorld::beginFunctionCall(std::string name, yy::location loc)
     functionCalls.push_back(FunctionCall{std::move(name), {}, std::move(loc)});
 }
 
-void RezWorld::addFunctionArgument(rez::ExprId arg)
+void RezWorld::addFunctionArgument(ExprId arg)
 {
     functionCalls.back().args.push_back(arg);
 }
 
-rez::IdentifierRef RezWorld::endFunctionCall()
+IdentifierRef RezWorld::endFunctionCall()
 {
     FunctionCall call = std::move(functionCalls.back());
     functionCalls.pop_back();
-    return rez::IdentifierRef{std::move(call.name), std::move(call.args),
+    return IdentifierRef{std::move(call.name), std::move(call.args),
                               std::move(call.loc)};
 }
 
@@ -271,28 +271,28 @@ void RezWorld::beginType(TypeSpec spec)
 
 void RezWorld::endType(yy::location loc)
 {
-    rez::FieldRange range = endFieldList();
+    FieldRange range = endFieldList();
     TypeSpec spec = typeSpecs.back();
     typeSpecs.pop_back();
-    program.types[spec] = rez::TypeDefinition{range};
+    program.types[spec] = TypeDefinition{range};
     if(verboseFlag)
         std::cout << "TYPE " << spec << std::endl;
 }
 
 void RezWorld::addTypeAlias(TypeSpec alias, TypeSpec target, yy::location loc)
 {
-    const rez::TypeDefinition* def =
+    const TypeDefinition* def =
         getTypeDefinition(target.getType(), target.getID(), loc);
     if(!def)
         return;
 
-    rez::TypeDefinition copy = *def;
+    TypeDefinition copy = *def;
     program.types[alias] = copy;
     if(verboseFlag)
         std::cout << "TYPE " << alias << std::endl;
 }
 
-const rez::TypeDefinition* RezWorld::getTypeDefinition(ResType type, int id,
+const TypeDefinition* RezWorld::getTypeDefinition(ResType type, int id,
                                                        yy::location loc)
 {
     auto p = program.types.find(TypeSpec(type, id));
@@ -317,7 +317,7 @@ void RezWorld::beginFieldList()
     fieldLists.emplace_back();
 }
 
-void RezWorld::addFieldToCurrent(rez::FieldId field)
+void RezWorld::addFieldToCurrent(FieldId field)
 {
     fieldLists.back().push_back(field);
 }
@@ -327,12 +327,12 @@ void RezWorld::addLabelToCurrent(const std::string& name, yy::location loc)
     addFieldToCurrent(addLabelField(name, std::move(loc)));
 }
 
-rez::FieldRange RezWorld::endFieldList()
+FieldRange RezWorld::endFieldList()
 {
-    std::vector<rez::FieldId> fields = std::move(fieldLists.back());
+    std::vector<FieldId> fields = std::move(fieldLists.back());
     fieldLists.pop_back();
 
-    rez::FieldRange range;
+    FieldRange range;
     range.first = static_cast<std::uint32_t>(program.fieldChildren.size());
     range.count = static_cast<std::uint32_t>(fields.size());
     program.fieldChildren.insert(program.fieldChildren.end(),
@@ -340,23 +340,23 @@ rez::FieldRange RezWorld::endFieldList()
     return range;
 }
 
-rez::FieldId RezWorld::addSimpleField(std::shared_ptr<rez::SimpleField> field,
+FieldId RezWorld::addSimpleField(std::shared_ptr<SimpleField> field,
                                       yy::location loc)
 {
     field->loc = std::move(loc);
-    return program.fields.add(rez::Field{std::move(*field)});
+    return program.fields.add(Field{std::move(*field)});
 }
 
-rez::FieldId RezWorld::addLabelField(const std::string& name, yy::location loc)
+FieldId RezWorld::addLabelField(const std::string& name, yy::location loc)
 {
-    return program.fields.add(rez::LabelField{name, std::move(loc)});
+    return program.fields.add(LabelField{name, std::move(loc)});
 }
 
-void RezWorld::addNamedValue(rez::SimpleField& field, const std::string& name)
+void RezWorld::addNamedValue(SimpleField& field, const std::string& name)
 {
-    rez::ExprId value;
+    ExprId value;
     if(field.lastNamedValue.valid())
-        value = addBinaryExpr(rez::BinOp::Add, field.lastNamedValue,
+        value = addBinaryExpr(BinOp::Add, field.lastNamedValue,
                               addIntExpr(1, field.loc), field.loc);
     else
         value = addIntExpr(0, field.loc);
@@ -365,24 +365,24 @@ void RezWorld::addNamedValue(rez::SimpleField& field, const std::string& name)
     field.lastNamedValue = value;
 }
 
-void RezWorld::addNamedValue(rez::SimpleField& field, const std::string& name,
-                             rez::ExprId value)
+void RezWorld::addNamedValue(SimpleField& field, const std::string& name,
+                             ExprId value)
 {
     field.namedValues.emplace_back(name, value);
     field.lastNamedValue = value;
 }
 
-rez::FieldId RezWorld::addFillField(rez::FillUnit unit, rez::ExprId count,
+FieldId RezWorld::addFillField(FillUnit unit, ExprId count,
                                     bool align, yy::location loc)
 {
-    return program.fields.add(rez::FillField{unit, count, align, std::move(loc)});
+    return program.fields.add(FillField{unit, count, align, std::move(loc)});
 }
 
 // ---------------------------------------------------------------------------
 // Arrays and switches
 // ---------------------------------------------------------------------------
 
-void RezWorld::beginArray(bool wide, std::string name, rez::ExprId count,
+void RezWorld::beginArray(bool wide, std::string name, ExprId count,
                           yy::location loc)
 {
     arrayBuilders.push_back(ArrayBuilder{wide, std::move(name), count,
@@ -390,13 +390,13 @@ void RezWorld::beginArray(bool wide, std::string name, rez::ExprId count,
     beginFieldList();
 }
 
-rez::FieldId RezWorld::endArray(yy::location loc)
+FieldId RezWorld::endArray(yy::location loc)
 {
-    rez::FieldRange fields = endFieldList();
+    FieldRange fields = endFieldList();
     ArrayBuilder builder = std::move(arrayBuilders.back());
     arrayBuilders.pop_back();
 
-    return program.fields.add(rez::ArrayField{builder.name, builder.count,
+    return program.fields.add(ArrayField{builder.name, builder.count,
                                               builder.wide, fields,
                                               std::move(loc)});
 }
@@ -413,34 +413,34 @@ void RezWorld::beginCase()
 
 void RezWorld::endCase(const std::string& name, yy::location loc)
 {
-    rez::FieldRange fields = endFieldList();
-    switchBuilders.back().push_back(rez::SwitchCase{name, fields, std::move(loc)});
+    FieldRange fields = endFieldList();
+    switchBuilders.back().push_back(SwitchCase{name, fields, std::move(loc)});
 }
 
-rez::FieldId RezWorld::endSwitch(yy::location loc)
+FieldId RezWorld::endSwitch(yy::location loc)
 {
-    std::vector<rez::SwitchCase> cases = std::move(switchBuilders.back());
+    std::vector<SwitchCase> cases = std::move(switchBuilders.back());
     switchBuilders.pop_back();
-    return program.fields.add(rez::SwitchField{std::move(cases), std::move(loc)});
+    return program.fields.add(SwitchField{std::move(cases), std::move(loc)});
 }
 
 // ---------------------------------------------------------------------------
 // Resource bodies and resources
 // ---------------------------------------------------------------------------
 
-rez::DataId RezWorld::addCompound(std::shared_ptr<rez::DataCompound> compound)
+DataId RezWorld::addCompound(std::shared_ptr<DataCompound> compound)
 {
     return program.data.add(std::move(*compound));
 }
 
-rez::ExprId RezWorld::compoundToExpr(rez::DataId id, yy::location loc)
+ExprId RezWorld::compoundToExpr(DataId id, yy::location loc)
 {
-    std::vector<rez::ExprId> items;
-    for(const rez::DataToken& token : program.data[id].tokens)
+    std::vector<ExprId> items;
+    for(const DataToken& token : program.data[id].tokens)
     {
-        if(token.kind != rez::DataTokenKind::Item)
+        if(token.kind != DataTokenKind::Item)
             continue;
-        if(token.item.kind != rez::DataItemKind::Expr)
+        if(token.item.kind != DataItemKind::Expr)
         {
             problem(Diagnostic(Diagnostic::error,
                                "expected a value in compound expression",
@@ -452,7 +452,7 @@ rez::ExprId RezWorld::compoundToExpr(rez::DataId id, yy::location loc)
     return addCompoundExpr(std::move(items), std::move(loc));
 }
 
-std::int32_t RezWorld::evaluateConstantInt(rez::ExprId expr, yy::location loc)
+std::int32_t RezWorld::evaluateConstantInt(ExprId expr, yy::location loc)
 {
     try
     {
@@ -465,7 +465,7 @@ std::int32_t RezWorld::evaluateConstantInt(rez::ExprId expr, yy::location loc)
     }
 }
 
-std::string RezWorld::evaluateConstantString(rez::ExprId expr, yy::location loc)
+std::string RezWorld::evaluateConstantString(ExprId expr, yy::location loc)
 {
     try
     {
@@ -478,7 +478,7 @@ std::string RezWorld::evaluateConstantString(rez::ExprId expr, yy::location loc)
     }
 }
 
-void RezWorld::addResource(ResSpec spec, rez::DataId body, yy::location loc)
+void RezWorld::addResource(ResSpec spec, DataId body, yy::location loc)
 {
     if(typesOnly)
         return;
@@ -487,12 +487,12 @@ void RezWorld::addResource(ResSpec spec, rez::DataId body, yy::location loc)
         std::cout << "RESOURCE " << spec.type() << "(" << spec.id() << ", \""
                   << spec.name() << "\"" << spec.attr() << ")" << std::endl;
 
-    const rez::TypeDefinition* def =
+    const TypeDefinition* def =
         getTypeDefinition(spec.type(), spec.id(), loc);
     if(!def)
         return;
 
-    rez::CompileResult result = rez::compileResource(
+    CompileResult result = compileResource(
         program, *def, body,
         [this](const Diagnostic& d) { problem(d); },
         maxResourceSize);

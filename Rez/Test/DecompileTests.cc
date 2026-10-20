@@ -24,7 +24,7 @@ void parse(RezWorld& world, const std::string& source)
     BOOST_REQUIRE(!world.hadErrors);
 }
 
-const rez::TypeDefinition& typeDefinition(RezWorld& world, const char *type)
+const TypeDefinition& typeDefinition(RezWorld& world, const char *type)
 {
     auto it = world.getProgram().types.find(TypeSpec(ResType(type)));
     BOOST_REQUIRE(it != world.getProgram().types.end());
@@ -37,7 +37,7 @@ BOOST_AUTO_TEST_SUITE(DecompileSuite)
 
 BOOST_AUTO_TEST_CASE(bitReader)
 {
-    rez::BitReader reader(std::string_view("\xA5\x0F", 2));
+    BitReader reader(std::string_view("\xA5\x0F", 2));
     std::uint64_t value = 0;
 
     BOOST_REQUIRE(reader.readBits(4, value));
@@ -59,7 +59,7 @@ BOOST_AUTO_TEST_CASE(decodeInteger)
     parse(world, "type 'TEST' { integer; };");
 
     std::string data("\x12\x34", 2);
-    rez::DecodeResult result = rez::decodeResource(
+    DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "TEST"), data);
 
     BOOST_REQUIRE(result.ok);
@@ -72,7 +72,7 @@ BOOST_AUTO_TEST_CASE(decodeChar)
     parse(world, "type 'CHR ' { char; };");
 
     std::string data("A", 1);
-    rez::DecodeResult result = rez::decodeResource(
+    DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "CHR "), data);
 
     BOOST_REQUIRE(result.ok);
@@ -84,7 +84,7 @@ BOOST_AUTO_TEST_CASE(decodeConstantField)
     parse(world, "type 'CNST' { integer = 5; };");
 
     std::string data("\x00\x05", 2);
-    rez::DecodeResult result = rez::decodeResource(
+    DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "CNST"), data);
 
     BOOST_REQUIRE(result.ok);
@@ -95,14 +95,14 @@ BOOST_AUTO_TEST_CASE(decodeFillAndAlignment)
     RezWorld fillWorld;
     parse(fillWorld, "type 'FILL' { fill byte[2]; integer; };");
     std::string fillData("\x00\x00\x12\x34", 4);
-    BOOST_CHECK(rez::decodeResource(fillWorld.getProgram(),
+    BOOST_CHECK(decodeResource(fillWorld.getProgram(),
                                     typeDefinition(fillWorld, "FILL"),
                                     fillData).ok);
 
     RezWorld alignWorld;
     parse(alignWorld, "type 'ALGN' { byte; align word; integer; };");
     std::string alignData("\x01\x00\x12\x34", 4);
-    BOOST_CHECK(rez::decodeResource(alignWorld.getProgram(),
+    BOOST_CHECK(decodeResource(alignWorld.getProgram(),
                                     typeDefinition(alignWorld, "ALGN"),
                                     alignData).ok);
 }
@@ -113,7 +113,7 @@ BOOST_AUTO_TEST_CASE(rejectsTrailingBytes)
     parse(world, "type 'TEST' { integer; };");
 
     std::string data("\x12\x34\x56", 3);
-    rez::DecodeResult result = rez::decodeResource(
+    DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "TEST"), data);
 
     BOOST_CHECK(!result.ok);
@@ -126,7 +126,7 @@ BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
     parse(world, "type 'ARR ' { array { integer; }; };");
 
     std::string data("\x00\x01", 2);
-    rez::DecodeResult result = rez::decodeResource(
+    DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "ARR "), data);
 
     BOOST_CHECK(!result.ok);
@@ -139,7 +139,7 @@ BOOST_AUTO_TEST_CASE(rejectsRoundTripMismatch)
     parse(world, "type 'CNST' { integer = 5; };");
 
     std::string data("\x00\x06", 2);
-    rez::DecodeResult result = rez::decodeResource(
+    DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "CNST"), data);
 
     BOOST_CHECK(!result.ok);

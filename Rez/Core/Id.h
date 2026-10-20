@@ -8,9 +8,6 @@
 #include <utility>
 #include <vector>
 
-namespace rez
-{
-
 // A typed, non-interconvertible index into an Arena. IDs are plain indices;
 // they stay valid across vector reallocations, but references into the arena
 // do not, so always store IDs.
@@ -112,16 +109,14 @@ private:
     std::vector<T> items_;
 };
 
-} // namespace rez
-
 namespace std
 {
 template<class Tag>
-struct hash<rez::Id<Tag>>
+struct hash<Id<Tag>>
 {
-    std::size_t operator()(rez::Id<Tag> id) const noexcept
+    std::size_t operator()(Id<Tag> id) const noexcept
     {
-        return std::hash<typename rez::Id<Tag>::Rep>{}(id.value);
+        return std::hash<typename Id<Tag>::Rep>{}(id.value);
     }
 };
 } // namespace std

@@ -18,8 +18,6 @@
 #include <variant>
 #include <vector>
 
-namespace rez
-{
 namespace
 {
 
@@ -1455,5 +1453,3 @@ CompileResult compileResource(const Program& program,
 
     return result;
 }
-
-} // namespace rez

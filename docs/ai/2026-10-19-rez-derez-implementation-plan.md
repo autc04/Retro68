@@ -267,7 +267,7 @@ unrelated resources.
 #### Intermediate state
 
 `DeRez` still emits only `data` statements, but it can parse type files and
-build a `rez::Program` containing schemas. No typed decoding exists yet.
+build a `Program` containing schemas. No typed decoding exists yet.
 
 #### Work
 
@@ -281,7 +281,7 @@ build a `rez::Program` containing schemas. No typed decoding exists yet.
 - Omitting type files means data-only output. No `--data-only` option is
   needed.
 - Add a "parse types only" mode to `RezWorld` / the parser: type definitions
-  are recorded in `rez::Program`; `resource` statements are ignored or
+  are recorded in `Program`; `resource` statements are ignored or
   validated but not compiled.
 - Add a lexer/preprocessor mode for DeRez (`DeRez=1`, `Rez=0`).
 - Link the `DeRez` executable against `RezLib` in `Rez/CMakeLists.txt`.
@@ -415,7 +415,7 @@ preprocessor handling yet.
   - type codes, string escaping, attributes, and hex data are formatted by the
     shared module;
   - DeRez now emits one canonical `data` statement per resource through
-    `rez::formatDataResource`.
+    `formatDataResource`.
 - Added `Rez/Test/FormatTests.cc` (CTest `RezFormatTests`) covering tab/space
   indentation, alignment, group fitting/breaking, and exact data-resource
   output.
@@ -492,7 +492,7 @@ production path.
   - `decodeResource(program, typeDefinition, bytes) -> DecodeResult`.
 - Have the decoder produce a data tree that can be:
   - rendered by the shared formatting backend from Step 2a-i, and
-  - passed to `rez::compileResource` for verification.
+  - passed to `compileResource` for verification.
 - Implement the round-trip oracle: compile the generated tree, compare bytes,
   and fall back to `data` on mismatch, exception, or unsupported input.
 - Keep the existing data-only emitter as the invariant fallback.
@@ -737,7 +737,7 @@ printing onto it. The document algebra uses one-level indentation and supports
 both tab and space styles; alignment reaches exact columns with full
 indentation units plus remainder spaces.
 
-DeRez output is now produced through `rez::formatDataResource`. The printer
+DeRez output is now produced through `formatDataResource`. The printer
 remains independent of the postponed lossless Rizz layer.
 
 ### 2026-10-19: Step 1b implemented

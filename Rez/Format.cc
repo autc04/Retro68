@@ -11,8 +11,6 @@
 
 #include "ResourceFork.h"
 
-namespace rez
-{
 namespace
 {
 
@@ -452,5 +450,3 @@ std::string formatDataResource(const Resource& resource,
     });
     return render(arena, statement, options);
 }
-
-} // namespace rez
