@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -269,9 +270,47 @@ enum class NodeKind
     Align
 };
 
+struct SequenceData {};
+struct CompoundData {};
+struct ArrayData {};
+struct SwitchData {};
+struct LabelData {};
+
+struct IntFieldData
+{
+    SimpleType type;
+    std::uint8_t attrs = 0;
+    SymId width = noSym;
+    SymId value = noSym;
+};
+
+struct StringFieldData
+{
+    SimpleType type;
+    std::uint8_t attrs = 0;
+    SymId width = noSym;
+    SymId value = noSym;
+};
+
+struct FillData
+{
+    FillUnit unit;
+    SymId count;
+};
+
+struct AlignData
+{
+    FillUnit unit;
+};
+
+using NodePayload = std::variant<SequenceData, CompoundData, ArrayData,
+                                 SwitchData, LabelData, IntFieldData,
+                                 StringFieldData, FillData, AlignData>;
+
 struct Node
 {
-    NodeKind kind;
+    Node() = delete;
+    explicit Node(NodePayload payload) : payload(std::move(payload)) {}
 
     SymId size = noSym;               // the only independent layout quantity
     SymId start = noSym;              // memoized derived start position
@@ -282,14 +321,39 @@ struct Node
     std::uint32_t childFirst = 0;
     std::uint32_t childCount = 0;
 
-    SimpleType simpleType;
-    std::uint8_t attrs = 0;
-
-    SymId value = noSym;              // field value / fill count
-    SymId width = noSym;              // int width / declared string length
-
     yy::location loc;
+    NodePayload payload;
 };
+
+inline NodeKind nodeKind(const Node& node)
+{
+    return std::visit(
+        [](const auto& data) -> NodeKind
+        {
+            using T = std::decay_t<decltype(data)>;
+            if constexpr(std::is_same_v<T, SequenceData>)
+                return NodeKind::Sequence;
+            else if constexpr(std::is_same_v<T, CompoundData>)
+                return NodeKind::Compound;
+            else if constexpr(std::is_same_v<T, ArrayData>)
+                return NodeKind::Array;
+            else if constexpr(std::is_same_v<T, SwitchData>)
+                return NodeKind::Switch;
+            else if constexpr(std::is_same_v<T, LabelData>)
+                return NodeKind::Label;
+            else if constexpr(std::is_same_v<T, IntFieldData>)
+                return NodeKind::IntField;
+            else if constexpr(std::is_same_v<T, StringFieldData>)
+                return NodeKind::StringField;
+            else if constexpr(std::is_same_v<T, FillData>)
+                return NodeKind::Fill;
+            else if constexpr(std::is_same_v<T, AlignData>)
+                return NodeKind::Align;
+            else
+                static_assert(sizeof(T) == 0, "unhandled node payload");
+        },
+        node.payload);
+}
 
 using NodeArena = Arena<NodeTag, Node>;
 

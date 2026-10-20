@@ -137,6 +137,34 @@ const std::string& toString(const Value& v, yy::location loc)
     return asString(v);
 }
 
+NodePayload emptyNodePayload(NodeKind kind, yy::location loc)
+{
+    switch(kind)
+    {
+        case NodeKind::Sequence: return SequenceData{};
+        case NodeKind::Compound: return CompoundData{};
+        case NodeKind::Array: return ArrayData{};
+        case NodeKind::Switch: return SwitchData{};
+        case NodeKind::Label: return LabelData{};
+        default:
+            fail("unsupported empty node kind", std::move(loc));
+    }
+}
+
+const IntFieldData& intData(const Node& node)
+{
+    if(const auto *data = std::get_if<IntFieldData>(&node.payload))
+        return *data;
+    fail("expected an integer field node", node.loc);
+}
+
+const StringFieldData& stringData(const Node& node)
+{
+    if(const auto *data = std::get_if<StringFieldData>(&node.payload))
+        return *data;
+    fail("expected a string field node", node.loc);
+}
+
 // Compiler: instantiation
 // ---------------------------------------------------------------------------
 
@@ -240,8 +268,7 @@ private:
     NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc,
                         NodeKind kind = NodeKind::Sequence)
     {
-        Node node;
-        node.kind = kind;
+        Node node{emptyNodePayload(kind, loc)};
         node.loc = loc;
         node.childFirst = static_cast<std::uint32_t>(inst.childIds.size());
         node.childCount = static_cast<std::uint32_t>(children.size());
@@ -298,8 +325,7 @@ private:
 
         if(auto f = std::get_if<LabelField>(&field))
         {
-            Node node;
-            node.kind = NodeKind::Label;
+            Node node{LabelData{}};
             node.loc = f->loc;
             NodeId id = addNode(std::move(node));
             inst.nodes[id].size = constantInt(0, f->loc);
@@ -314,10 +340,11 @@ private:
             SymId count = f->count.valid() ? evalSym(f->count, scope, f->loc)
                                            : constantInt(1, f->loc);
 
-            Node node;
-            node.kind = f->align ? NodeKind::Align : NodeKind::Fill;
+            NodePayload payload = f->align
+                                      ? NodePayload{AlignData{f->unit}}
+                                      : NodePayload{FillData{f->unit, count}};
+            Node node{std::move(payload)};
             node.loc = f->loc;
-            node.value = count;
             NodeId id = addNode(std::move(node));
             if(f->align)
                 inst.nodes[id].size = addSym(CAlignSize{id, unitBits}, f->loc);
@@ -367,13 +394,8 @@ private:
                 else if(f.width.valid())
                     width = evalSym(f.width, scope, f.loc);
 
-                Node node;
-                node.kind = NodeKind::StringField;
+                Node node{StringFieldData{f.type, f.attrs, width, value}};
                 node.loc = f.loc;
-                node.simpleType = f.type;
-                node.attrs = f.attrs;
-                node.value = value;
-                node.width = width;
                 NodeId id = addNode(std::move(node));
                 inst.nodes[id].size = addSym(CStringSize{id}, f.loc);
                 return id;
@@ -401,13 +423,9 @@ private:
                         fail("unsupported simple field type", f.loc);
                 }
 
-                Node node;
-                node.kind = NodeKind::IntField;
+                Node node{IntFieldData{f.type, f.attrs, width,
+                                       evalSym(valueExpr, scope, f.loc)}};
                 node.loc = f.loc;
-                node.simpleType = f.type;
-                node.attrs = f.attrs;
-                node.width = width;
-                node.value = evalSym(valueExpr, scope, f.loc);
                 node.size = width;
                 return addNode(std::move(node));
             }
@@ -486,13 +504,11 @@ private:
         std::vector<NodeId> children;
         for(ExprId component : components)
         {
-            Node node;
-            node.kind = NodeKind::IntField;
+            SymId width = constantInt(16, f.loc);
+            Node node{IntFieldData{SimpleType::Integer, 0, width,
+                                   evalSym(component, scope, f.loc)}};
             node.loc = f.loc;
-            node.simpleType = SimpleType::Integer;
-            node.width = constantInt(16, f.loc);
-            node.value = evalSym(component, scope, f.loc);
-            node.size = node.width;
+            node.size = width;
             children.push_back(addNode(std::move(node)));
         }
 
@@ -619,8 +635,7 @@ private:
         NodeId caseNode = instantiateFields(selected->fields, body, false, true,
                                             selected->loc);
 
-        Node node;
-        node.kind = NodeKind::Switch;
+        Node node{SwitchData{}};
         node.loc = f.loc;
         NodeId id = addNode(std::move(node));
 
@@ -833,7 +848,7 @@ private:
                 {
                     return Value{static_cast<std::int32_t>(
                         static_cast<std::uint64_t>(prepareString(c.node).size()) * 8
-                        + stringPrefixBits(inst.nodes[c.node].simpleType))};
+                        + stringPrefixBits(stringData(inst.nodes[c.node]).type))};
                 }
 
                 else
@@ -1084,17 +1099,18 @@ private:
             return cached->second;
 
         const Node& node = inst.nodes[nodeId];
-        std::string str = toString(force(node.value), node.loc);
+        const StringFieldData& data = stringData(node);
+        std::string str = toString(force(data.value), node.loc);
 
         int declared = -1;
-        if(node.width.valid())
+        if(data.width.valid())
         {
             bool fellBack = stringFallback.count(nodeId) != 0;
             if(!fellBack)
             {
                 try
                 {
-                    declared = forceInt(node.width);
+                    declared = forceInt(data.width);
                 }
                 catch(CycleError&)
                 {
@@ -1115,13 +1131,13 @@ private:
         {
             // pstring/wstring cap their content; do not pad beyond the cap.
             std::size_t effective = static_cast<std::size_t>(declared);
-            if(node.simpleType == SimpleType::PString)
+            if(data.type == SimpleType::PString)
                 effective = std::min<std::size_t>(effective, 255);
-            else if(node.simpleType == SimpleType::WString)
+            else if(data.type == SimpleType::WString)
                 effective = std::min<std::size_t>(effective, 65535);
 
             std::uint64_t totalBits =
-                (static_cast<std::uint64_t>(effective) + stringPrefixBits(node.simpleType) / 8)
+                (static_cast<std::uint64_t>(effective) + stringPrefixBits(data.type) / 8)
                 * 8;
             if(totalBits > inst.maxBits)
                 fail("string length exceeds the resource size limit", node.loc);
@@ -1132,7 +1148,7 @@ private:
                 str.append(effective - str.size(), '\0');
         }
 
-        switch(node.simpleType)
+        switch(data.type)
         {
             case SimpleType::PString:
                 if(str.size() > 255)
@@ -1239,22 +1255,24 @@ private:
                                yy::location loc)
     {
         const Node& node = inst.nodes[nodeId];
-        switch(node.kind)
+        switch(nodeKind(node))
         {
             case NodeKind::IntField:
             {
-                std::size_t width = static_cast<std::size_t>(forceInt(node.width));
+                const IntFieldData& data = intData(node);
+                std::size_t width = static_cast<std::size_t>(forceInt(data.width));
                 if(offset + nBits > width)
                     fail("peek crosses a field boundary", loc);
                 std::uint64_t value = static_cast<std::uint64_t>(
-                    static_cast<std::int64_t>(forceInt(node.value)));
+                    static_cast<std::int64_t>(forceInt(data.value)));
                 return (value >> (width - offset - nBits)) & mask(nBits);
             }
 
             case NodeKind::StringField:
             {
+                const StringFieldData& data = stringData(node);
                 std::string str = prepareString(nodeId);
-                unsigned prefix = stringPrefixBits(node.simpleType);
+                unsigned prefix = stringPrefixBits(data.type);
                 if(offset < prefix)
                 {
                     std::uint64_t len = str.size();
@@ -1325,7 +1343,7 @@ private:
     void emitNode(NodeId id)
     {
         const Node& node = inst.nodes[id];
-        switch(node.kind)
+        switch(nodeKind(node))
         {
             case NodeKind::Sequence:
             case NodeKind::Compound:
@@ -1348,10 +1366,11 @@ private:
 
             case NodeKind::IntField:
             {
-                std::int32_t width = forceInt(node.width);
+                const IntFieldData& data = intData(node);
+                std::int32_t width = forceInt(data.width);
                 if(width < 0 || width > 64)
                     fail("invalid integer width", node.loc);
-                std::int64_t value = forceInt(node.value);
+                std::int64_t value = forceInt(data.value);
                 writer.writeBits(static_cast<std::uint64_t>(value),
                                  static_cast<unsigned>(width));
                 break;
@@ -1359,10 +1378,11 @@ private:
 
             case NodeKind::StringField:
             {
+                const StringFieldData& data = stringData(node);
                 std::string str = prepareString(id);
-                if(node.simpleType == SimpleType::PString)
+                if(data.type == SimpleType::PString)
                     writer.writeBits(str.size(), 8);
-                else if(node.simpleType == SimpleType::WString)
+                else if(data.type == SimpleType::WString)
                     writer.writeBits(str.size(), 16);
                 for(unsigned char c : str)
                     writer.writeBits(c, 8);
@@ -1376,7 +1396,7 @@ private:
         const Node& n = inst.nodes[id];
         out << std::string(depth * 2, ' ');
         const char* kind = "?";
-        switch(n.kind)
+        switch(nodeKind(n))
         {
             case NodeKind::Sequence: kind = "sequence"; break;
             case NodeKind::IntField: kind = "int"; break;

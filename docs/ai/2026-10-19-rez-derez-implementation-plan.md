@@ -48,6 +48,7 @@ Status values:
 | Current plan Step 2a-i: formatting core + DeRez output printer | Done | `Rez/Format.{h,cc}` |
 | Current plan Step 2a-ii: `Rizz` source formatter | Postponed | Needs a lossless token/trivia layer |
 | Current plan Step 2b: decoder infrastructure and oracle | Done | Minimal scalar/fill/align decoder |
+| Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Planned | Restricted vertical slice only |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
@@ -527,6 +528,42 @@ production path.
 - The data-only path remains byte-identical.
 - Failure paths return `ok == false`; they do not produce partial typed output.
 
+### Step 2c: kind-specific Node payloads (done)
+
+**Status: Done (2026-10-19).**
+
+#### Goal
+
+Move the existing Rez layout tree to the target `Node` shape before adding
+holes: common layout fields inline in `Node`, kind-specific data in a payload
+variant.
+
+#### As built
+
+- `Node` now contains only the common layout fields:
+  `size`, `start`, `parent`, `childFirst`, `childCount`, `loc`, and
+  `payload`.
+- Added `NodePayload`, a `std::variant` of:
+  - `SequenceData`, `CompoundData`, `ArrayData`, `SwitchData`, `LabelData`;
+  - `IntFieldData`, `StringFieldData`;
+  - `FillData`, `AlignData`.
+- `Node` no longer stores `kind`, `simpleType`, `attrs`, `value`, or `width`
+  directly. `simpleType`, attributes, width, and value live only in the integer
+  and string field payloads.
+- `NodeKind nodeKind(const Node&)` derives the kind from the payload.
+- `Node` has no default constructor; every node is constructed with an
+  explicit payload.
+- Hole payloads are deliberately not added yet.
+- Existing Rez instantiation, peeking, emission, and dumping were migrated to
+  the payload representation without changing output.
+
+#### Validation
+
+- The full host suite passes 9/9.
+- Rez resource output is unchanged; `Issue250` and `SymbolicRegressions` still
+  pass.
+- DeRez data-only output and all Step 1/1b/2a/2b tests still pass.
+
 ### Step 3: special-case decoder (vertical slice)
 
 #### Goal
@@ -542,9 +579,9 @@ Everything outside the subset falls back to `data`.
 
 #### Representation
 
-Step 3 uses the kind-specific `Node` payload representation from the
-architecture: common layout fields are inline in `Node`, and
-`FieldsHoleData`/`ElementsHoleData` are payload alternatives in the same
+Step 3 uses the kind-specific `Node` payload representation delivered by Step
+2c: common layout fields are inline in `Node`, and
+`FieldsHoleData`/`ElementsHoleData` will be payload alternatives in the same
 `NodeArena`. It performs only the left-shrink path for fixed-size schemas.
 Right-shrink, `unify`, count-range search, and backtracking remain out of
 scope.
@@ -750,6 +787,13 @@ This keeps the solved Rez layout and the partial DeRez layout the same shape:
 the partial version has hole payloads, and completeness is an invariant that
 rejects remaining holes.
 
+### 2026-10-19: Step 2c implemented
+
+The existing Rez layout tree was migrated to the kind-specific payload `Node`
+shape ahead of holes. Common layout fields are inline in `Node`; `NodeKind` is
+derived from the payload; field-specific data lives only in the field
+payloads. No Hole payloads were added in this step.
+
 ### 2026-10-19: future typed-DeRez plan narrowed
 
 Earlier drafts proposed broad typed DeRez followed by incremental
@@ -770,6 +814,7 @@ The step split is:
 - Step 2a-i: shared formatting core and DeRez output printer;
 - Step 2a-ii: lossless `Rizz` source formatter (postponed);
 - Step 2b: decoder infrastructure and round-trip oracle;
+- Step 2c: kind-specific `Node` payloads;
 - Step 3: the restricted special-case decoder.
 
 ## Decisions and constraints
@@ -888,7 +933,7 @@ At the end of Milestone 1:
   existing HelloWorld application resource fork.
 - Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
 
-At the end of Step 2b:
+At the end of Step 2c:
 
 - `ctest` passes 9/9 (`RezUnitTests`, `RezFormatTests`,
   `RezDecompileTests`, `DeRezRoundTrip`, `DeRezStep1`, `Step1b`,
