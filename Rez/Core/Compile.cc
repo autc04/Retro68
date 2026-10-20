@@ -65,22 +65,6 @@ public:
         }
     }
 
-    bool read(std::size_t pos, unsigned nBits, std::uint64_t& out) const
-    {
-        if(nBits > 64 || pos + nBits > bits_)
-            return false;
-
-        std::uint64_t value = 0;
-        for(unsigned i = 0; i < nBits; ++i)
-        {
-            std::size_t p = pos + i;
-            unsigned b = (bytes_[p / 8] >> (7 - (p % 8))) & 1u;
-            value = (value << 1) | b;
-        }
-        out = value;
-        return true;
-    }
-
     std::size_t sizeBits() const { return bits_; }
     std::string data() const { return std::string(bytes_.begin(), bytes_.end()); }
 
@@ -1189,10 +1173,6 @@ private:
             fail("negative peek position", loc);
 
         std::uint64_t value = 0;
-        if(writer.read(static_cast<std::size_t>(pos), static_cast<unsigned>(nBits), value))
-            return static_cast<std::int32_t>(value);
-
-        // The requested bits have not been emitted yet. Read them symbolically.
         std::size_t remaining = static_cast<std::size_t>(nBits);
         std::size_t p = static_cast<std::size_t>(pos);
         while(remaining > 0)
