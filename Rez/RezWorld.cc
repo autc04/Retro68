@@ -1,126 +1,12 @@
 #include "RezWorld.h"
 
 #include <algorithm>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <utility>
 
 #include "Core/Compile.h"
+#include "Core/Eval.h"
 #include "Diagnostic.h"
-
-namespace
-{
-
-struct ConstantEvalFailure {};
-
-int constantInt(const Program& program, ExprId id, RezWorld& world);
-
-int applyBinary(BinOp op, int a, int b, RezWorld& world, yy::location loc)
-{
-    std::uint32_t ua = static_cast<std::uint32_t>(a);
-    std::uint32_t ub = static_cast<std::uint32_t>(b);
-
-    switch(op)
-    {
-        case BinOp::Xor: return static_cast<std::int32_t>(ua ^ ub);
-        case BinOp::Or:  return static_cast<std::int32_t>(ua | ub);
-        case BinOp::And: return static_cast<std::int32_t>(ua & ub);
-        case BinOp::Shl: return static_cast<std::int32_t>(ua << b);
-        case BinOp::Shr: return static_cast<std::int32_t>(ua >> b);
-        case BinOp::Eq:  return a == b;
-        case BinOp::Ne:  return a != b;
-        case BinOp::Lt:  return a < b;
-        case BinOp::Le:  return a <= b;
-        case BinOp::Gt:  return a > b;
-        case BinOp::Ge:  return a >= b;
-        case BinOp::Add: return static_cast<std::int32_t>(ua + ub);
-        case BinOp::Sub: return static_cast<std::int32_t>(ua - ub);
-        case BinOp::Mul: return static_cast<std::int32_t>(ua * ub);
-        case BinOp::Div:
-            if(b == 0)
-            {
-                world.problem(Diagnostic(Diagnostic::error,
-                                         "division by zero", loc));
-                return 0;
-            }
-            return a / b;
-        case BinOp::Mod:
-            if(b == 0)
-            {
-                world.problem(Diagnostic(Diagnostic::error,
-                                         "division by zero", loc));
-                return 0;
-            }
-            return a % b;
-        case BinOp::Concat:
-            break;
-    }
-
-    world.problem(Diagnostic(Diagnostic::error,
-                             "expected a constant integer expression", loc));
-    throw ConstantEvalFailure{};
-}
-
-int constantInt(const Program& program, ExprId id, RezWorld& world)
-{
-    const Expr& e = program.exprs[id];
-    switch(e.kind)
-    {
-        case ExprKind::IntLit:
-            return e.intValue;
-
-        case ExprKind::Binary:
-        {
-            int a = constantInt(program, e.args[0], world);
-            int b = constantInt(program, e.args[1], world);
-            return applyBinary(e.binOp, a, b, world, e.loc);
-        }
-
-        case ExprKind::Unary:
-        {
-            int a = constantInt(program, e.args[0], world);
-            return e.unOp == UnOp::Neg
-                       ? static_cast<std::int32_t>(-static_cast<std::uint32_t>(a))
-                       : static_cast<std::int32_t>(~static_cast<std::uint32_t>(a));
-        }
-
-        default:
-            world.problem(Diagnostic(Diagnostic::error,
-                                     "expected a constant expression", e.loc));
-            throw ConstantEvalFailure{};
-    }
-}
-
-std::string constantString(const Program& program, ExprId id,
-                           RezWorld& world)
-{
-    const Expr& e = program.exprs[id];
-    if(e.kind == ExprKind::StringLit)
-        return e.text;
-    if(e.kind == ExprKind::Binary && e.binOp == BinOp::Concat)
-        return constantString(program, e.args[0], world)
-             + constantString(program, e.args[1], world);
-    if(e.kind == ExprKind::ReadFile)
-    {
-        std::string filename = constantString(program, e.args[0], world);
-        std::ifstream in(filename, std::ios::binary);
-        if(!in)
-        {
-            world.problem(Diagnostic(Diagnostic::error,
-                                     "could not $$read file " + filename, e.loc));
-            throw ConstantEvalFailure{};
-        }
-        return std::string(std::istreambuf_iterator<char>(in),
-                           std::istreambuf_iterator<char>());
-    }
-
-    world.problem(Diagnostic(Diagnostic::error,
-                             "expected a constant string expression", e.loc));
-    throw ConstantEvalFailure{};
-}
-
-} // namespace
 
 RezWorld::RezWorld()
     : verboseFlag(false), hadErrors(false)
@@ -456,11 +342,14 @@ std::int32_t RezWorld::evaluateConstantInt(ExprId expr, yy::location loc)
 {
     try
     {
-        return constantInt(program, expr, *this);
+        EvalServices services;
+        ExprEvaluator evaluator(program, services);
+        Scope scope;
+        return toInt(evaluator.eval(expr, scope, 0), std::move(loc));
     }
-    catch(ConstantEvalFailure&)
+    catch(const EvalError& e)
     {
-        (void)loc;
+        problem(Diagnostic(Diagnostic::error, e.what(), e.location));
         return 0;
     }
 }
@@ -469,11 +358,17 @@ std::string RezWorld::evaluateConstantString(ExprId expr, yy::location loc)
 {
     try
     {
-        return constantString(program, expr, *this);
+        EvalServices services;
+        ExprEvaluator evaluator(program, services);
+        Scope scope;
+        Value value = evaluator.eval(expr, scope, 0);
+        if(!isString(value))
+            throw EvalError("expected a constant string expression", std::move(loc));
+        return asString(value);
     }
-    catch(ConstantEvalFailure&)
+    catch(const EvalError& e)
     {
-        (void)loc;
+        problem(Diagnostic(Diagnostic::error, e.what(), e.location));
         return "";
     }
 }

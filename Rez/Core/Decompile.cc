@@ -1,6 +1,7 @@
 #include "Core/Decompile.h"
 
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -8,52 +9,11 @@
 #include <variant>
 
 #include "Core/Compile.h"
+#include "Core/Eval.h"
 #include "Diagnostic.h"
 
 namespace
 {
-
-std::optional<std::int32_t> constantBinary(BinOp op, std::int32_t a,
-                                           std::int32_t b)
-{
-    std::uint32_t ua = static_cast<std::uint32_t>(a);
-    std::uint32_t ub = static_cast<std::uint32_t>(b);
-
-    switch(op)
-    {
-        case BinOp::Xor: return static_cast<std::int32_t>(ua ^ ub);
-        case BinOp::Or:  return static_cast<std::int32_t>(ua | ub);
-        case BinOp::And: return static_cast<std::int32_t>(ua & ub);
-        case BinOp::Shl:
-            if(b < 0 || b > 31)
-                return std::nullopt;
-            return static_cast<std::int32_t>(ua << b);
-        case BinOp::Shr:
-            if(b < 0 || b > 31)
-                return std::nullopt;
-            return static_cast<std::int32_t>(ua >> b);
-        case BinOp::Eq:  return a == b ? 1 : 0;
-        case BinOp::Ne:  return a != b ? 1 : 0;
-        case BinOp::Lt:  return a < b ? 1 : 0;
-        case BinOp::Le:  return a <= b ? 1 : 0;
-        case BinOp::Gt:  return a > b ? 1 : 0;
-        case BinOp::Ge:  return a >= b ? 1 : 0;
-        case BinOp::Add: return static_cast<std::int32_t>(ua + ub);
-        case BinOp::Sub: return static_cast<std::int32_t>(ua - ub);
-        case BinOp::Mul: return static_cast<std::int32_t>(ua * ub);
-        case BinOp::Div:
-            if(b == 0)
-                return std::nullopt;
-            return static_cast<std::int32_t>(a / b);
-        case BinOp::Mod:
-            if(b == 0)
-                return std::nullopt;
-            return static_cast<std::int32_t>(a % b);
-        case BinOp::Concat:
-            return std::nullopt;
-    }
-    return std::nullopt;
-}
 
 std::int32_t signExtend(std::uint64_t value, unsigned width)
 {
@@ -72,7 +32,9 @@ std::int32_t signExtend(std::uint64_t value, unsigned width)
 class Decoder
 {
 public:
-    explicit Decoder(DeRezContext& ctx) : ctx(ctx) {}
+    explicit Decoder(DeRezContext& ctx)
+        : ctx(ctx), services(makeServices()), evaluator(ctx.program, services)
+    {}
 
     bool decode(const TypeDefinition& type, DataCompound& compound)
     {
@@ -81,24 +43,24 @@ public:
 
 private:
     bool fail(std::string message, yy::location loc);
-    std::optional<std::int32_t> constantInt(ExprId id, int depth = 0) const;
-    std::optional<std::int32_t> namedValueInt(const SimpleField& field, ExprId id,
-                                              int depth = 0) const;
-    std::optional<unsigned> fieldWidth(const SimpleField& field) const;
-    std::string matchNamedValue(const SimpleField& field, std::uint64_t value,
-                                unsigned width) const;
+    EvalServices makeServices();
+    std::string matchNamedValue(const SimpleField& field, const Scope& scope,
+                                std::uint64_t value, unsigned width) const;
     ExprId addInt(std::int32_t value, yy::location loc);
     ExprId addString(std::string value, yy::location loc);
     ExprId addIdentifier(std::string name, yy::location loc);
     void addValueItem(DataCompound& compound, ExprId expr, yy::location loc);
     void addCompoundItem(DataCompound& compound, DataId data,
                          yy::location loc);
-    bool decodeSimple(const SimpleField& field, DataCompound& compound);
+    bool decodeSimple(const SimpleField& field, const Scope& scope,
+                      DataCompound& compound);
     bool decodeCompound(const SimpleField& field, DataCompound& compound);
-    bool decodeFill(const FillField& field);
+    bool decodeFill(const FillField& field, const Scope& scope);
     bool decodeFields(const FieldRange& fields, DataCompound& compound);
 
     DeRezContext& ctx;
+    EvalServices services;
+    ExprEvaluator evaluator;
 };
 
 bool Decoder::fail(std::string message, yy::location loc)
@@ -116,83 +78,48 @@ bool Decoder::fail(std::string message, yy::location loc)
     return false;
 }
 
-std::optional<std::int32_t> Decoder::constantInt(ExprId id, int depth) const
+EvalServices Decoder::makeServices()
 {
-    if(!id.valid() || depth > 64)
-        return std::nullopt;
+    EvalServices result;
 
-    const Expr& e = ctx.program.exprs[id];
-    switch(e.kind)
+    result.label = [this](const std::string& name,
+                          const std::vector<std::int32_t>& path)
+        -> std::optional<std::int32_t>
     {
-        case ExprKind::IntLit:
-            return e.intValue;
-
-        case ExprKind::Unary:
-        {
-            auto value = constantInt(e.args[0], depth + 1);
-            if(!value)
-                return std::nullopt;
-            if(e.unOp == UnOp::Neg)
-                return static_cast<std::int32_t>(
-                    -static_cast<std::uint32_t>(*value));
-            return static_cast<std::int32_t>(
-                ~static_cast<std::uint32_t>(*value));
-        }
-
-        default:
+        auto it = ctx.labels.find(std::make_pair(name, path));
+        if(it == ctx.labels.end())
             return std::nullopt;
-    }
-}
+        return static_cast<std::int32_t>(it->second);
+    };
 
-std::optional<std::int32_t> Decoder::namedValueInt(const SimpleField& field,
-                                                   ExprId id, int depth) const
-{
-    if(!id.valid() || depth > 64)
-        return std::nullopt;
-
-    const Expr& e = ctx.program.exprs[id];
-    switch(e.kind)
+    result.count = [this](const std::string& name,
+                          const std::vector<std::int32_t>& path)
+        -> std::optional<std::int32_t>
     {
-        case ExprKind::IntLit:
-            return e.intValue;
-
-        case ExprKind::Unary:
-        {
-            auto value = namedValueInt(field, e.args[0], depth + 1);
-            if(!value)
-                return std::nullopt;
-            if(e.unOp == UnOp::Neg)
-                return static_cast<std::int32_t>(
-                    -static_cast<std::uint32_t>(*value));
-            return static_cast<std::int32_t>(
-                ~static_cast<std::uint32_t>(*value));
-        }
-
-        case ExprKind::Binary:
-        {
-            auto a = namedValueInt(field, e.args[0], depth + 1);
-            auto b = namedValueInt(field, e.args[1], depth + 1);
-            if(!a || !b)
-                return std::nullopt;
-            return constantBinary(e.binOp, *a, *b);
-        }
-
-        case ExprKind::Identifier:
-        {
-            if(!e.args.empty())
-                return std::nullopt;
-            for(const auto& named : field.namedValues)
-                if(named.first == e.text)
-                    return namedValueInt(field, named.second, depth + 1);
+        auto it = ctx.counts.find(std::make_pair(name, path));
+        if(it == ctx.counts.end() || !it->second)
             return std::nullopt;
-        }
+        return static_cast<std::int32_t>(*it->second);
+    };
 
-        default:
-            return std::nullopt;
-    }
+    result.peek = [this](std::int64_t position, std::int32_t width,
+                         const yy::location& loc) -> std::int32_t
+    {
+        if(position < 0 || width < 0 || width > 32)
+            throw EvalError("invalid peek", loc);
+
+        std::uint64_t value = 0;
+        if(!ctx.reader.peekBits(static_cast<std::size_t>(position),
+                                static_cast<unsigned>(width), value))
+            throw EvalError("peek outside the resource", loc);
+        return static_cast<std::int32_t>(value);
+    };
+
+    return result;
 }
 
 std::string Decoder::matchNamedValue(const SimpleField& field,
+                                     const Scope& scope,
                                      std::uint64_t value,
                                      unsigned width) const
 {
@@ -206,37 +133,21 @@ std::string Decoder::matchNamedValue(const SimpleField& field,
 
     for(const auto& named : field.namedValues)
     {
-        auto namedValue = namedValueInt(field, named.second, 0);
-        if(namedValue
-           && (static_cast<std::uint32_t>(*namedValue) & mask) == bits)
-            return named.first;
+        try
+        {
+            Value namedValue = evaluator.eval(named.second, scope, 0);
+            if(isInt(namedValue)
+               && (static_cast<std::uint32_t>(asInt(namedValue)) & mask) == bits)
+                return named.first;
+        }
+        catch(const EvalError&)
+        {
+            // A named value that is not a constant cannot match.
+        }
     }
     return {};
 }
 
-std::optional<unsigned> Decoder::fieldWidth(const SimpleField& field) const
-{
-    switch(field.type)
-    {
-        case SimpleType::Boolean: return 1;
-        case SimpleType::Byte:    return 8;
-        case SimpleType::Char:    return 8;
-        case SimpleType::Integer: return 16;
-        case SimpleType::LongInt: return 32;
-        case SimpleType::BitString:
-        {
-            if(!field.width.valid())
-                return std::nullopt;
-            // The expression core represents values as 32-bit integers.
-            auto width = constantInt(field.width);
-            if(!width || *width < 0 || *width > 32)
-                return std::nullopt;
-            return static_cast<unsigned>(*width);
-        }
-        default:
-            return std::nullopt;
-    }
-}
 
 ExprId Decoder::addInt(std::int32_t value, yy::location loc)
 {
@@ -293,7 +204,8 @@ void Decoder::addCompoundItem(DataCompound& compound, DataId data,
     compound.tokens.push_back(std::move(token));
 }
 
-bool Decoder::decodeSimple(const SimpleField& field, DataCompound& compound)
+bool Decoder::decodeSimple(const SimpleField& field, const Scope& scope,
+                           DataCompound& compound)
 {
     if(field.type == SimpleType::String
        || field.type == SimpleType::PString
@@ -305,7 +217,7 @@ bool Decoder::decodeSimple(const SimpleField& field, DataCompound& compound)
     if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
         return decodeCompound(field, compound);
 
-    auto width = fieldWidth(field);
+    auto width = fieldWidth(ctx.program, field, scope, &services);
     if(!width)
         return fail("field type is not supported by the Step 3 decoder",
                     field.loc);
@@ -338,7 +250,7 @@ bool Decoder::decodeSimple(const SimpleField& field, DataCompound& compound)
     else
         decoded = signExtend(value, *width);
 
-    std::string name = matchNamedValue(field, value, *width);
+    std::string name = matchNamedValue(field, scope, value, *width);
     if(!name.empty())
         addValueItem(compound, addIdentifier(std::move(name), field.loc),
                      field.loc);
@@ -377,7 +289,7 @@ bool Decoder::decodeCompound(const SimpleField& field, DataCompound& compound)
     return true;
 }
 
-bool Decoder::decodeFill(const FillField& field)
+bool Decoder::decodeFill(const FillField& field, const Scope& scope)
 {
     int unit = static_cast<int>(field.unit);
     if(unit <= 0)
@@ -390,12 +302,7 @@ bool Decoder::decodeFill(const FillField& field)
 
     std::int32_t count = 1;
     if(field.count.valid())
-    {
-        auto value = constantInt(field.count);
-        if(!value)
-            return fail("fill count is not a constant expression", field.loc);
-        count = *value;
-    }
+        count = toInt(evaluator.eval(field.count, scope, 0), field.loc);
 
     if(count < 0)
         return fail("negative fill count", field.loc);
@@ -413,9 +320,14 @@ bool Decoder::decodeFields(const FieldRange& fields, DataCompound& compound)
         FieldId id = ctx.program.fieldAt(fields, i);
         const Field& field = ctx.program.field(id);
 
+        Scope scope;
+        scope.field = id;
+        scope.path = ctx.path;
+        scope.indices = ctx.indices;
+
         if(auto simple = std::get_if<SimpleField>(&field))
         {
-            if(!decodeSimple(*simple, compound))
+            if(!decodeSimple(*simple, scope, compound))
                 return false;
         }
         else if(auto label = std::get_if<LabelField>(&field))
@@ -425,7 +337,7 @@ bool Decoder::decodeFields(const FieldRange& fields, DataCompound& compound)
         }
         else if(auto fill = std::get_if<FillField>(&field))
         {
-            if(!decodeFill(*fill))
+            if(!decodeFill(*fill, scope))
                 return false;
         }
         else if(auto array = std::get_if<ArrayField>(&field))
@@ -536,7 +448,18 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
     Decoder decoder(ctx);
     DataCompound compound;
 
-    if(!decoder.decode(type, compound))
+    bool decoded = false;
+    try
+    {
+        decoded = decoder.decode(type, compound);
+    }
+    catch(const std::exception& e)
+    {
+        result.error = e.what();
+        return result;
+    }
+
+    if(!decoded)
     {
         result.error = ctx.error.empty() ? "decoder failed" : ctx.error;
         return result;

@@ -1,13 +1,11 @@
 #include "Core/Compile.h"
 
+#include "Core/Eval.h"
 #include "Core/Model.h"
 
 #include <algorithm>
 #include <cassert>
-#include <cctype>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -75,11 +73,11 @@ private:
 // Shared error/diagnostic state
 // ---------------------------------------------------------------------------
 
-struct CycleError : EvalError
+struct CycleError : UnknownValue
 {
     CycleError(std::string message, yy::location loc,
                std::vector<SymId> cycleSyms)
-        : EvalError(std::move(message), std::move(loc)),
+        : UnknownValue(std::move(message), std::move(loc)),
           cycle(std::move(cycleSyms))
     {}
 
@@ -103,20 +101,6 @@ struct Context
 [[noreturn]] void fail(std::string message, yy::location loc)
 {
     throw EvalError(std::move(message), std::move(loc));
-}
-
-std::int32_t toInt(const Value& v, yy::location loc)
-{
-    if(!isInt(v))
-        fail("expected an integer", std::move(loc));
-    return asInt(v);
-}
-
-const std::string& toString(const Value& v, yy::location loc)
-{
-    if(!isString(v))
-        fail("expected a string", std::move(loc));
-    return asString(v);
 }
 
 NodePayload emptyNodePayload(NodeKind kind, yy::location loc)
@@ -420,20 +404,16 @@ NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
                 fail("compound value where an integer was expected", item->loc);
 
             SymId width = noSym;
-            switch(f.type)
+            if(f.type == SimpleType::BitString)
             {
-                case SimpleType::Boolean:  width = constantInt(1, f.loc); break;
-                case SimpleType::Byte:     width = constantInt(8, f.loc); break;
-                case SimpleType::Integer:  width = constantInt(16, f.loc); break;
-                case SimpleType::LongInt:  width = constantInt(32, f.loc); break;
-                case SimpleType::BitString:
-                    if(!f.width.valid())
-                        fail("bitstring without a length", f.loc);
-                    width = evalSym(f.width, scope, f.loc);
-                    break;
-                default:
-                    fail("unsupported simple field type", f.loc);
+                if(!f.width.valid())
+                    fail("bitstring without a length", f.loc);
+                width = evalSym(f.width, scope, f.loc);
             }
+            else if(auto bits = staticWidth(f.type))
+                width = constantInt(static_cast<std::int32_t>(*bits), f.loc);
+            else
+                fail("unsupported simple field type", f.loc);
 
             Node node{IntFieldData{f.type, f.attrs, width,
                                    evalSym(valueExpr, scope, f.loc)}};
@@ -446,24 +426,9 @@ NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
 
 ExprId Compiler::resolveNamedValue(ExprId expr, ScopeId scope, int depth)
 {
-    if(depth > 64)
-        fail("recursive named value", inst.expr(expr).loc);
-
-    const Expr& e = inst.expr(expr);
-    if(e.kind != ExprKind::Identifier || !e.args.empty())
-        return expr;
-
     const Scope& s = inst.scopes[scope];
-    if(!s.field.valid())
-        return expr;
-    if(!std::holds_alternative<SimpleField>(inst.field(s.field)))
-        return expr;
-
-    const SimpleField& field = std::get<SimpleField>(inst.field(s.field));
-    for(const auto& named : field.namedValues)
-        if(named.first == e.text)
-            return resolveNamedValue(named.second, scope, depth + 1);
-    return expr;
+    const Field* field = s.field.valid() ? &inst.field(s.field) : nullptr;
+    return ::resolveNamedValue(*inst.program, field, expr, depth);
 }
 
 std::vector<ExprId> Compiler::compoundComponents(DataId compound, yy::location loc)
@@ -669,7 +634,7 @@ class Evaluator
 {
 public:
     Evaluator(ResourceInstance& inst, Context& ctx)
-        : inst(inst), ctx(ctx)
+        : inst(inst), ctx(ctx), services(makeServices())
     {}
 
     std::size_t forceRootSize();
@@ -687,14 +652,11 @@ private:
         return toInt(force(id), inst.syms[id].loc);
     }
     Value compute(SymId id);
-    Value applyBinary(BinOp op, Value a, Value b, yy::location loc);
 
     // --- expressions ---
 
-    Value evalExpr(ExprId id, ScopeId scope, int depth);
-    Value evalIdentifier(const Expr& e, ScopeId scope, int depth);
-    std::int32_t evalCountOf(const Expr& e, ScopeId scope, int depth);
-    std::int32_t lookupArrayIndex(const std::string& name, ScopeId scope) const;
+    EvalServices makeServices();
+    Value evalExpression(ExprId id, ScopeId scope);
 
     // --- positions and sizes ---
 
@@ -731,6 +693,7 @@ private:
 
     ResourceInstance& inst;
     Context& ctx;
+    EvalServices services;
     BitWriter writer;
     std::vector<SymId> stack;
     std::map<NodeId, bool> stringFallback;
@@ -851,18 +814,13 @@ Value Evaluator::compute(SymId id)
                 return c.value;
 
             else if constexpr(std::is_same_v<T, CEvalExpr>)
-                return evalExpr(c.expr, c.scope, 0);
+                return evalExpression(c.expr, c.scope);
 
             else if constexpr(std::is_same_v<T, CBinary>)
                 return applyBinary(c.op, force(c.a), force(c.b), sym.loc);
 
             else if constexpr(std::is_same_v<T, CUnary>)
-            {
-                std::int32_t v = toInt(force(c.a), sym.loc);
-                if(c.op == UnOp::Neg)
-                    return Value{static_cast<std::int32_t>(-static_cast<std::uint32_t>(v))};
-                return Value{static_cast<std::int32_t>(~static_cast<std::uint32_t>(v))};
-            }
+                return applyUnary(c.op, force(c.a), sym.loc);
 
             else if constexpr(std::is_same_v<T, CStart>)
                 return Value{static_cast<std::int32_t>(computeStart(c.node))};
@@ -922,190 +880,43 @@ Value Evaluator::compute(SymId id)
         sym.comp);
 }
 
-Value Evaluator::applyBinary(BinOp op, Value a, Value b, yy::location loc)
+EvalServices Evaluator::makeServices()
 {
-    if(op == BinOp::Concat)
-        return Value{toString(a, loc) + toString(b, loc)};
+    EvalServices result;
 
-    std::int32_t x = toInt(a, loc);
-    std::int32_t y = toInt(b, loc);
-    std::uint32_t ux = static_cast<std::uint32_t>(x);
-    std::uint32_t uy = static_cast<std::uint32_t>(y);
-
-    switch(op)
+    result.label = [this](const std::string& name,
+                          const std::vector<std::int32_t>& path)
+        -> std::optional<std::int32_t>
     {
-        case BinOp::Xor: return Value{static_cast<std::int32_t>(ux ^ uy)};
-        case BinOp::Or:  return Value{static_cast<std::int32_t>(ux | uy)};
-        case BinOp::And: return Value{static_cast<std::int32_t>(ux & uy)};
-        case BinOp::Shl:
-            if(y < 0 || y > 31)
-                fail("shift count out of range", loc);
-            return Value{static_cast<std::int32_t>(ux << y)};
-        case BinOp::Shr:
-            if(y < 0 || y > 31)
-                fail("shift count out of range", loc);
-            return Value{static_cast<std::int32_t>(ux >> y)};
-        case BinOp::Eq:  return Value{x == y ? 1 : 0};
-        case BinOp::Ne:  return Value{x != y ? 1 : 0};
-        case BinOp::Lt:  return Value{x < y ? 1 : 0};
-        case BinOp::Le:  return Value{x <= y ? 1 : 0};
-        case BinOp::Gt:  return Value{x > y ? 1 : 0};
-        case BinOp::Ge:  return Value{x >= y ? 1 : 0};
-        case BinOp::Add: return Value{static_cast<std::int32_t>(ux + uy)};
-        case BinOp::Sub: return Value{static_cast<std::int32_t>(ux - uy)};
-        case BinOp::Mul: return Value{static_cast<std::int32_t>(ux * uy)};
-        case BinOp::Div:
-            if(y == 0)
-                fail("division by zero", loc);
-            return Value{static_cast<std::int32_t>(x / y)};
-        case BinOp::Mod:
-            if(y == 0)
-                fail("division by zero", loc);
-            return Value{static_cast<std::int32_t>(x % y)};
-        case BinOp::Concat:
-            break;
-    }
-    fail("invalid binary operation", loc);
+        auto it = inst.labels.find(std::make_pair(name, path));
+        if(it == inst.labels.end())
+            return std::nullopt;
+        return static_cast<std::int32_t>(startOf(it->second));
+    };
+
+    result.count = [this](const std::string& name,
+                          const std::vector<std::int32_t>& path)
+        -> std::optional<std::int32_t>
+    {
+        auto it = inst.counts.find(std::make_pair(name, path));
+        if(it == inst.counts.end())
+            return std::nullopt;
+        return static_cast<std::int32_t>(it->second);
+    };
+
+    result.peek = [this](std::int64_t pos, std::int32_t width,
+                         const yy::location& loc) -> std::int32_t
+    {
+        return readBits(pos, width, loc);
+    };
+
+    return result;
 }
 
-Value Evaluator::evalExpr(ExprId id, ScopeId scope, int depth)
+Value Evaluator::evalExpression(ExprId id, ScopeId scope)
 {
-    if(depth > 256)
-        fail("expression nesting too deep", inst.expr(id).loc);
-
-    const Expr& e = inst.expr(id);
-    switch(e.kind)
-    {
-        case ExprKind::IntLit:
-            return Value{e.intValue};
-
-        case ExprKind::StringLit:
-            return Value{e.text};
-
-        case ExprKind::Compound:
-            fail("compound value used as a scalar", e.loc);
-
-        case ExprKind::Binary:
-        {
-            Value a = evalExpr(e.args[0], scope, depth + 1);
-            Value b = evalExpr(e.args[1], scope, depth + 1);
-            return applyBinary(e.binOp, std::move(a), std::move(b), e.loc);
-        }
-
-        case ExprKind::Unary:
-        {
-            std::int32_t v = toInt(evalExpr(e.args[0], scope, depth + 1), e.loc);
-            if(e.unOp == UnOp::Neg)
-                return Value{static_cast<std::int32_t>(-static_cast<std::uint32_t>(v))};
-            return Value{static_cast<std::int32_t>(~static_cast<std::uint32_t>(v))};
-        }
-
-        case ExprKind::Identifier:
-            return evalIdentifier(e, scope, depth);
-
-        case ExprKind::CountOf:
-            return Value{evalCountOf(e, scope, depth)};
-
-        case ExprKind::ArrayIndex:
-            return Value{lookupArrayIndex(e.text, scope)};
-
-        case ExprKind::Peek:
-        {
-            std::int32_t address = toInt(evalExpr(e.args[0], scope, depth + 1), e.loc);
-            std::int32_t offset = toInt(evalExpr(e.args[1], scope, depth + 1), e.loc);
-            std::int32_t width = toInt(evalExpr(e.args[2], scope, depth + 1), e.loc);
-            return Value{readBits(static_cast<std::int64_t>(address) + offset,
-                                  width, e.loc)};
-        }
-
-        case ExprKind::ReadFile:
-        {
-            std::string filename = toString(evalExpr(e.args[0], scope, depth + 1), e.loc);
-            std::ifstream in(filename, std::ios::binary);
-            if(!in)
-                fail("could not $$read file " + filename, e.loc);
-            return Value{std::string(std::istreambuf_iterator<char>(in),
-                                     std::istreambuf_iterator<char>())};
-        }
-
-        case ExprKind::PackedSize:
-            fail("$$PackedSize is only supported when decompiling", e.loc);
-    }
-    fail("unsupported expression", e.loc);
-}
-
-Value Evaluator::evalIdentifier(const Expr& e, ScopeId scope, int depth)
-{
-    // A field-local named value shadows a label of the same name.
-    if(e.args.empty())
-    {
-        const Scope& s = inst.scopes[scope];
-        if(s.field.valid()
-           && std::holds_alternative<SimpleField>(inst.field(s.field)))
-        {
-            const SimpleField& field = std::get<SimpleField>(inst.field(s.field));
-            for(const auto& named : field.namedValues)
-                if(named.first == e.text)
-                    return evalExpr(named.second, scope, depth + 1);
-        }
-    }
-
-    std::vector<std::int32_t> subscripts;
-    if(e.args.empty())
-        subscripts = inst.scopes[scope].path;
-    else
-        for(ExprId arg : e.args)
-            subscripts.push_back(toInt(evalExpr(arg, scope, depth + 1), e.loc));
-
-    // Exact match, then walk out of enclosing arrays.
-    std::vector<std::int32_t> key = subscripts;
-    for(;;)
-    {
-        auto it = inst.labels.find(std::make_pair(e.text, key));
-        if(it != inst.labels.end())
-            return Value{static_cast<std::int32_t>(startOf(it->second))};
-
-        if(e.args.empty() && !key.empty())
-        {
-            key.pop_back();
-            continue;
-        }
-        break;
-    }
-
-    fail("label \"" + e.text + "\" is not defined", e.loc);
-}
-
-std::int32_t Evaluator::evalCountOf(const Expr& e, ScopeId scope, int depth)
-{
-    std::vector<std::int32_t> subscripts;
-    if(e.args.empty())
-        subscripts = inst.scopes[scope].path;
-    else
-        for(ExprId arg : e.args)
-            subscripts.push_back(toInt(evalExpr(arg, scope, depth + 1), e.loc));
-
-    std::vector<std::int32_t> key = subscripts;
-    for(;;)
-    {
-        auto it = inst.counts.find(std::make_pair(e.text, key));
-        if(it != inst.counts.end())
-            return static_cast<std::int32_t>(it->second);
-
-        if(key.empty())
-            break;
-        key.pop_back();
-    }
-
-    fail("unknown array \"" + e.text + "\"", e.loc);
-}
-
-std::int32_t Evaluator::lookupArrayIndex(const std::string& name,
-                                         ScopeId scope) const
-{
-    const Scope& s = inst.scopes[scope];
-    auto it = s.indices.find(name);
-    return it == s.indices.end() ? 0 : it->second;
+    ExprEvaluator evaluator(*inst.program, services);
+    return evaluator.eval(id, inst.scopes[scope], 0);
 }
 
 // start(node) = start(parent) + sum of sizes of preceding siblings.

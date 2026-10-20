@@ -50,6 +50,7 @@ Status values:
 | Current plan Step 2b: decoder infrastructure and oracle | Done | Minimal scalar/fill/align decoder |
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
+| Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -251,7 +252,7 @@ steps:
 
 ## Current plan
 
-The current plan is complete: Steps 1-3 are implemented. Step 2a was split;
+The current plan is complete: Steps 1-4 are implemented. Step 2a was split;
 2a-i is done and 2a-ii (`Rizz`) is postponed.
 
 ### Step 1: type-file environment and DeRez mode
@@ -661,7 +662,64 @@ Anything outside the supported subset emits `data`.
   it to the same text.
 - `RezDecompileTests` covers point/rect, named values, sign extension,
   constant-width bitstrings, string rejection, and typed output.
-- The full host suite passes 10/10.
+- The full host suite passed 10/10 at this point.
+
+### Step 4: shared expression evaluator
+
+**Status: Done (2026-10-20).**
+
+#### Goal
+
+Replace the duplicated expression walkers and constant folders with one
+`ExprEvaluator`, and move Rez and DeRez onto it.
+
+#### Work
+
+- Add `Rez/Core/Eval.{h,cc}` with:
+  - `ExprEvaluator` over `Program`, `ExprId`, and `Scope`;
+  - `EvalServices` providers for labels, array counts, and peeks;
+  - `UnknownValue` distinct from `EvalError`;
+  - shared `applyBinary`, `applyUnary`, `toInt`, `toString`, `literalInt`,
+    `resolveNamedValue`, `staticWidth`, and `fieldWidth`.
+- Compile: `Evaluator` keeps the symbolic graph but delegates expression
+  walking, binary/unary operations, named-value resolution, and peeks to the
+  shared evaluator.
+- Decompile: replace `constantInt`, `namedValueInt`, `constantBinary`, and
+  `fieldWidth` with the shared evaluator; supply label/count/peek providers
+  from `DeRezContext`.
+- RezWorld: use the shared evaluator with no providers for resource-spec
+  constant folding.
+- Format: use the shared literal folder and width helper.
+- Add focused evaluator tests and keep the existing suites passing.
+
+#### As built
+
+- Added `Core/Eval.{h,cc}`. `ExprEvaluator::eval` implements the full `ExprKind`
+  walk; `EvalServices` supplies label, count, and peek bindings. Field-local
+  named values and array indices are read from `Program` and `Scope`.
+- `UnknownValue` derives from `EvalError`. `CycleError` now derives from
+  `UnknownValue`, so a cycle is explicitly an unknown, not an invalid value.
+- `Compile.cc` keeps the symbolic graph (`force`, `compute`, node sizes) but
+  `CEvalExpr` calls the shared evaluator, `CBinary` calls `applyBinary`, and
+  `CUnary` calls `applyUnary`. Its providers resolve labels through `startOf`,
+  counts through array nodes, and peeks through the symbolic bit reader.
+- `Decompile.cc` no longer has `constantInt`, `namedValueInt`,
+  `constantBinary`, or its own width mapping. It evaluates widths, fill counts,
+  and named values through the shared evaluator and supplies providers from
+  `DeRezContext`; peeks read `BitReader` directly.
+- `RezWorld` resource-spec folding uses the shared evaluator with no
+  providers; an unknown or invalid constant becomes a diagnostic there.
+- Consequence: DeRez now accepts any evaluable constant width or fill count,
+  not just a literal. The fixed-size requirement is unchanged.
+- Added `EvalTests` covering arithmetic/concatenation, named values, label,
+  count, peek, literal folding, and width helpers.
+
+#### Validation
+
+- `RezEvalTests` passes.
+- The full host suite passes 11/11.
+- `DeRezStep3`, `SymbolicRegressions`, `Issue250`, and the RIncludes parse
+  test are unchanged.
 
 ## Test strategy
 
@@ -837,7 +895,7 @@ if they change.
 
 1. **Scope**: shared core plus a minimal DeRez. Milestone 0 (data-only DeRez)
    and Milestone 1 (symbolic Rez core) are done. The current plan covers only
-   Steps 1–3.
+   Steps 1–4.
 2. **Compatibility target**: our own corpus for now — universal RIncludes,
    `Samples/**/*.r`, `LaunchAPPL/Server/*.r`, `libretro/*.r`. Full language
    coverage is later.
@@ -949,12 +1007,14 @@ At the end of Milestone 1:
   existing HelloWorld application resource fork.
 - Issue #250 `FONT` compiles to the Apple-verified `Offset = 192`.
 
-At the end of Step 3:
+At the end of Step 4:
 
-- `ctest` passes 10/10 (`RezUnitTests`, `RezFormatTests`,
-  `RezDecompileTests`, `DeRezRoundTrip`, `DeRezStep1`, `Step1b`,
-  `DeRezStep3`, `RIncludesParse`, `Issue250`, `SymbolicRegressions`).
+- `ctest` passes 11/11 (`RezUnitTests`, `RezFormatTests`,
+  `RezDecompileTests`, `RezEvalTests`, `DeRezRoundTrip`, `DeRezStep1`,
+  `Step1b`, `DeRezStep3`, `RIncludesParse`, `Issue250`,
+  `SymbolicRegressions`).
 - Universal RIncludes parse 80/80; `SIOW.r` is exempt by design.
 - Step 3 emits typed resources for the fixed-size subset and falls back to
   `data` for everything else.
+- Rez and DeRez evaluate expressions through one `ExprEvaluator`.
 - Step 2a-ii (`Rizz`) remains postponed.

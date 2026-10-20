@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "Core/Eval.h"
 #include "ResourceFork.h"
 
 namespace
@@ -233,57 +234,6 @@ std::string resourceSpec(const Resource& resource, const char* keyword)
     return spec;
 }
 
-std::optional<std::int32_t> literalInt(const Program& program, ExprId id,
-                                       int depth = 0)
-{
-    if(!id.valid() || depth > 64)
-        return std::nullopt;
-
-    const Expr& e = program.exprs[id];
-    switch(e.kind)
-    {
-        case ExprKind::IntLit:
-            return e.intValue;
-
-        case ExprKind::Unary:
-        {
-            auto value = literalInt(program, e.args[0], depth + 1);
-            if(!value)
-                return std::nullopt;
-            if(e.unOp == UnOp::Neg)
-                return static_cast<std::int32_t>(
-                    -static_cast<std::uint32_t>(*value));
-            return static_cast<std::int32_t>(
-                ~static_cast<std::uint32_t>(*value));
-        }
-
-        default:
-            return std::nullopt;
-    }
-}
-
-unsigned scalarWidth(const Program& program, const SimpleField& field)
-{
-    switch(field.type)
-    {
-        case SimpleType::Boolean: return 1;
-        case SimpleType::Byte:    return 8;
-        case SimpleType::Char:    return 8;
-        case SimpleType::Integer: return 16;
-        case SimpleType::LongInt: return 32;
-        case SimpleType::BitString:
-        {
-            auto width = literalInt(program, field.width);
-            if(width && *width >= 0 && *width <= 32)
-                return static_cast<unsigned>(*width);
-            break;
-        }
-        default:
-            break;
-    }
-    throw std::logic_error("unsupported width in typed resource");
-}
-
 std::uint32_t maskBits(unsigned width)
 {
     return width >= 32 ? std::uint32_t{0xFFFFFFFFu}
@@ -366,7 +316,8 @@ DocId bracedList(DocArena& arena, const std::vector<DocId>& items)
 }
 
 DocId formatSimpleItem(const Program& program, const SimpleField& field,
-                       const DataItem& item, DocArena& arena)
+                       const Scope& scope, const DataItem& item,
+                       DocArena& arena)
 {
     if(field.type == SimpleType::Char)
     {
@@ -407,8 +358,11 @@ DocId formatSimpleItem(const Program& program, const SimpleField& field,
     if(e.kind != ExprKind::IntLit)
         throw std::logic_error("expected an integer value");
 
+    auto width = fieldWidth(program, field, scope);
+    if(!width)
+        throw std::logic_error("unsupported width in typed resource");
     return text(arena, formatIntegerValue(field.type, field.attrs, e.intValue,
-                                          scalarWidth(program, field)));
+                                          *width));
 }
 
 const DataItem& nextItem(const DataCompound& compound, std::size_t& pos,
@@ -666,14 +620,19 @@ std::string formatTypedResource(const Program& program,
 
     for(std::uint32_t i = 0; i < type.fields.count; ++i)
     {
-        const Field& field = program.field(program.fieldAt(type.fields, i));
+        FieldId fieldId = program.fieldAt(type.fields, i);
+        const Field& field = program.field(fieldId);
         if(auto simple = std::get_if<SimpleField>(&field))
         {
             if(simple->value.valid())
                 continue;
             const DataItem& item = nextItem(
                 compound, pos, "typed resource is missing a value");
-            items.push_back(formatSimpleItem(program, *simple, item, arena));
+
+            Scope scope;
+            scope.field = fieldId;
+            items.push_back(
+                formatSimpleItem(program, *simple, scope, item, arena));
         }
         else if(std::holds_alternative<LabelField>(field)
              || std::holds_alternative<FillField>(field))

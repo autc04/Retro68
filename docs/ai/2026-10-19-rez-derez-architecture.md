@@ -406,6 +406,59 @@ Evaluation failures are exceptions (`EvalError`, `CycleError`) at the core
 boundary; drivers convert them into diagnostics and either abort the resource
 or fall back to `data`.
 
+### Expression evaluation
+
+There is one expression evaluator for the whole toolchain, in
+`Rez/Core/Eval.{h,cc}`. It walks the shared `Expr` tree and returns a `Value`
+(integer or string). It knows nothing about layouts, data trees, or bit
+readers; those enter through providers.
+
+```cpp
+struct EvalServices {
+    // Exact lookups; the evaluator handles walking out of enclosing arrays.
+    std::function<std::optional<std::int32_t>(
+        const std::string& name, const std::vector<std::int32_t>& path)> label;
+    std::function<std::optional<std::int32_t>(
+        const std::string& name, const std::vector<std::int32_t>& path)> count;
+    // Read width bits at an absolute bit position.
+    std::function<std::int32_t(std::int64_t position, std::int32_t width)> peek;
+};
+
+Value ExprEvaluator::eval(ExprId, const Scope&);
+```
+
+- Field-local named values and array indices come directly from `Scope` and
+  `Program`.
+- Labels, array counts, and peeks come from the caller's providers.
+- Constant folding (`literalInt`), `applyBinary`, `applyUnary`, `toInt`, and
+  `toString` are shared by every consumer.
+- Outcomes are three-valued:
+  - **known**: a `Value`;
+  - **unknown**: `UnknownValue`, meaning the current bindings do not determine
+    the expression (including cycles);
+  - **invalid**: `EvalError`, meaning the expression or its use is definitely
+    wrong.
+- Consumers choose the unknown policy:
+  - Rez: an unknown value in a required position is an error; `CycleError` is
+    an `UnknownValue`.
+  - DeRez: an unknown value means this decode attempt cannot proceed; the
+    decoder may try another binding or fall back to `data`.
+  - Parse-time constant folding in `RezWorld` uses the same evaluator with no
+    providers and treats any unknown as invalid.
+- Providers:
+  - Rez labels resolve through the layout/symbol graph (`startOf`), counts
+    through array nodes, and peeks through the symbolic bit reader.
+  - DeRez labels resolve to already-recorded positions, counts to decoded
+    array counts, and peeks read the complete resource buffer directly. A
+    DeRez peek never needs a partial layout: the bytes already exist. Only an
+    unknown address/offset/width produces `UnknownValue`.
+- Search policy is separate. It decides which unknown structural quantities to
+  bind (array ends, switch cases, `$$CountOf` equations), in what order, and
+  when to backtrack or fall back. The evaluator only answers what a given set
+  of bindings implies.
+- `$$read` is evaluated by the shared evaluator. `$$PackedSize` remains
+  unsupported and reports `EvalError`.
+
 ### Layout nodes
 
 A node has one inline common layout header and a kind-specific payload. The
@@ -1079,10 +1132,12 @@ Shared core and tools:
   `EvalError`.
 - `Rez/Core/Model.h` — schema/data arenas, `Program`,
   `ResourceInstance`, `Sym`, `Computation`, layout `Node`.
-- `Rez/Core/Compile.{h,cc}` — Rez instantiation, evaluation, positions,
-  materialization.
+- `Rez/Core/Eval.{h,cc}` — shared expression evaluator, `EvalServices`,
+  `UnknownValue`, constant folding, and width helpers.
+- `Rez/Core/Compile.{h,cc}` — Rez instantiation, symbolic evaluation,
+  positions, materialization.
 - `Rez/Rez.cc` — Rez CLI.
-- `Rez/DeRez.cc` — DeRez CLI and data-only fallback.
+- `Rez/DeRez.cc` — DeRez CLI, typed output, and data fallback.
 - `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
   printer (shared with Rizz).
 - `Rez/Core/Decompile.{h,cc}` — `BitReader`, `DeRezContext`, decoder

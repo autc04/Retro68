@@ -67,6 +67,7 @@ add_library(RezLib
         Core/Id.h
         Core/Value.h
         Core/Model.h
+        Core/Eval.h Core/Eval.cc
         Core/Compile.h Core/Compile.cc
         Core/Decompile.h Core/Decompile.cc
 
