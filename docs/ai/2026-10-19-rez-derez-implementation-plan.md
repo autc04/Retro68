@@ -514,7 +514,8 @@ production path.
   - labels (position recording);
   - fill and align.
 - Strings, point/rect compounds, arrays, and switches are rejected explicitly.
-  They belong to Step 3 and later decoder work.
+  Point/rect belongs to Step 3; strings, arrays, and switches belong to later
+  decoder work.
 - DeRez is not wired to `decodeResource` yet; the data-only path remains the
   production path.
 - Added `Rez/Test/DecompileTests.cc` (CTest `RezDecompileTests`) covering
@@ -588,28 +589,30 @@ scope.
 
 #### Supported subset
 
-Strictly left-to-right schemas whose sizes and counts are either statically
-known or recoverable from values already decoded earlier in the resource:
+Strictly left-to-right schemas consisting only of fixed-size fields:
 
-- scalar fields, including named values and display attributes such as
-  `hex`, `literal`, `binary`, and `unsigned`;
+- fixed-width scalars: `boolean`, `byte`, `integer`, `longint`, `char`, and
+  `bitstring` with a literal width, including named values and display
+  attributes such as `hex`, `literal`, `binary`, and `unsigned`;
 - constant/default fields (`= expr`), which are skipped and optionally
   verified;
-- `char`, `pstring`, `wstring`, and strings with explicit lengths;
-- `point`, `rect`, and `bitstring`;
-- `fill` and `align`;
-- labels;
-- arrays with explicit or already-decoded counts;
-- switches only where the key is directly selectable from already-decoded data.
+- `point` and `rect`;
+- `fill` with a literal count, and `align`;
+- labels.
+
+Every field width must be a literal constant that does not depend on decoded
+values. There are no string fields, arrays, or switches in this step.
 
 #### Explicitly out of scope
 
-- open-ended arrays, including `MENU`'s item array;
+- all string fields (`pstring`, `wstring`, `cstring`, `string`, `hex string`);
+- arrays, including `MENU`'s item array;
+- switches;
+- widths or counts that are not literal constants;
 - `$$CountOf` inversion or equation solving;
 - forward labels, anchored peeks, or label-difference equations;
 - bounded backtracking or memoized ambiguous decoding;
-- `#if derez`, `cstring`, `$$PackedSize`, `$$ResourceSize`, `$$Resource`,
-  `$$Format`;
+- `#if derez`, `$$PackedSize`, `$$ResourceSize`, `$$Resource`, `$$Format`;
 - Apple DeRez output parity.
 
 Anything outside the supported subset emits `data`.
@@ -725,7 +728,7 @@ change the already-implemented type-file environment.
 Step 2b added the decoder infrastructure and the round-trip oracle. The
 initial decoder intentionally supports only fixed-width scalars, constant
 fields, labels, fill, and align; strings, compounds, arrays, and switches are
-rejected so they remain Step 3 work.
+rejected.
 
 DeRez still emits data-only output. The next step can use `decodeResource`
 without changing the fallback contract.
@@ -761,20 +764,6 @@ The options were removed. Data-only output is now simply what happens when no
 type files are passed. The history above is left in place; the current Step 1
 as-built description reflects the narrowed CLI.
 
-### 2026-10-19: Step 2a split and Rizz postponed
-
-The original Step 2a bundled the formatter with a standalone `Rizz` source
-formatter. The lossless source layer is not needed by DeRez, so the step was
-split:
-
-- **2a-i** builds the shared document/layout primitives and the DeRez output
-  printer;
-- **2a-ii** adds the lossless token/trivia layer and the full `Rizz` source
-  formatter, and is postponed.
-
-This preserves the original goal of a standalone formatter without making
-typed DeRez wait for comment/directive/macro fidelity.
-
 ### 2026-10-19: Node representation settled
 
 The working layout uses one `Node` type with inlined common layout fields and
@@ -793,29 +782,6 @@ The existing Rez layout tree was migrated to the kind-specific payload `Node`
 shape ahead of holes. Common layout fields are inline in `Node`; `NodeKind` is
 derived from the payload; field-specific data lives only in the field
 payloads. No Hole payloads were added in this step.
-
-### 2026-10-19: future typed-DeRez plan narrowed
-
-Earlier drafts proposed broad typed DeRez followed by incremental
-`$$CountOf` equation solving, open-ended-array backtracking, and per-case
-handling for types such as MENU. That direction was discarded as too ad hoc.
-
-Current decision:
-
-- only the current plan above is planned (with Step 2a-ii postponed);
-- Step 3 is itself the special-case vertical slice;
-- there are no per-type heuristics, and MENU's open-ended array is out of
-  scope;
-- anything beyond Step 3 requires a future general design, not a pile of
-  special cases.
-
-The step split is:
-
-- Step 2a-i: shared formatting core and DeRez output printer;
-- Step 2a-ii: lossless `Rizz` source formatter (postponed);
-- Step 2b: decoder infrastructure and round-trip oracle;
-- Step 2c: kind-specific `Node` payloads;
-- Step 3: the restricted special-case decoder.
 
 ## Decisions and constraints
 
@@ -878,7 +844,10 @@ a per-type workaround.
 - anchored reads and field positions derived from the resource end;
 - label-difference equation solving;
 - `$$CountOf` inversion for single-unknown equations;
-- bounded search and memoization for open-ended arrays and ambiguous cuts;
+- variable-length strings (`pstring`, `wstring`, `cstring`, unbounded
+  `string`);
+- arrays and switches as general schema constructs, including open-ended
+  arrays, with bounded search and memoization for ambiguous cuts;
 - out-of-order assembly (reading trailing fields before emitting source-order
   output);
 - nested-array key rules and subscripted `$$CountOf` / `$$ArrayIndex`;
