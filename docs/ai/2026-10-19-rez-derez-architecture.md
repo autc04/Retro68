@@ -253,9 +253,18 @@ struct TypeDefinition { FieldRange fields; };
 `TypeDefinition::fields` indexes `Program::fieldChildren`; nested
 arrays/switches have their own ranges.
 
-Per-instance IDs (`SymId`, `NodeId`, `ScopeId`) must not cross the
-`Program`/`ResourceInstance` boundary. Shared parse IDs (`ExprId`, `FieldId`,
-`DataId`) live in `Program`.
+Per-instance IDs (`SymId`, `NodeId`, `ScopeId`, `BoundaryId`) must not cross
+the `Program`/`ResourceInstance` boundary. Shared parse IDs (`ExprId`,
+`FieldId`, `DataId`) live in `Program`.
+
+```cpp
+struct BoundaryTag;
+using BoundaryId = Id<BoundaryTag>;
+```
+
+A `BoundaryId` names a bit boundary shared by adjacent nodes, holes, and
+labels. The boundary table resolves it to a position `SymId`; that position
+may be known or symbolic.
 
 ### Program
 
@@ -516,20 +525,20 @@ struct AlignData {
 };
 
 struct FieldsHoleData {
-    FieldRange remainingFields;
-    std::int64_t left = 0;       // known bit offsets in the DeRez working tree
-    std::int64_t right = 0;
-    std::uint32_t leftCursor = 0;
-    std::uint32_t rightCursor = 0;
+    FieldRange remainingFields;  // the full field list of this hole
+    BoundaryId left;             // the undecoded interval [left, right)
+    BoundaryId right;
+    std::uint32_t leftCursor = 0;   // fields placed from the left
+    std::uint32_t rightCursor = 0;  // fields placed from the right
 };
 
 struct ElementsHoleData {
     FieldRange elementSchema;
-    CountRange count;
-    std::int64_t left = 0;
-    std::int64_t right = 0;
-    std::uint32_t leftElements = 0;
-    std::uint32_t rightElements = 0;
+    CountRange count;            // remaining elements; total = left + right + count
+    BoundaryId left;             // the undecoded interval [left, right)
+    BoundaryId right;
+    std::uint32_t leftElements = 0;   // indices 1..leftElements
+    std::uint32_t rightElements = 0;  // indices depend on the total count
 };
 
 using NodePayload = std::variant<
@@ -558,15 +567,20 @@ There is no stored `kind` field: `nodeKind(node)` is derived from
 or `value` on every node: those live only in `IntFieldData` and
 `StringFieldData`. There is no separate hole arena: `FieldsHoleData` and
 `ElementsHoleData` are ordinary payload alternatives in the same `NodeArena`.
+There is also no distinct partial-tree type: the same `Node` tree may contain
+holes, and completeness is an invariant rather than a type distinction. Nodes
+are immutable: a move produces a new root and shares the unchanged subtrees,
+so an earlier decode state remains valid.
 
 `Node` has no meaningful default payload. Construct it through an explicit
 payload, or provide a clearly named `UninitializedNode` alternative if
 `Arena::reserve()` is required. Do not default it to `SequenceData`.
 
-Hole payloads are DeRez-only. A complete Rez layout contains no
-`FieldsHoleData` or `ElementsHoleData`; the DeRez driver removes or freezes
-them before producing a solved layout or data tree. Hole bounds are concrete
-bit offsets in the DeRez working tree; the shared Rez driver never sees them.
+Hole payloads are DeRez-only. A Rez layout contains none. The DeRez driver
+removes all holes before producing a solved layout or data tree. Hole edges are
+boundaries; their positions may be concrete or symbolic. The current
+fixed-size decoder resolves them immediately; the general decoder keeps them
+in the boundary table. The shared Rez driver never sees holes or boundaries.
 
 Direct children are stored contiguously in `ResourceInstance::childIds`. A
 hole is a normal child node with a hole payload, not a missing child or a null
@@ -575,15 +589,20 @@ reference.
 Partial-layout invariants:
 
 - Every sequence's child list is complete; holes are explicit children.
+- A hole node has no children.
 - Children are ordered, non-overlapping, and cover the sequence's bit range.
-- A `FieldsHoleData` has a non-empty remaining field range and non-empty bit
-  range.
-- An `ElementsHoleData` has an element schema, a count range, and non-empty
-  bit range unless its count range is known to be zero.
+- A `FieldsHoleData` has ordered boundaries and
+  `leftCursor + rightCursor <= remainingFields.count`. The undecoded schema
+  is `remainingFields[leftCursor .. count - rightCursor)`.
+- An `ElementsHoleData` has ordered boundaries, a non-empty remaining count
+  range whose minimum is never negative, and
+  `leftElements + rightElements + count.min` as the minimum total count.
+- A hole whose schema range is exhausted is removed; a `{0,0}` element hole
+  disappears; a `{1,1}` element hole is folded into its element schema.
 - A completed layout contains no `FieldsHoleData` or `ElementsHoleData`.
 - A hole is never an overlay on a decoded node; decoded and hole payloads are
   disjoint in the child list.
-- Labels attach to decoded boundaries, not to mutable hole internals.
+- Labels attach to boundaries, not to mutable hole internals.
 
 ### Positions and anchors
 
@@ -628,6 +647,12 @@ struct ResourceInstance {
 `Scope` holds the current field, the array subscript path, and array-name to
 index mappings. Labels and counts are keyed by name plus subscript path, so
 nested arrays with the same name do not collide.
+
+In a completed Rez layout the label map points at the zero-size label node.
+During partial DeRez decoding the target representation maps a label key to a
+`BoundaryId`. Label keys always use concrete subscript paths; a label whose
+index is not yet known is kept pending on its boundary until the index
+resolves (see "Labels during decoding").
 
 ## Rez driver
 
@@ -731,6 +756,171 @@ None of these may be implemented as a per-type special case. A type-specific
 vertical slice may exist temporarily to validate the framework, but it is not
 part of the architecture.
 
+### Partial layout and holes
+
+Decoding is incremental: sizes, counts, and boundaries may not be known when a
+field is first encountered. A partial layout records what has been decoded and
+leaves the undecoded parts as holes. A hole is both a placeholder and a work
+item: it states what schema remains, over which bit interval, and what has
+already been placed from each end. Moves operate on holes until none remain.
+
+Decoding starts with one fields hole spanning the whole resource and the
+complete field list of the type.
+
+A **fields hole** means "these schema fields have not been placed yet, and
+they lie between these two boundaries". Fields may be placed from either end:
+decoding from the left places the next field at the left boundary; decoding
+from the right places the last remaining field so that it ends at the right
+boundary. What has been placed from each side bounds the remaining schema
+range. The two boundaries may coincide when only zero-size fields remain.
+
+An **elements hole** means "an unknown number of repetitions of this element
+schema lie between these two boundaries". Its count range describes the
+elements *still unplaced*; the total count is
+`leftElements + rightElements + remaining`. The range can be 0+, 1+, 0 or 1,
+or a fixed number. Elements placed from the left have known indices
+`1..leftElements`; elements placed from the right have indices determined by
+the total and may remain symbolic until it is known. Every element taken from
+either end tightens the remaining range.
+
+Holes express uncertainty, not failure. A hole whose remaining schema is
+exhausted is removed; an element hole constrained to exactly one element is
+replaced by that element. When no holes remain, the layout is a complete,
+ordinary layout ready for sizing, emission, and printing.
+
+### Moves
+
+A move is an atomic, pure rewrite of one hole. It either returns a new partial
+layout plus a binding delta, or fails and leaves the input unchanged. It never
+silently overwrites an existing binding; a conflicting bind fails the move.
+
+1. **Left-shrink fields.** Decode the next left field of a fields hole. If its
+   size is determined, place it at the left boundary and shrink the hole. If
+   its size is unknown, split the hole at a candidate boundary or defer the
+   field to a later resolve. (Safe when the width is determined; a candidate
+   split is tentative.)
+2. **Right-shrink fields.** Same from the right, in reverse schema order. Used
+   for trailing fields and for positions anchored at the resource end. (Safe
+   when the width is determined; a candidate split is tentative.)
+3. **Left-shrink elements.** Decode one element at the left boundary. This is
+   deterministic when the remaining count range has a positive minimum. With
+   an open-ended range (minimum 0) it is a tentative branch: it assumes one
+   more element and must be verified. Left-placed elements get concrete
+   indices and labels. (Safe when the minimum is positive; tentative at 0.)
+4. **Right-shrink elements.** Decode one element ending at the right boundary.
+   Allowed only when the remaining count minimum is positive, or when an
+   anchor or equation proves that an element exists at the right. This
+   prevents both ends from consuming the same last element. The new element's
+   index is `total - rightElements` where `rightElements` is the count already
+   placed from that side; until the total is known, indices and labels inside
+   it are symbolic. (Safe under those conditions.)
+5. **Close an elements hole.** Assert that no more elements remain: remove the
+   hole when the remaining count minimum is zero. The total
+   `leftElements + rightElements` must lie in the original count range. For an
+   open-ended array this is the "array ended here" branch. (Safe only when the
+   remaining maximum is zero; otherwise tentative.)
+6. **Resolve a symbol.** Force a size, count, or boundary position from the
+   binding store. A resolved count tightens an elements hole; a resolved size
+   enables a shrink; a resolved boundary positions it. (Safe: it only
+   propagates values the bindings already determine.)
+7. **Choose a switch case.** Select a case from an already-decoded key (or
+   from a candidate binding) and replace the unresolved switch body with that
+   case's fields. (Safe when a decoded key selects exactly one case;
+   otherwise tentative.)
+8. **Normalize.** Rewrite hole combinations without consuming input: drop
+   exhausted holes, fold `{0,0}` and `{1,1}` element holes, merge adjacent
+   fields holes, and tighten remaining count ranges after consumption. (Safe.)
+
+Two rules keep the count well-formed: a shrink never reduces the remaining
+minimum below zero, and right-shrink is forbidden while the remaining minimum
+is zero. Consequently both ends cannot consume the same final element, so a
+negative-count hole never exists and no general unification is needed. With a
+`[1,1]` element hole, for example, a left-shrink leaves `[0,0]`; that hole is
+removed and no right-shrink can occur. With `[0,∞]`, left-shrink and close are
+competing branches, and the search must verify the continuation.
+
+Each move is either **safe** or **tentative** in a given state. A safe move is
+entailed by the current bindings: the field, element, or case is known to
+exist, or the rewrite is equivalence-preserving. It does not guess a size,
+count, case, or boundary. A tentative move selects one of several possible
+completions and must be verifiable and undoable.
+
+A search strategy should apply safe moves to a fixpoint before trying any
+tentative move, then apply the safe closure again after each tentative step.
+This is the usual propagation phase of a constraint search: forced work is
+shared by all branches. Safe does not mean infallible; a safe move can fail on
+contradictory input, which kills the current state and backtracks to the
+nearest tentative branch. When two safe moves are symmetric alternatives (for
+example, peeling the last element from the left or the right), a deterministic
+priority picks one and the other is only revisited if that path fails.
+
+The search policy prefers the left/forward branch and uses right-shrink when a
+right anchor makes it necessary; it backtracks when a branch fails. The
+whole-resource `data` fallback is considered only after safe and tentative
+moves are exhausted. The evaluator answers only what a given set of bindings
+implies.
+
+### Labels during decoding
+
+A label is identified by `(name, subscript path)` and marks a **boundary**,
+not the node that happens to be adjacent to it.
+
+- The label table maps `LabelKey` to a `BoundaryId`.
+- A `BoundaryId` denotes a bit boundary and resolves to a position (`SymId`).
+  It may be a concrete bit offset, the left or right boundary of a hole, or an
+  internal boundary that is not yet decoded. Adjacent regions and holes share
+  the `BoundaryId` at their common edge.
+- A `Label` node is a zero-size marker used by printing/emission; its `start`
+  is the boundary's position.
+- Shrinking a hole preserves labels on the boundary it moves. Labels in the
+  undecoded interior are not yet known; they are defined when that interior is
+  decoded or split.
+- Right-shrinking an elements hole is the hard case: the element index is
+  `total - rightElements` and may be unknown. Such a label is **pending**: it
+  is attached to its boundary together with the symbolic value (`SymId`) of
+  each unresolved path component, but it is not inserted into the label table
+  yet. When the total count is resolved, the symbolic values are forced, the
+  concrete path is formed, and the label is inserted (or checked for
+  conflict). If the count is never resolved and the label is needed, the
+  decode cannot complete. Left-decoded elements have concrete indices and are
+  inserted immediately.
+- Binding a key to two different boundaries fails the move; binding it twice
+  to the same boundary is a no-op. Because table keys are concrete, label and
+  `$$CountOf` lookups never need symbolic-index normalization.
+- All label-table keys are concrete. Symbolic index values exist only inside
+  pending labels, never as map keys.
+
+### Bindings and verification
+
+A decode state is a partial layout plus a binding store. Bindings include
+label boundaries, array counts, switch-case choices, and split points. A move
+may add bindings but must be consistent with existing ones; the non-negative
+remaining count is an invariant of every state. Backtracking restores an
+earlier state.
+
+Completeness is not success by itself. The authoritative check is rendering
+the completed tree and comparing the result with the input bytes. A mismatch
+means the move sequence was wrong; the search continues with another candidate
+or the resource falls back to `data`.
+
+Backtracking is much cheaper when a bad branch dies early. The first
+implementation deliberately relies only on the final render/compile
+comparison, because that keeps the decode path simple. A later step, not yet
+scheduled, adds immediate checks to prune the search tree:
+
+- a constant field is verified against the observed bits as soon as it is
+  matched;
+- an expression-valued field is verified as soon as its expression becomes
+  evaluable.
+
+Those early checks are an optimization, not a second source of truth; the
+final render/compile comparison remains authoritative.
+
+The current Step 3/4 decoder is a direct left-to-right path for fixed-size
+schemas; it does not use holes. The partial-layout machinery is the target for
+general typed DeRez and reuses the same `ExprEvaluator`, `EvalServices`, `Sym`
+graph, and round-trip oracle.
+
 ### Decode rules
 
 - **Value-consuming simple field**: resolve width, read bits. Interpret
@@ -769,6 +959,14 @@ as the parser. The tree can be:
 
 If decoding fails, consumes the wrong number of bits, fails a constant/key
 check, or fails recompilation, DeRez emits a `data` statement instead.
+
+A `data` statement is the only representation for an arbitrary bit sequence
+that does not correspond to the schema. `$"..."` is a string/hex-string
+*value*, accepted only where a matching string field exists; it is not a raw
+subrange placeholder. A fallback is therefore always whole-resource: typed
+decoding either produces a complete `resource` statement or the driver
+discards the partial layout and emits `data`. There is no partially typed
+statement with a raw interval.
 
 ### Diagnostics
 
