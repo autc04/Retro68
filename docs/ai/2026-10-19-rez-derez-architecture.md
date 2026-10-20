@@ -1132,6 +1132,7 @@ Shared core and tools:
   `EvalError`.
 - `Rez/Core/Model.h` — schema/data arenas, `Program`,
   `ResourceInstance`, `Sym`, `Computation`, layout `Node`.
+- `Rez/Core/Bits.{h,cc}` — `BitReader` and `BitWriter`.
 - `Rez/Core/Eval.{h,cc}` — shared expression evaluator, `EvalServices`,
   `UnknownValue`, constant folding, and width helpers.
 - `Rez/Core/Compile.{h,cc}` — Rez instantiation, symbolic evaluation,
@@ -1140,8 +1141,8 @@ Shared core and tools:
 - `Rez/DeRez.cc` — DeRez CLI, typed output, and data fallback.
 - `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
   printer (shared with Rizz).
-- `Rez/Core/Decompile.{h,cc}` — `BitReader`, `DeRezContext`, decoder
-  infrastructure, and the compile-based round-trip oracle.
+- `Rez/Core/Decompile.{h,cc}` — `DeRezContext`, decoder infrastructure, and
+  the compile-based round-trip oracle.
 - `Rez/CMakeLists.txt` — `RezLib`, `Rez`, `DeRez` (and, planned, `Rizz`).
 - `ResourceFiles/*` — resource file I/O.
 - `Rez/Test/*` — unit, round-trip, symbolic regression, and issue tests.

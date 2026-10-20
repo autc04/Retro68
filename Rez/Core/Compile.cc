@@ -1,5 +1,6 @@
 #include "Core/Compile.h"
 
+#include "Core/Bits.h"
 #include "Core/Eval.h"
 #include "Core/Model.h"
 
@@ -18,56 +19,6 @@
 
 namespace
 {
-
-// ---------------------------------------------------------------------------
-// Bit output
-// ---------------------------------------------------------------------------
-
-class BitWriter
-{
-public:
-    void writeBits(std::uint64_t value, unsigned nBits)
-    {
-        if(nBits == 0)
-            return;
-        if(nBits > 64)
-            throw std::logic_error("bit field wider than 64 bits");
-
-        for(unsigned i = 0; i < nBits; ++i)
-        {
-            bool bit = ((value >> (nBits - 1 - i)) & 1u) != 0;
-            if(bits_ % 8 == 0)
-                bytes_.push_back(bit ? 0x80 : 0x00);
-            else if(bit)
-                bytes_.back() |= static_cast<std::uint8_t>(0x80u >> (bits_ % 8));
-            ++bits_;
-        }
-    }
-
-    void writeZeroBits(std::size_t nBits)
-    {
-        // Fast path for whole bytes.
-        while(nBits >= 8 && bits_ % 8 == 0)
-        {
-            bytes_.push_back(0);
-            bits_ += 8;
-            nBits -= 8;
-        }
-        while(nBits > 0)
-        {
-            unsigned chunk = static_cast<unsigned>(std::min<std::size_t>(nBits, 64));
-            writeBits(0, chunk);
-            nBits -= chunk;
-        }
-    }
-
-    std::size_t sizeBits() const { return bits_; }
-    std::string data() const { return std::string(bytes_.begin(), bytes_.end()); }
-
-private:
-    std::vector<std::uint8_t> bytes_;
-    std::size_t bits_ = 0;
-};
 
 // ---------------------------------------------------------------------------
 // Shared error/diagnostic state

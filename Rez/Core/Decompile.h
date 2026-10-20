@@ -10,31 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "Core/Bits.h"
 #include "Core/Model.h"
-
-class BitReader
-{
-public:
-    explicit BitReader(std::string_view data)
-        : data_(data)
-    {
-    }
-
-    std::size_t sizeBits() const { return data_.size() * 8; }
-    std::size_t position() const { return position_; }
-    std::size_t remaining() const { return sizeBits() - position_; }
-
-    bool readBits(unsigned nBits, std::uint64_t& value);
-    bool peekBits(std::size_t position, unsigned nBits,
-                  std::uint64_t& value) const;
-    bool readBytes(std::size_t count, std::string& value);
-    bool skip(std::size_t nBits);
-    bool align(unsigned unitBits);
-
-private:
-    std::string_view data_;
-    std::size_t position_ = 0;
-};
 
 using DeRezLabelKey = std::pair<std::string, std::vector<std::int32_t>>;
 using DeRezArrayKey = std::pair<std::string, std::vector<std::int32_t>>;

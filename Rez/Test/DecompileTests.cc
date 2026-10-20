@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include "Core/Bits.h"
 #include "Core/Decompile.h"
 #include "Format.h"
 #include "ResourceFork.h"
