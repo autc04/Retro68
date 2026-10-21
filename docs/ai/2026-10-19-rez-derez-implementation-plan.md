@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | Planned | Replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -750,6 +750,8 @@ analysis. Lowering makes every dependency explicit.
 
 ##### Step 5a: extract graph evaluation into `Force.{h,cc}`
 
+**Status: Done (2026-10-22).**
+
 Pure refactoring; no behavior change.
 
 - New file `Rez/Core/Force.{h,cc}`: `GraphEvaluator` class with `force`,
@@ -765,7 +767,9 @@ Pure refactoring; no behavior change.
   dependent and use two-phase initialization.
 - `Decompile.cc`: unchanged (the straight-line decoder does not use graph
   evaluation).
-- Build and run all tests.
+- `GraphEvaluator` temporarily takes an `EvalServices&` for `CEvalExpr`
+  evaluation; this parameter goes away when `CEvalExpr` is removed (Step 5e).
+- All 11 host tests pass.
 
 ##### Step 5b: add `evalConstExpr` to `Eval.{h,cc}`
 
