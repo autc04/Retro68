@@ -2,6 +2,7 @@
 
 #include "Core/Bits.h"
 #include "Core/Eval.h"
+#include "Core/Force.h"
 #include "Core/Model.h"
 
 #include <algorithm>
@@ -23,17 +24,6 @@ namespace
 // ---------------------------------------------------------------------------
 // Shared error/diagnostic state
 // ---------------------------------------------------------------------------
-
-struct CycleError : UnknownValue
-{
-    CycleError(std::string message, yy::location loc,
-               std::vector<SymId> cycleSyms)
-        : UnknownValue(std::move(message), std::move(loc)),
-          cycle(std::move(cycleSyms))
-    {}
-
-    std::vector<SymId> cycle;
-};
 
 struct Context
 {
@@ -578,416 +568,33 @@ NodeId Compiler::instantiateSwitch(FieldId, const SwitchField& f,
 }
 
 // ---------------------------------------------------------------------------
-// Evaluator
+// RezBitSource: symbolic bit reader for CPeek
 // ---------------------------------------------------------------------------
 
-class Evaluator : private EvalServices
+class RezBitSource : public BitSource
 {
 public:
-    Evaluator(ResourceInstance& inst, Context& ctx)
-        : inst(inst), ctx(ctx)
-    {}
+    explicit RezBitSource(ResourceInstance& inst) : inst(inst) {}
+    void setEvaluator(GraphEvaluator* eval) { this->eval = eval; }
 
-    std::size_t forceRootSize();
-    void checkArrayConstraints();
-    std::string emit();
-    std::string dump();
-    bool hadError() const { return ctx.hadError; }
+    std::int32_t readBits(std::int64_t pos, std::int32_t nBits,
+                          const yy::location& loc) override;
 
 private:
-    // --- forcing ---
-
-    Value force(SymId id);
-    std::int32_t forceInt(SymId id)
-    {
-        return toInt(force(id), inst.syms[id].loc);
-    }
-    Value compute(SymId id);
-
-    // --- expressions ---
-
-    std::optional<std::int32_t> label(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override;
-    std::optional<std::int32_t> count(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override;
-    std::int32_t peek(std::int64_t position, std::int32_t width,
-                      const yy::location& loc) override;
-    Value evalExpression(ExprId id, ScopeId scope);
-
-    // --- positions and sizes ---
-
-    std::uint64_t startOf(NodeId node)
-    {
-        return static_cast<std::uint32_t>(forceInt(inst.nodes[node].start));
-    }
-    std::uint64_t computeStart(NodeId node);
-    std::uint64_t sizeOf(NodeId node)
-    {
-        return static_cast<std::uint32_t>(forceInt(inst.nodes[node].size));
-    }
-
-    // --- strings ---
-
-    static unsigned stringPrefixBits(SimpleType type);
-    std::string prepareString(NodeId nodeId);
-
-    // --- bit reads ---
-
-    std::int32_t readBits(std::int64_t pos, std::int32_t nBits, yy::location loc);
     static std::uint64_t mask(unsigned n)
     {
         return n >= 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << n) - 1);
     }
     NodeId findContaining(NodeId node, std::size_t pos, yy::location loc);
-    std::uint64_t readNodeBits(NodeId nodeId, std::size_t offset, unsigned nBits,
-                               yy::location loc);
-
-    // --- emission ---
-
-    void emitNode(NodeId id);
-    void dumpNode(std::ostringstream& out, NodeId id, int depth);
+    std::uint64_t readNodeBits(NodeId nodeId, std::size_t offset,
+                               unsigned nBits, yy::location loc);
 
     ResourceInstance& inst;
-    Context& ctx;
-    BitWriter writer;
-    std::vector<SymId> stack;
-    std::map<NodeId, bool> stringFallback;
-    std::map<NodeId, std::string> stringCache;
+    GraphEvaluator* eval = nullptr;
 };
 
-std::size_t Evaluator::forceRootSize()
-{
-    std::int32_t bits = forceInt(inst.rootSize);
-    if(bits < 0)
-        fail("negative resource size", inst.nodes[inst.root].loc);
-    if(static_cast<std::uint64_t>(bits) > inst.maxBits)
-    {
-        std::ostringstream msg;
-        msg << "resource size " << bits << " bits exceeds the limit of "
-            << inst.maxBits << " bits";
-        fail(msg.str(), inst.nodes[inst.root].loc);
-    }
-    return static_cast<std::size_t>(bits);
-}
-
-void Evaluator::checkArrayConstraints()
-{
-    for(const auto& c : inst.arrayConstraints)
-    {
-        std::int32_t declared = forceInt(c.declared);
-        if(declared < 0 || static_cast<std::uint32_t>(declared) != c.actual)
-        {
-            std::ostringstream msg;
-            msg << "array count is " << c.actual << " but the type says "
-                << declared;
-            ctx.error(msg.str(), c.loc);
-        }
-    }
-}
-
-std::string Evaluator::emit()
-{
-    emitNode(inst.root);
-    std::size_t expected = static_cast<std::size_t>(forceInt(inst.rootSize));
-    if(writer.sizeBits() != expected)
-    {
-        std::ostringstream msg;
-        msg << "internal size mismatch: wrote " << writer.sizeBits()
-            << " bits, expected " << expected;
-        ctx.error(msg.str(), inst.nodes[inst.root].loc);
-    }
-    return writer.data();
-}
-
-std::string Evaluator::dump()
-{
-    std::ostringstream out;
-    dumpNode(out, inst.root, 0);
-    return out.str();
-}
-
-Value Evaluator::force(SymId id)
-{
-    Sym& sym = inst.syms[id];
-    switch(sym.state)
-    {
-        case SymState::Known:
-            return sym.value;
-
-        case SymState::Failed:
-            throw EvalError("value could not be computed", sym.loc);
-
-        case SymState::Evaluating:
-        {
-            auto it = std::find(stack.begin(), stack.end(), id);
-            std::vector<SymId> cycle(it, stack.end());
-            std::ostringstream msg;
-            msg << "cyclic dependency";
-            for(SymId s : cycle)
-                msg << " -> sym#" << s.value;
-            throw CycleError(msg.str(), sym.loc, std::move(cycle));
-        }
-
-        case SymState::Unknown:
-        {
-            sym.state = SymState::Evaluating;
-            stack.push_back(id);
-            try
-            {
-                Value v = compute(id);
-                stack.pop_back();
-                sym.value = std::move(v);
-                sym.state = SymState::Known;
-                return sym.value;
-            }
-            catch(CycleError&)
-            {
-                stack.pop_back();
-                sym.state = SymState::Unknown;
-                throw;
-            }
-            catch(...)
-            {
-                stack.pop_back();
-                sym.state = SymState::Failed;
-                throw;
-            }
-        }
-    }
-    throw std::logic_error("unreachable");
-}
-
-Value Evaluator::compute(SymId id)
-{
-    const Sym& sym = inst.syms[id];
-    return std::visit(
-        [&](const auto& c) -> Value
-        {
-            using T = std::decay_t<decltype(c)>;
-
-            if constexpr(std::is_same_v<T, CConstant>)
-                return c.value;
-
-            else if constexpr(std::is_same_v<T, CEvalExpr>)
-                return evalExpression(c.expr, c.scope);
-
-            else if constexpr(std::is_same_v<T, CBinary>)
-                return applyBinary(c.op, force(c.a), force(c.b), sym.loc);
-
-            else if constexpr(std::is_same_v<T, CUnary>)
-                return applyUnary(c.op, force(c.a), sym.loc);
-
-            else if constexpr(std::is_same_v<T, CStart>)
-                return Value{static_cast<std::int32_t>(computeStart(c.node))};
-
-            else if constexpr(std::is_same_v<T, CPeek>)
-            {
-                std::int32_t address = forceInt(c.address);
-                std::int32_t offset = forceInt(c.offset);
-                std::int32_t width = forceInt(c.width);
-                return Value{readBits(static_cast<std::int64_t>(address) + offset,
-                                      width, sym.loc)};
-            }
-
-            else if constexpr(std::is_same_v<T, CSum>)
-            {
-                std::uint64_t total = 0;
-                std::uint32_t n = inst.nodes[c.node].childCount;
-                for(std::uint32_t i = 0; i < n; ++i)
-                    total += static_cast<std::uint32_t>(
-                        forceInt(inst.nodes[inst.child(c.node, i)].size));
-                if(total > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
-                    fail("layout size overflow", sym.loc);
-                return Value{static_cast<std::int32_t>(total)};
-            }
-
-            else if constexpr(std::is_same_v<T, CFillSize>)
-            {
-                std::int32_t count = forceInt(c.count);
-                if(count < 0)
-                    fail("negative fill count", sym.loc);
-                return Value{static_cast<std::int32_t>(
-                    static_cast<std::uint64_t>(count) * c.unitBits)};
-            }
-
-            else if constexpr(std::is_same_v<T, CAlignSize>)
-            {
-                if(c.boundaryBits <= 0)
-                    fail("invalid alignment", sym.loc);
-                std::uint64_t pos = startOf(c.node);
-                std::uint64_t pad = (c.boundaryBits - pos % c.boundaryBits)
-                                    % c.boundaryBits;
-                return Value{static_cast<std::int32_t>(pad)};
-            }
-
-            else if constexpr(std::is_same_v<T, CStringSize>)
-            {
-                return Value{static_cast<std::int32_t>(
-                    static_cast<std::uint64_t>(prepareString(c.node).size()) * 8
-                    + stringPrefixBits(stringData(inst.nodes[c.node]).type))};
-            }
-
-            else
-            {
-                static_assert(sizeof(T) == 0, "unhandled computation");
-            }
-        },
-        sym.comp);
-}
-
-std::optional<std::int32_t> Evaluator::label(
-    const std::string& name, const std::vector<std::int32_t>& path)
-{
-    auto it = inst.labels.find(std::make_pair(name, path));
-    if(it == inst.labels.end())
-        return std::nullopt;
-    return static_cast<std::int32_t>(startOf(it->second));
-}
-
-std::optional<std::int32_t> Evaluator::count(
-    const std::string& name, const std::vector<std::int32_t>& path)
-{
-    auto it = inst.counts.find(std::make_pair(name, path));
-    if(it == inst.counts.end())
-        return std::nullopt;
-    return static_cast<std::int32_t>(it->second);
-}
-
-std::int32_t Evaluator::peek(std::int64_t position, std::int32_t width,
-                             const yy::location& loc)
-{
-    return readBits(position, width, loc);
-}
-
-Value Evaluator::evalExpression(ExprId id, ScopeId scope)
-{
-    ExprEvaluator evaluator(*inst.program, *this);
-    return evaluator.eval(id, inst.scopes[scope], 0);
-}
-
-// start(node) = start(parent) + sum of sizes of preceding siblings.
-std::uint64_t Evaluator::computeStart(NodeId node)
-{
-    if(node == inst.root)
-        return 0;
-
-    const Node& n = inst.nodes[node];
-    if(!n.parent.valid())
-        return 0;
-
-    std::uint64_t start = startOf(n.parent);
-    for(std::uint32_t i = 0; i < inst.nodes[n.parent].childCount; ++i)
-    {
-        NodeId sibling = inst.child(n.parent, i);
-        if(sibling == node)
-            return start;
-        start += sizeOf(sibling);
-    }
-
-    fail("node is not a child of its parent", n.loc);
-}
-
-unsigned Evaluator::stringPrefixBits(SimpleType type)
-{
-    switch(type)
-    {
-        case SimpleType::PString: return 8;
-        case SimpleType::WString: return 16;
-        default: return 0;
-    }
-}
-
-std::string Evaluator::prepareString(NodeId nodeId)
-{
-    auto cached = stringCache.find(nodeId);
-    if(cached != stringCache.end())
-        return cached->second;
-
-    const Node& node = inst.nodes[nodeId];
-    const StringFieldData& data = stringData(node);
-    std::string str = toString(force(data.value), node.loc);
-
-    int declared = -1;
-    if(data.width.valid())
-    {
-        bool fellBack = stringFallback.count(nodeId) != 0;
-        if(!fellBack)
-        {
-            try
-            {
-                declared = forceInt(data.width);
-            }
-            catch(CycleError&)
-            {
-                // A self-referential declared length (ppat idiom) has no
-                // unique solution. The supplied content is the sensible
-                // base, matching Apple Rez.
-                stringFallback[nodeId] = true;
-                fellBack = true;
-                declared = -1;
-            }
-        }
-
-        if(declared < 0 && !fellBack)
-            fail("negative string length", node.loc);
-    }
-
-    if(declared >= 0)
-    {
-        // pstring/wstring cap their content; do not pad beyond the cap.
-        std::size_t effective = static_cast<std::size_t>(declared);
-        if(data.type == SimpleType::PString)
-            effective = std::min<std::size_t>(effective, 255);
-        else if(data.type == SimpleType::WString)
-            effective = std::min<std::size_t>(effective, 65535);
-
-        std::uint64_t totalBits =
-            (static_cast<std::uint64_t>(effective) + stringPrefixBits(data.type) / 8)
-            * 8;
-        if(totalBits > inst.maxBits)
-            fail("string length exceeds the resource size limit", node.loc);
-
-        if(effective < str.size())
-            str.erase(str.begin() + effective, str.end());
-        else
-            str.append(effective - str.size(), '\0');
-    }
-
-    switch(data.type)
-    {
-        case SimpleType::PString:
-            if(str.size() > 255)
-                str.erase(str.begin() + 255, str.end());
-            break;
-        case SimpleType::WString:
-            if(str.size() > 65535)
-                str.erase(str.begin() + 65535, str.end());
-            break;
-        case SimpleType::CString:
-            if(declared >= 0)
-            {
-                if(str.empty())
-                {
-                    // A zero-length cstring has no terminator.
-                }
-                else
-                    str.back() = '\0';
-            }
-            else if(str.empty() || str.back() != '\0')
-                str.push_back('\0');
-            break;
-        default:
-            break;
-    }
-
-    stringCache[nodeId] = str;
-    return str;
-}
-
-std::int32_t Evaluator::readBits(std::int64_t pos, std::int32_t nBits,
-                                 yy::location loc)
+std::int32_t RezBitSource::readBits(std::int64_t pos, std::int32_t nBits,
+                                    const yy::location& loc)
 {
     if(nBits < 0 || nBits > 32)
         fail("invalid peek width", loc);
@@ -1000,8 +607,8 @@ std::int32_t Evaluator::readBits(std::int64_t pos, std::int32_t nBits,
     while(remaining > 0)
     {
         NodeId node = findContaining(inst.root, p, loc);
-        std::size_t nodeStart = startOf(node);
-        std::size_t nodeSize = sizeOf(node);
+        std::size_t nodeStart = eval->startOf(node);
+        std::size_t nodeSize = eval->sizeOf(node);
         std::size_t offset = p - nodeStart;
 
         if(nodeSize == 0)
@@ -1022,34 +629,35 @@ std::int32_t Evaluator::readBits(std::int64_t pos, std::int32_t nBits,
     return static_cast<std::int32_t>(value);
 }
 
-NodeId Evaluator::findContaining(NodeId node, std::size_t pos, yy::location loc)
+NodeId RezBitSource::findContaining(NodeId node, std::size_t pos,
+                                    yy::location loc)
 {
     const Node& n = inst.nodes[node];
     if(n.childCount == 0)
         return node;
 
-    std::uint64_t start = startOf(node);
+    std::uint64_t start = eval->startOf(node);
     for(std::uint32_t i = 0; i < n.childCount; ++i)
     {
         NodeId child = inst.child(node, i);
-        std::uint64_t cs = startOf(child);
+        std::uint64_t cs = eval->startOf(child);
         if(pos < cs)
             break;
-        std::uint64_t ce = cs + sizeOf(child);
+        std::uint64_t ce = cs + eval->sizeOf(child);
         if(pos < ce)
             return findContaining(child, pos, loc);
     }
 
     // A bit inside the node but not inside any child is padding. Return the
     // container; readNodeBits() treats it as zero.
-    if(pos >= start && pos < start + sizeOf(node))
+    if(pos >= start && pos < start + eval->sizeOf(node))
         return node;
 
     fail("peek outside the resource", loc);
 }
 
-std::uint64_t Evaluator::readNodeBits(NodeId nodeId, std::size_t offset,
-                                      unsigned nBits, yy::location loc)
+std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
+                                         unsigned nBits, yy::location loc)
 {
     const Node& node = inst.nodes[nodeId];
     switch(nodeKind(node))
@@ -1057,19 +665,19 @@ std::uint64_t Evaluator::readNodeBits(NodeId nodeId, std::size_t offset,
         case NodeKind::IntField:
         {
             const IntFieldData& data = intData(node);
-            std::size_t width = static_cast<std::size_t>(forceInt(data.width));
+            std::size_t width = static_cast<std::size_t>(eval->forceInt(data.width));
             if(offset + nBits > width)
                 fail("peek crosses a field boundary", loc);
             std::uint64_t value = static_cast<std::uint64_t>(
-                static_cast<std::int64_t>(forceInt(data.value)));
+                static_cast<std::int64_t>(eval->forceInt(data.value)));
             return (value >> (width - offset - nBits)) & mask(nBits);
         }
 
         case NodeKind::StringField:
         {
             const StringFieldData& data = stringData(node);
-            std::string str = prepareString(nodeId);
-            unsigned prefix = stringPrefixBits(data.type);
+            std::string str = eval->prepareString(nodeId);
+            unsigned prefix = GraphEvaluator::stringPrefixBits(data.type);
             if(offset < prefix)
             {
                 std::uint64_t len = str.size();
@@ -1108,7 +716,7 @@ std::uint64_t Evaluator::readNodeBits(NodeId nodeId, std::size_t offset,
             for(std::uint32_t i = 0; i < node.childCount; ++i)
             {
                 NodeId child = inst.child(nodeId, i);
-                std::size_t childSize = sizeOf(child);
+                std::size_t childSize = eval->sizeOf(child);
                 if(local + nBits <= childSize)
                     return readNodeBits(child, local, nBits, loc);
                 if(local < childSize)
@@ -1120,7 +728,7 @@ std::uint64_t Evaluator::readNodeBits(NodeId nodeId, std::size_t offset,
                     for(unsigned j = 0; j < nBits; ++j)
                     {
                         NodeId c = findContaining(nodeId, p, loc);
-                        std::size_t off = p - startOf(c);
+                        std::size_t off = p - eval->startOf(c);
                         std::uint64_t bit = readNodeBits(c, off, 1, loc);
                         value = (value << 1) | (bit & 1u);
                         ++p;
@@ -1133,6 +741,124 @@ std::uint64_t Evaluator::readNodeBits(NodeId nodeId, std::size_t offset,
         }
     }
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Evaluator: Rez emission and diagnostics
+// ---------------------------------------------------------------------------
+
+class Evaluator : private EvalServices
+{
+public:
+    Evaluator(ResourceInstance& inst, Context& ctx)
+        : inst(inst), ctx(ctx), bitSource(inst), graph(inst, bitSource, *this)
+    {
+        bitSource.setEvaluator(&graph);
+    }
+
+    std::size_t forceRootSize();
+    void checkArrayConstraints();
+    std::string emit();
+    std::string dump();
+    bool hadError() const { return ctx.hadError; }
+
+private:
+    // --- EvalServices (temporary, for CEvalExpr) ---
+
+    std::optional<std::int32_t> label(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override;
+    std::optional<std::int32_t> count(
+        const std::string& name,
+        const std::vector<std::int32_t>& path) override;
+    std::int32_t peek(std::int64_t position, std::int32_t width,
+                      const yy::location& loc) override;
+
+    // --- emission ---
+
+    void emitNode(NodeId id);
+    void dumpNode(std::ostringstream& out, NodeId id, int depth);
+
+    ResourceInstance& inst;
+    Context& ctx;
+    RezBitSource bitSource;
+    GraphEvaluator graph;
+    BitWriter writer;
+};
+
+std::size_t Evaluator::forceRootSize()
+{
+    std::int32_t bits = graph.forceInt(inst.rootSize);
+    if(bits < 0)
+        fail("negative resource size", inst.nodes[inst.root].loc);
+    if(static_cast<std::uint64_t>(bits) > inst.maxBits)
+    {
+        std::ostringstream msg;
+        msg << "resource size " << bits << " bits exceeds the limit of "
+            << inst.maxBits << " bits";
+        fail(msg.str(), inst.nodes[inst.root].loc);
+    }
+    return static_cast<std::size_t>(bits);
+}
+
+void Evaluator::checkArrayConstraints()
+{
+    for(const auto& c : inst.arrayConstraints)
+    {
+        std::int32_t declared = graph.forceInt(c.declared);
+        if(declared < 0 || static_cast<std::uint32_t>(declared) != c.actual)
+        {
+            std::ostringstream msg;
+            msg << "array count is " << c.actual << " but the type says "
+                << declared;
+            ctx.error(msg.str(), c.loc);
+        }
+    }
+}
+
+std::string Evaluator::emit()
+{
+    emitNode(inst.root);
+    std::size_t expected = static_cast<std::size_t>(graph.forceInt(inst.rootSize));
+    if(writer.sizeBits() != expected)
+    {
+        std::ostringstream msg;
+        msg << "internal size mismatch: wrote " << writer.sizeBits()
+            << " bits, expected " << expected;
+        ctx.error(msg.str(), inst.nodes[inst.root].loc);
+    }
+    return writer.data();
+}
+
+std::string Evaluator::dump()
+{
+    std::ostringstream out;
+    dumpNode(out, inst.root, 0);
+    return out.str();
+}
+
+std::optional<std::int32_t> Evaluator::label(
+    const std::string& name, const std::vector<std::int32_t>& path)
+{
+    auto it = inst.labels.find(std::make_pair(name, path));
+    if(it == inst.labels.end())
+        return std::nullopt;
+    return static_cast<std::int32_t>(graph.startOf(it->second));
+}
+
+std::optional<std::int32_t> Evaluator::count(
+    const std::string& name, const std::vector<std::int32_t>& path)
+{
+    auto it = inst.counts.find(std::make_pair(name, path));
+    if(it == inst.counts.end())
+        return std::nullopt;
+    return static_cast<std::int32_t>(it->second);
+}
+
+std::int32_t Evaluator::peek(std::int64_t position, std::int32_t width,
+                             const yy::location& loc)
+{
+    return bitSource.readBits(position, width, loc);
 }
 
 void Evaluator::emitNode(NodeId id)
@@ -1156,16 +882,16 @@ void Evaluator::emitNode(NodeId id)
 
         case NodeKind::Fill:
         case NodeKind::Align:
-            writer.writeZeroBits(static_cast<std::size_t>(sizeOf(id)));
+            writer.writeZeroBits(static_cast<std::size_t>(graph.sizeOf(id)));
             break;
 
         case NodeKind::IntField:
         {
             const IntFieldData& data = intData(node);
-            std::int32_t width = forceInt(data.width);
+            std::int32_t width = graph.forceInt(data.width);
             if(width < 0 || width > 64)
                 fail("invalid integer width", node.loc);
-            std::int64_t value = forceInt(data.value);
+            std::int64_t value = graph.forceInt(data.value);
             writer.writeBits(static_cast<std::uint64_t>(value),
                              static_cast<unsigned>(width));
             break;
@@ -1174,7 +900,7 @@ void Evaluator::emitNode(NodeId id)
         case NodeKind::StringField:
         {
             const StringFieldData& data = stringData(node);
-            std::string str = prepareString(id);
+            std::string str = graph.prepareString(id);
             if(data.type == SimpleType::PString)
                 writer.writeBits(str.size(), 8);
             else if(data.type == SimpleType::WString)
@@ -1206,7 +932,7 @@ void Evaluator::dumpNode(std::ostringstream& out, NodeId id, int depth)
     out << kind << " #" << id.value;
     try
     {
-        out << " start=" << startOf(id) << " size=" << sizeOf(id);
+        out << " start=" << graph.startOf(id) << " size=" << graph.sizeOf(id);
     }
     catch(const EvalError&)
     {

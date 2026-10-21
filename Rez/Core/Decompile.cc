@@ -383,6 +383,8 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
 
     if(!decoded)
     {
+        fprintf(stderr, "DEBUG: decode failed: %s\n",
+                ctx.error.empty() ? "decoder failed" : ctx.error.c_str());
         result.error = ctx.error.empty() ? "decoder failed" : ctx.error;
         return result;
     }
@@ -421,6 +423,8 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
 
     if(!compiled.ok)
     {
+        fprintf(stderr, "DEBUG: round-trip compile failed: %s\n",
+                compileErrors.str().c_str());
         result.error = "round-trip compile failed";
         std::string details = compileErrors.str();
         if(!details.empty())
