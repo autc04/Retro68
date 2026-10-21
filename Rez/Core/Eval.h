@@ -78,6 +78,12 @@ Value applyUnary(UnOp op, Value a, yy::location loc);
 std::optional<std::int32_t> literalInt(const Program& program, ExprId id,
                                        int depth = 0);
 
+// Evaluate an expression that must not depend on layout state: literals,
+// arithmetic, array indices from the scope, and $$read. Labels, $$CountOf,
+// and peeks are rejected with EvalError because no layout exists here.
+Value evalConstExpr(const Program& program, ExprId id, const Scope& scope,
+                    int depth = 0);
+
 // Resolve an identifier through a field's named values without evaluating it.
 ExprId resolveNamedValue(const Program& program, const Field* field,
                          ExprId expr, int depth = 0);

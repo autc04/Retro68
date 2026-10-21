@@ -243,6 +243,81 @@ std::optional<std::int32_t> literalInt(const Program& program, ExprId id,
     }
 }
 
+Value evalConstExpr(const Program& program, ExprId id, const Scope& scope,
+                    int depth)
+{
+    if(depth > 256)
+        evalFail("expression nesting too deep", program.exprs[id].loc);
+
+    const Expr& e = program.exprs[id];
+    switch(e.kind)
+    {
+        case ExprKind::IntLit:
+            return Value{e.intValue};
+
+        case ExprKind::StringLit:
+            return Value{e.text};
+
+        case ExprKind::Compound:
+            evalFail("compound value used as a scalar", e.loc);
+
+        case ExprKind::Binary:
+        {
+            Value a = evalConstExpr(program, e.args[0], scope, depth + 1);
+            Value b = evalConstExpr(program, e.args[1], scope, depth + 1);
+            return applyBinary(e.binOp, std::move(a), std::move(b), e.loc);
+        }
+
+        case ExprKind::Unary:
+            return applyUnary(e.unOp,
+                              evalConstExpr(program, e.args[0], scope, depth + 1),
+                              e.loc);
+
+        case ExprKind::Identifier:
+        {
+            // Field-local named values are constants; anything else needs a
+            // layout and is rejected here.
+            if(e.args.empty() && scope.field.valid())
+            {
+                const Field& field = program.field(scope.field);
+                if(const auto *simple = std::get_if<SimpleField>(&field))
+                    for(const auto& named : simple->namedValues)
+                        if(named.first == e.text)
+                            return evalConstExpr(program, named.second, scope,
+                                                 depth + 1);
+            }
+            evalFail("label \"" + e.text + "\" is not available here", e.loc);
+        }
+
+        case ExprKind::CountOf:
+            evalFail("unknown array \"" + e.text + "\"", e.loc);
+
+        case ExprKind::ArrayIndex:
+        {
+            auto it = scope.indices.find(e.text);
+            return Value{it == scope.indices.end() ? 0 : it->second};
+        }
+
+        case ExprKind::Peek:
+            evalFail("peek is not available", e.loc);
+
+        case ExprKind::ReadFile:
+        {
+            std::string filename = toString(
+                evalConstExpr(program, e.args[0], scope, depth + 1), e.loc);
+            std::ifstream in(filename, std::ios::binary);
+            if(!in)
+                evalFail("could not $$read file " + filename, e.loc);
+            return Value{std::string(std::istreambuf_iterator<char>(in),
+                                     std::istreambuf_iterator<char>())};
+        }
+
+        case ExprKind::PackedSize:
+            evalFail("$$PackedSize is only supported when decompiling", e.loc);
+    }
+    evalFail("unsupported expression", e.loc);
+}
+
 ExprId resolveNamedValue(const Program& program, const Field* field,
                          ExprId expr, int depth)
 {

@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a, 5b done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -773,12 +773,17 @@ Pure refactoring; no behavior change.
 
 ##### Step 5b: add `evalConstExpr` to `Eval.{h,cc}`
 
+**Status: Done (2026-10-22).**
+
 Constant-only expression evaluation for `RezWorld` resource-spec folding
 and the DeRez straight-line decoder. Handles `IntLit`, `StringLit`,
-`Binary`, `Unary`, `ArrayIndex` (from scope), `ReadFile`. Throws
-`EvalError` on `Identifier`, `CountOf`, `Peek`, `PackedSize`.
+`Binary`, `Unary`, field-local named values, `ArrayIndex` (from scope),
+and `ReadFile`. Throws `EvalError` on unresolved `Identifier`, `CountOf`,
+`Peek`, and `PackedSize`.
 
-This is additive; no existing code changes.
+This is additive; no existing code changes. `EvalTests` gained a
+`constExpr` case covering arithmetic, named values, array indices, and
+the rejected label case.
 
 ##### Step 5c: add lowering to `Eval.{h,cc}`
 

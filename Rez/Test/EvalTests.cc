@@ -228,6 +228,39 @@ BOOST_AUTO_TEST_CASE(countsAndArrayIndex)
     BOOST_CHECK_EQUAL(asInt(evaluator.eval(addExpr(program, index), scope)), 2);
 }
 
+BOOST_AUTO_TEST_CASE(constExpr)
+{
+    RezWorld world;
+    parse(world, "type 'CSTX' { integer zero, one, two; };");
+
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeDefinition(world, "CSTX");
+
+    Scope scope;
+    scope.field = program.fieldAt(type.fields, 0);
+    scope.indices["Items"] = 2;
+
+    Expr sum;
+    sum.kind = ExprKind::Binary;
+    sum.binOp = BinOp::Add;
+    sum.args = {identifier(program, "two"), intLit(program, 40)};
+    BOOST_CHECK_EQUAL(
+        asInt(evalConstExpr(program, addExpr(program, std::move(sum)), scope)),
+        42);
+
+    Expr index;
+    index.kind = ExprKind::ArrayIndex;
+    index.text = "Items";
+    BOOST_CHECK_EQUAL(
+        asInt(evalConstExpr(program, addExpr(program, std::move(index)),
+                            scope)),
+        2);
+
+    // A label needs a layout, so it is not a constant expression.
+    ExprId missing = identifier(program, "Missing");
+    BOOST_CHECK_THROW(evalConstExpr(program, missing, scope), EvalError);
+}
+
 BOOST_AUTO_TEST_CASE(literalAndWidths)
 {
     RezWorld world;
