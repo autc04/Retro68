@@ -73,6 +73,10 @@ interface visible without scrolling through implementations.
 ### Symbolic evaluation
 
 - Every unknown is a `Sym` with a data-defined `Computation`.
+- Source-level expressions are **lowered** into the graph at instantiation
+  time: each occurrence of an `Expr` becomes a chain of `Computation` nodes
+  with explicit `SymId` dependencies. There is no AST interpreter at force
+  time.
 - Forcing a symbol is lazy and memoized.
 - Dependencies are explicit; cycles are diagnosed with a dependency chain.
 - Unknown must never be coerced to zero.
@@ -393,7 +397,6 @@ struct Sym {
 
 using Computation = std::variant<
     CConstant,      // fixed value
-    CEvalExpr,      // evaluate ExprId in a ScopeId
     CBinary, CUnary,
     CStart,         // derived position of a node
     CPeek,          // read bits at a symbolic address
@@ -403,6 +406,10 @@ using Computation = std::variant<
     CStringSize     // string size from content/length
 >;
 ```
+
+There is no `CEvalExpr`. Every source-level expression is lowered into the
+graph at instantiation time (see "Expression lowering" below), so every
+dependency is an explicit `SymId` edge.
 
 Forcing rules:
 
@@ -415,68 +422,77 @@ Evaluation failures are exceptions (`EvalError`, `CycleError`) at the core
 boundary; drivers convert them into diagnostics and either abort the resource
 or fall back to `data`.
 
-### Expression evaluation
+### Expression lowering
 
-There is one expression evaluator for the whole toolchain, in
-`Rez/Core/Eval.{h,cc}`. It walks the shared `Expr` tree and returns a `Value`
-(integer or string). It knows nothing about layouts, data trees, or bit
-readers; those enter through providers.
+Source-level expressions (`Expr` trees) are never interpreted at force time.
+Instead, instantiation runs in two passes:
 
-```cpp
-class EvalServices {
-public:
-    virtual ~EvalServices() = default;
+1. **Structure pass.** Walk the schema and data tree. Create all layout
+   nodes, register all labels and counts, create size/start symbols for
+   every node. Record which `ExprId` belongs to which field width, value,
+   fill count, etc., along with the `ScopeId` needed to lower it.
+2. **Lowering pass.** For each recorded `(ExprId, ScopeId)` pair, walk the
+   `Expr` tree and emit a chain of `Computation` nodes with explicit
+   `SymId` dependencies.
 
-    // Defaults describe constant-only evaluation.
-    virtual std::optional<std::int32_t> label(
-        const std::string&, const std::vector<std::int32_t>&)
-    { return std::nullopt; }
+Because the structure pass completes before lowering begins, all labels and
+counts are already registered when an expression references them. Forward
+references resolve through the same tables as backward references.
 
-    virtual std::optional<std::int32_t> count(
-        const std::string&, const std::vector<std::int32_t>&)
-    { return std::nullopt; }
+Lowering rules:
 
-    virtual std::int32_t peek(std::int64_t, std::int32_t,
-                              const yy::location& loc)
-    { throw EvalError("peek is not available", loc); }
-};
+| `Expr` node | Lowers to |
+|---|---|
+| `IntLit`, `StringLit` | `CConstant` |
+| `Binary(op, a, b)` | `CBinary(op, lower(a), lower(b))` |
+| `Unary(op, a)` | `CUnary(op, lower(a))` |
+| `Identifier(name)` (label) | the `start` symbol of the label's node |
+| `Identifier(name)` (named value) | lower the named value's expression |
+| `CountOf(name)` | the count symbol for the named array |
+| `ArrayIndex(name)` | `CConstant(scope.indices[name])` |
+| `Peek(addr, off, w)` | `CPeek(lower(addr), lower(off), lower(w))` |
+| `ReadFile(path)` | `CConstant(fileContents)` |
 
-Value ExprEvaluator::eval(ExprId, const Scope&);
-```
+Named-value shadowing is resolved at lowering time: the compiler knows the
+field and its named values, so it can substitute the named value's
+expression directly. If the identifier does not match a named value, it is
+a label reference.
 
-- Field-local named values and array indices come directly from `Scope` and
-  `Program`.
-- Labels, array counts, and peeks are virtual providers. `Evaluator` (Rez) and
-  `Decoder` (DeRez) implement `EvalServices` privately; the provider role is an
-  implementation detail. Constant-only callers use the base defaults.
-- Constant folding (`literalInt`), `applyBinary`, `applyUnary`, `toInt`, and
-  `toString` are shared by every consumer.
-- Outcomes are three-valued:
-  - **known**: a `Value`;
-  - **unknown**: `UnknownValue`, meaning the current bindings do not determine
-    the expression (including cycles);
-  - **invalid**: `EvalError`, meaning the expression or its use is definitely
-    wrong.
-- Consumers choose the unknown policy:
-  - Rez: an unknown value in a required position is an error; `CycleError` is
-    an `UnknownValue`.
-  - DeRez: an unknown value means this decode attempt cannot proceed; the
-    decoder may try another binding or fall back to `data`.
-  - Parse-time constant folding in `RezWorld` uses the same evaluator with no
-    providers and treats any unknown as invalid.
-- Providers:
-  - Rez labels resolve through the layout/symbol graph (`startOf`), counts
-    through array nodes, and peeks through the symbolic bit reader.
-  - DeRez labels resolve to already-recorded positions, counts to decoded
-    array counts, and peeks read the complete resource buffer directly. A
-    DeRez peek never needs a partial layout: the bytes already exist. Only an
-    unknown address/offset/width produces `UnknownValue`.
-- Search policy is separate. It decides which unknown structural quantities to
-  bind (array ends, switch cases, `$$CountOf` equations), in what order, and
-  when to backtrack or fall back. The evaluator only answers what a given set
-  of bindings implies.
-- `$$read` is evaluated by the shared evaluator. `$$PackedSize` remains
-  unsupported and reports `EvalError`.
+After lowering, the graph contains only `Computation` nodes. The shared
+arithmetic primitives (`applyBinary`, `applyUnary`, `toInt`, `toString`,
+`literalInt`) remain in `Rez/Core/Eval.{h,cc}` and are called by
+`compute()`; the AST walker (`ExprEvaluator`) and the provider interface
+(`EvalServices`) no longer exist.
+
+The only driver-specific hook that remains is the bit source for `CPeek`:
+Rez reads from the symbolic content graph, DeRez reads from the concrete
+buffer. This is a virtual method on the driver, not a provider interface
+for the evaluator.
+
+Outcomes are three-valued:
+
+- **known**: a `Value`;
+- **unknown**: `UnknownValue`, meaning the current bindings do not determine
+  the expression (including cycles);
+- **invalid**: `EvalError`, meaning the expression or its use is definitely
+  wrong.
+
+Consumers choose the unknown policy:
+
+- Rez: an unknown value in a required position is an error; `CycleError` is
+  an `UnknownValue`.
+- DeRez: an unknown value means this decode attempt cannot proceed; the
+  decoder may try another binding or fall back to `data`.
+- Parse-time constant folding in `RezWorld` uses `literalInt` and treats
+  any unknown as invalid.
+
+Search policy is separate. It decides which unknown structural quantities to
+bind (array ends, switch cases, `$$CountOf` equations), in what order, and
+when to backtrack or fall back. The graph only answers what a given set of
+bindings implies.
+
+`$$read` is lowered to a `CConstant` at instantiation time.
+`$$PackedSize` remains unsupported and reports `EvalError`.
 
 ### Layout nodes
 
@@ -658,7 +674,9 @@ resolves (see "Labels during decoding").
 
 ### Instantiation
 
-Schema x data -> layout:
+Schema x data -> layout, in two passes:
+
+**Pass 1 — structure:**
 
 - `Sequence`: walk fields; value-consuming fields consume data items;
   constants consume nothing.
@@ -666,9 +684,17 @@ Schema x data -> layout:
   separators and the element schema. Each element is a sequence with a
   subscript and `ArrayIndex`.
 - `Switch`: select the compiled case by the data tag.
-- `Label`: record the derived position.
-- `SimpleField`: record width/content/value symbols.
-- `Fill`/`Align`: record their size symbols.
+- `Label`: create a zero-size node and register it in the label table.
+- `SimpleField`: create the node; record width/content/value expressions
+  for lowering.
+- `Fill`/`Align`: create the node; record count expressions for lowering.
+
+**Pass 2 — lowering:**
+
+For each expression recorded in pass 1, lower it into the symbol graph
+(see "Expression lowering"). All labels and counts are registered by this
+point, so forward references resolve through the same tables as backward
+references.
 
 ### Sizing and evaluation
 
@@ -683,10 +709,12 @@ Schema x data -> layout:
 
 ### Content and peeks
 
-Rez reads `$$Word`/`$$Long`/`$$BitField` from the symbolic content provider,
-not only from an already-materialized buffer. This handles forward references
-and values needed before materialization. The provider walks the layout tree,
-forces the relevant nodes, and extracts bits; cycles are detected.
+`$$Word`/`$$Long`/`$$BitField` lower to `CPeek` nodes in the symbol graph.
+When forced, a `CPeek` reads from the symbolic content provider, not only
+from an already-materialized buffer. This handles forward references and
+values needed before materialization. The provider walks the layout tree,
+forces the relevant nodes, and extracts bits; cycles are detected by the
+graph's dependency tracking.
 
 ### Materialization
 
@@ -918,8 +946,8 @@ final render/compile comparison remains authoritative.
 
 The current Step 3/4 decoder is a direct left-to-right path for fixed-size
 schemas; it does not use holes. The partial-layout machinery is the target for
-general typed DeRez and reuses the same `ExprEvaluator`, `EvalServices`, `Sym`
-graph, and round-trip oracle.
+general typed DeRez and reuses the same lowering pass, `Sym` graph, and
+round-trip oracle.
 
 ### Decode rules
 
@@ -1289,14 +1317,25 @@ unresolved length, add size caps) would fix issue #250 but not the class of
 bugs, and would not give us DeRez. It fails to address stale forward
 references, convergence, latent hangs/crashes, or the inverse direction.
 
+### Chosen: lower expressions into the symbol graph
+
+Source-level expressions are lowered to `Computation` chains at instantiation
+time rather than interpreted by an AST walker at force time. This makes every
+dependency an explicit `SymId` edge in the graph, which is required for DeRez
+equation solving (e.g., `x = Label2 - Label1` must be visible as
+`CBinary(Sub, start2, start1)`, not hidden inside an opaque evaluation).
+Lowering requires two-pass instantiation so that forward label references
+resolve through the fully populated label table.
+
 ### Rejected for now: fully unified bidirectional constraint solver
 
 A fully symmetric constraint system with unification/interval propagation or
 a linear integer solver would be the most principled and could handle
 `$$CountOf` inversion and ambiguous parses uniformly. It is a much larger
-project and risks overengineering. The architecture keeps the `EvalContext`
-and decoder boundaries isolated so a solver can grow later without rewriting
-the core.
+project and risks overengineering. Lowering expressions into the graph is a
+prerequisite — it makes the constraint structure explicit — but the solver
+itself is deferred. The architecture keeps the graph and decoder boundaries
+isolated so a solver can grow later without rewriting the core.
 
 ### Chosen: no namespace for the core
 
@@ -1341,10 +1380,11 @@ Shared core and tools:
 - `Rez/Core/Model.h` — schema/data arenas, `Program`,
   `ResourceInstance`, `Sym`, `Computation`, layout `Node`.
 - `Rez/Core/Bits.{h,cc}` — `BitReader` and `BitWriter`.
-- `Rez/Core/Eval.{h,cc}` — shared expression evaluator, `EvalServices`,
-  `UnknownValue`, constant folding, and width helpers.
-- `Rez/Core/Compile.{h,cc}` — Rez instantiation, symbolic evaluation,
-  positions, materialization.
+- `Rez/Core/Eval.{h,cc}` — shared arithmetic primitives (`applyBinary`,
+  `applyUnary`, `toInt`, `toString`), constant folding (`literalInt`),
+  `UnknownValue`, and width helpers.
+- `Rez/Core/Compile.{h,cc}` — Rez instantiation (structure pass, lowering
+  pass), symbolic evaluation, positions, materialization.
 - `Rez/Rez.cc` — Rez CLI.
 - `Rez/DeRez.cc` — DeRez CLI, typed output, and data fallback.
 - `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output

@@ -51,6 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
+| Current plan Step 5: lower expressions into the symbol graph | Planned | Replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -725,6 +726,127 @@ Replace the duplicated expression walkers and constant folders with one
 - `DeRezStep3`, `SymbolicRegressions`, `Issue250`, and the RIncludes parse
   test are unchanged.
 
+### Step 5: lower expressions into the symbol graph
+
+**Status: Planned.**
+
+#### Goal
+
+Replace the `CEvalExpr` + `ExprEvaluator` + `EvalServices` design with
+expression lowering into the `Sym` graph at instantiation time. Every
+source-level expression becomes a chain of `Computation` nodes with explicit
+`SymId` dependencies. The AST walker disappears; the graph is the only
+evaluation representation.
+
+#### Motivation
+
+`CEvalExpr` hides dependencies inside an opaque evaluation. When a field
+width is `Label2 - Label1`, the graph sees a single `CEvalExpr` node, not
+the `CBinary(Sub, start2, start1)` structure. This blocks DeRez equation
+solving and makes the dependency graph less useful for diagnostics and
+analysis. Lowering makes every dependency explicit.
+
+#### Sub-steps
+
+##### Step 5a: extract graph evaluation into `Force.{h,cc}`
+
+Pure refactoring; no behavior change.
+
+- New file `Rez/Core/Force.{h,cc}`: `GraphEvaluator` class with `force`,
+  `compute`, `startOf`, `sizeOf`, `computeStart`, `prepareString`,
+  `stringPrefixBits`. Takes a `BitSource&` for `CPeek` computations.
+- New interface `BitSource` with a single method `readBits(pos, width, loc)`.
+  This is the only driver-specific hook that survives lowering; Rez reads
+  from the symbolic layout tree, DeRez reads from the concrete buffer.
+- `Compile.cc`: `Evaluator` loses graph evaluation methods and gains a
+  `GraphEvaluator` member. New `RezBitSource` implements `BitSource` by
+  walking the layout tree (the current `readBits`/`findContaining`/
+  `readNodeBits` logic). `RezBitSource` and `GraphEvaluator` are mutually
+  dependent and use two-phase initialization.
+- `Decompile.cc`: unchanged (the straight-line decoder does not use graph
+  evaluation).
+- Build and run all tests.
+
+##### Step 5b: add `evalConstExpr` to `Eval.{h,cc}`
+
+Constant-only expression evaluation for `RezWorld` resource-spec folding
+and the DeRez straight-line decoder. Handles `IntLit`, `StringLit`,
+`Binary`, `Unary`, `ArrayIndex` (from scope), `ReadFile`. Throws
+`EvalError` on `Identifier`, `CountOf`, `Peek`, `PackedSize`.
+
+This is additive; no existing code changes.
+
+##### Step 5c: add lowering to `Eval.{h,cc}`
+
+- `PendingExpr { SymId target; ExprId expr; ScopeId scope; }` — a reference
+  to an expression that needs lowering, plus the symbol to fill in.
+- `lowerExpressions(ResourceInstance&, const std::vector<PendingExpr>&)` —
+  the pass-2 entry point.
+- `lowerExpr(ResourceInstance&, ExprId, const Scope&) -> Computation` —
+  the recursive lowering walk. Creates child symbols via `addSym` and
+  returns the root `Computation`.
+- Named-value shadowing is resolved at lowering time (the field is known
+  from the scope).
+- Label references resolve through `inst.labels` to the label node's
+  `start` symbol. Count references resolve through `inst.counts`.
+- Subscript arguments are evaluated with a small constant evaluator
+  (`constSubscript`) that handles `IntLit` and `ArrayIndex` only.
+
+This is additive; no existing code changes.
+
+##### Step 5d: split `Compiler::build()` into two passes
+
+- Pass 1 (structure): existing `instantiateFields` logic, but instead of
+  calling `evalSym`, create a placeholder symbol (`CConstant{0}`) and
+  record a `PendingExpr` for later lowering.
+- Pass 2 (lowering): call `lowerExpressions(inst, pending)`.
+- The placeholder is never forced because pass 2 runs before any forcing.
+
+##### Step 5e: remove `CEvalExpr`
+
+- Remove `CEvalExpr` from `Model.h` (struct and variant member).
+- Remove the `CEvalExpr` branch from `GraphEvaluator::compute()`.
+- Remove `Compiler::evalSym()`.
+
+##### Step 5f: remove `EvalServices` from `Evaluator` and `Decoder`
+
+- `Evaluator` (in `Compile.cc`) no longer inherits `EvalServices`. Its
+  `label()`, `count()`, `peek()` overrides are deleted. `CPeek` uses the
+  `BitSource` interface instead.
+- `Decoder` (in `Decompile.cc`) no longer inherits `EvalServices` and no
+  longer has an `ExprEvaluator` member. Uses `evalConstExpr` for constant
+  expressions (fill counts, bitstring widths, named values).
+
+##### Step 5g: update `RezWorld.cc`
+
+Replace `ExprEvaluator` with `evalConstExpr` in `evaluateConstantInt` and
+`evaluateConstantString`.
+
+##### Step 5h: remove `ExprEvaluator`/`EvalServices` from `Eval.{h,cc}`
+
+Delete the classes. Keep `UnknownValue` (still the base of `CycleError`).
+Keep `applyBinary`, `applyUnary`, `toInt`, `toString`, `literalInt`,
+`resolveNamedValue`, `staticWidth`, `fieldWidth`.
+
+##### Step 5i: simplify `fieldWidth`
+
+Remove the `EvalServices*` parameter. Use `evalConstExpr` for `BitString`
+widths. Update `Format.cc` call site (no signature change needed for the
+no-services overload).
+
+##### Step 5j: rewrite `EvalTests.cc`
+
+- Tests that used `ExprEvaluator`/`EvalServices` are rewritten to test
+  `evalConstExpr`, `lowerExpr`, or integration through `compileResource`.
+- `arithmeticAndConcat` and `literalAndWidths` are mostly unchanged.
+- `namedValues`, `labelProvider`, `peekProvider`, `countsAndArrayIndex`
+  need new shapes.
+
+##### Step 5k: build and run all tests
+
+Full host suite, `DeRezStep3`, `SymbolicRegressions`, `Issue250`,
+RIncludes parse test, `DeRezRoundTrip`.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -899,7 +1021,7 @@ if they change.
 
 1. **Scope**: shared core plus a minimal DeRez. Milestone 0 (data-only DeRez)
    and Milestone 1 (symbolic Rez core) are done. The current plan covers only
-   Steps 1–4.
+   Steps 1–5.
 2. **Compatibility target**: our own corpus for now — universal RIncludes,
    `Samples/**/*.r`, `LaunchAPPL/Server/*.r`, `libretro/*.r`. Full language
    coverage is later.
