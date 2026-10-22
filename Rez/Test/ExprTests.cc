@@ -1,4 +1,4 @@
-#define BOOST_TEST_MODULE EvalTests
+#define BOOST_TEST_MODULE ExprTests
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MAIN
 #include <boost/test/unit_test.hpp>

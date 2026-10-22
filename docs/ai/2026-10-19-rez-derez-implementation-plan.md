@@ -1123,8 +1123,10 @@ After Step 5 the names no longer matched the code:
   symbol graph.
 
 Includes, the CMake source list, `Rez/README.md`, and the architecture
-file map were updated. Earlier as-built text keeps the old names, because
-history is not rewritten. All 11 host tests pass after the rename.
+file map were updated. The `RezEvalTests` target and `EvalTests.cc` became
+`RezExprTests` and `ExprTests.cc` for the same reason. Earlier as-built
+text keeps the old names, because history is not rewritten. All 11 host
+tests pass after the rename.
 
 ## Decisions and constraints
 
