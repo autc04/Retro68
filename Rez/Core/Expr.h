@@ -1,5 +1,5 @@
-#ifndef REZ_CORE_EVAL_H
-#define REZ_CORE_EVAL_H
+#ifndef REZ_CORE_EXPR_H
+#define REZ_CORE_EXPR_H
 
 #include <cstdint>
 #include <optional>
@@ -64,4 +64,4 @@ std::optional<unsigned> fieldWidth(const Program& program,
                                    const SimpleField& field,
                                    const Scope& scope);
 
-#endif // REZ_CORE_EVAL_H
+#endif // REZ_CORE_EXPR_H

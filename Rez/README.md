@@ -44,10 +44,10 @@ Rez source
     | RezLexer + RezParser
     v
 Program { schema AST, expression AST, data tree }
-    | Compiler::instantiateFields (schema AST x data tree)
+    | LayoutBuilder::instantiateFields (schema AST x data tree)
     v
 ResourceInstance { layout tree, symbol graph, scopes }
-    | Evaluator::force / emitNode
+    | Materializer::forceRootSize / emitNode
     v
 resource bytes
 ```
@@ -101,7 +101,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
 
-Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Eval.cc`) into a chain of `Computation` nodes with explicit `SymId` dependencies. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved.
+Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a chain of `Computation` nodes with explicit `SymId` dependencies. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved.
 
 ### Layout tree node kinds
 
@@ -111,19 +111,21 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Eval.cc`) into a
 
 | Component | Responsibility | File |
 |---|---|---|
-| `Compiler` | Schema × data → layout; registers labels/counts; no passes | `Rez/Core/Compile.cc` |
+| `LayoutBuilder` | Schema × data → layout; registers labels/counts; records expressions for lowering | `Rez/Core/Compile.cc` |
 | `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/Compile.cc` |
-| `Evaluator` | Forces syms, evaluates `ExprId`s, computes positions/sizes, peeks, emits bits | `Rez/Core/Compile.cc` |
-| `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Compile.cc` |
-| `compileResource` | Creates `ResourceInstance`, instantiates, checks, emits | `Rez/Core/Compile.{h,cc}` |
+| `GraphEvaluator` | Forces syms, computes positions/sizes, prepares strings; `CPeek` via `BitSource` | `Rez/Core/GraphEval.cc` |
+| `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
+| `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Bits.cc` |
+| `lowerExpr` | Turns each `Expr` occurrence into a `Computation` chain | `Rez/Core/Expr.cc` |
+| `compileResource` | Creates `ResourceInstance`, builds, lowers, checks, emits | `Rez/Core/Compile.{h,cc}` |
 | `RezWorld` | Owns `Program` + parser builder stacks; turns parsed resources into `Resource`s | `Rez/RezWorld.{h,cc}` |
 
 ### Flow
 
 1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
-3. `Compiler` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`.
-4. `Evaluator` forces `rootSize`, checks array counts and the 16 MB limit, then emits bytes.
+3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds` and then lowers the recorded expressions into the symbol graph.
+4. `Materializer` forces `rootSize`, checks array counts and the 16 MB limit, then emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 
-The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/Compile.cc` (`Compiler::instantiate*`, `Evaluator::compute/evalExpr/emitNode`).
+The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/Compile.cc` (`LayoutBuilder::instantiate*`, `Materializer::emitNode`) together with `Rez/Core/Expr.cc` (`lowerExpr`) and `Rez/Core/GraphEval.cc` (`GraphEvaluator::compute`).

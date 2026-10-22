@@ -68,8 +68,8 @@ add_library(RezLib
         Core/Value.h
         Core/Model.h
         Core/Bits.h Core/Bits.cc
-        Core/Eval.h Core/Eval.cc
-        Core/Force.h Core/Force.cc
+        Core/Expr.h Core/Expr.cc
+        Core/GraphEval.h Core/GraphEval.cc
         Core/Compile.h Core/Compile.cc
         Core/Decompile.h Core/Decompile.cc
 

@@ -1,5 +1,5 @@
-#ifndef REZ_CORE_FORCE_H
-#define REZ_CORE_FORCE_H
+#ifndef REZ_CORE_GRAPHEVAL_H
+#define REZ_CORE_GRAPHEVAL_H
 
 #include <cstdint>
 #include <map>
@@ -47,4 +47,4 @@ private:
     std::map<NodeId, std::string> stringCache;
 };
 
-#endif // REZ_CORE_FORCE_H
+#endif // REZ_CORE_GRAPHEVAL_H

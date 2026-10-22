@@ -6,8 +6,8 @@
 #include <string>
 #include <utility>
 
-#include "Core/Eval.h"
-#include "Core/Force.h"
+#include "Core/Expr.h"
+#include "Core/GraphEval.h"
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
 #include "RezWorld.h"

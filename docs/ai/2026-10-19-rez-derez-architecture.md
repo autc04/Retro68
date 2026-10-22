@@ -458,12 +458,12 @@ field and its named values, so it can substitute the named value's
 expression directly. If the identifier does not match a named value, it is
 a label reference.
 
-After lowering, the graph contains only `Computation` nodes. `Rez/Core/Eval.{h,cc}`
+After lowering, the graph contains only `Computation` nodes. `Rez/Core/Expr.{h,cc}`
 holds the lowering pass, constant-only evaluation (`evalConstExpr`), and the
 shared arithmetic primitives (`applyBinary`, `applyUnary`, `toInt`,
 `toString`, `literalInt`); the graph itself is forced by
-`Rez/Core/Force.{h,cc}`. The AST walker (`ExprEvaluator`) and the provider
-interface (`EvalServices`) no longer exist.
+`Rez/Core/GraphEval.{h,cc}`. The AST walker (`ExprEvaluator`) and the
+provider interface (`EvalServices`) no longer exist.
 
 The only driver-specific hook that remains is the bit source for `CPeek`.
 `GraphEvaluator` takes a `BitSource&`; `RezBitSource` reads from the symbolic
@@ -1382,15 +1382,16 @@ Shared core and tools:
 - `Rez/Core/Model.h` — schema/data arenas, `Program`,
   `ResourceInstance`, `Sym`, `Computation`, layout `Node`.
 - `Rez/Core/Bits.{h,cc}` — `BitReader` and `BitWriter`.
-- `Rez/Core/Eval.{h,cc}` — expression lowering (`PendingExpr`,
+- `Rez/Core/Expr.{h,cc}` — expression lowering (`PendingExpr`,
   `lowerExpr`, `lowerExpressions`), constant-only evaluation
   (`evalConstExpr`), shared arithmetic primitives (`applyBinary`,
   `applyUnary`, `toInt`, `toString`), constant folding (`literalInt`),
   `UnknownValue`, and width helpers.
-- `Rez/Core/Force.{h,cc}` — `GraphEvaluator` (force, compute, positions and
-  sizes, string preparation) and the `BitSource` interface for `CPeek`.
-- `Rez/Core/Compile.{h,cc}` — Rez instantiation (structure pass, lowering
-  pass), `RezBitSource`, emission, materialization.
+- `Rez/Core/GraphEval.{h,cc}` — `GraphEvaluator` (force, compute, positions
+  and sizes, string preparation) and the `BitSource` interface for `CPeek`.
+- `Rez/Core/Compile.{h,cc}` — the Compiler module: `LayoutBuilder`
+  (structure pass, lowering pass), `Materializer` (size checks, emission,
+  verification), `RezBitSource`, and `compileResource`.
 - `Rez/Rez.cc` — Rez CLI.
 - `Rez/DeRez.cc` — DeRez CLI, typed output, and data fallback.
 - `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output

@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "Core/Eval.h"
+#include "Core/Expr.h"
 #include "ResourceFork.h"
 
 namespace

@@ -5,7 +5,7 @@
 #include <utility>
 
 #include "Core/Compile.h"
-#include "Core/Eval.h"
+#include "Core/Expr.h"
 #include "Diagnostic.h"
 
 RezWorld::RezWorld()

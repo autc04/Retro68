@@ -1,8 +1,8 @@
 #include "Core/Compile.h"
 
 #include "Core/Bits.h"
-#include "Core/Eval.h"
-#include "Core/Force.h"
+#include "Core/Expr.h"
+#include "Core/GraphEval.h"
 #include "Core/Model.h"
 
 #include <algorithm>
@@ -72,7 +72,7 @@ const StringFieldData& stringData(const Node& node)
     fail("expected a string field node", node.loc);
 }
 
-// Compiler: instantiation
+// LayoutBuilder: instantiation
 // ---------------------------------------------------------------------------
 
 struct Cursor
@@ -115,10 +115,10 @@ struct Cursor
     }
 };
 
-class Compiler
+class LayoutBuilder
 {
 public:
-    Compiler(ResourceInstance& inst, Context& ctx)
+    LayoutBuilder(ResourceInstance& inst, Context& ctx)
         : inst(inst), ctx(ctx)
     {}
 
@@ -155,7 +155,7 @@ private:
     std::vector<PendingExpr> pending;
 };
 
-NodeId Compiler::build(const TypeDefinition& type, DataId body)
+NodeId LayoutBuilder::build(const TypeDefinition& type, DataId body)
 {
     // Pass 1 (structure): create every node and register every label, count,
     // and scope. Expressions are recorded as pending.
@@ -173,7 +173,7 @@ NodeId Compiler::build(const TypeDefinition& type, DataId body)
     return root;
 }
 
-SymId Compiler::addSym(Computation comp, yy::location loc)
+SymId LayoutBuilder::addSym(Computation comp, yy::location loc)
 {
     Sym s;
     s.comp = std::move(comp);
@@ -181,12 +181,12 @@ SymId Compiler::addSym(Computation comp, yy::location loc)
     return inst.syms.add(std::move(s));
 }
 
-SymId Compiler::constantInt(std::int32_t v, yy::location loc)
+SymId LayoutBuilder::constantInt(std::int32_t v, yy::location loc)
 {
     return addSym(CConstant{Value{v}}, std::move(loc));
 }
 
-ScopeId Compiler::makeScope(FieldId field, yy::location loc)
+ScopeId LayoutBuilder::makeScope(FieldId field, yy::location loc)
 {
     Scope s;
     s.field = field;
@@ -195,7 +195,7 @@ ScopeId Compiler::makeScope(FieldId field, yy::location loc)
     return inst.scopes.add(std::move(s));
 }
 
-SymId Compiler::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
+SymId LayoutBuilder::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
 {
     if(!expr.valid())
         return noSym;
@@ -207,14 +207,14 @@ SymId Compiler::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
     return target;
 }
 
-NodeId Compiler::addNode(Node node)
+NodeId LayoutBuilder::addNode(Node node)
 {
     NodeId id = inst.nodes.add(std::move(node));
     inst.nodes[id].start = addSym(CStart{id}, inst.nodes[id].loc);
     return id;
 }
 
-NodeId Compiler::makeSequence(const std::vector<NodeId>& children,
+NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
                               yy::location loc, NodeKind kind)
 {
     Node node{emptyNodePayload(kind, loc)};
@@ -233,7 +233,7 @@ NodeId Compiler::makeSequence(const std::vector<NodeId>& children,
     return id;
 }
 
-NodeId Compiler::instantiateFields(const FieldRange& fields, Cursor& cur,
+NodeId LayoutBuilder::instantiateFields(const FieldRange& fields, Cursor& cur,
                                    bool elementMode, bool checkExtra,
                                    yy::location loc)
 {
@@ -252,7 +252,7 @@ NodeId Compiler::instantiateFields(const FieldRange& fields, Cursor& cur,
     return makeSequence(children, std::move(loc));
 }
 
-NodeId Compiler::instantiateField(FieldId fieldId, Cursor& cur, bool elementMode)
+NodeId LayoutBuilder::instantiateField(FieldId fieldId, Cursor& cur, bool elementMode)
 {
     const Field& field = inst.field(fieldId);
 
@@ -306,7 +306,7 @@ NodeId Compiler::instantiateField(FieldId fieldId, Cursor& cur, bool elementMode
     fail("unsupported field", yy::location());
 }
 
-NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
+NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
                                         Cursor& cur, bool elementMode)
 {
     ScopeId scope = makeScope(fieldId, f.loc);
@@ -378,14 +378,14 @@ NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
     }
 }
 
-ExprId Compiler::resolveNamedValue(ExprId expr, ScopeId scope, int depth)
+ExprId LayoutBuilder::resolveNamedValue(ExprId expr, ScopeId scope, int depth)
 {
     const Scope& s = inst.scopes[scope];
     const Field* field = s.field.valid() ? &inst.field(s.field) : nullptr;
     return ::resolveNamedValue(*inst.program, field, expr, depth);
 }
 
-std::vector<ExprId> Compiler::compoundComponents(DataId compound, yy::location loc)
+std::vector<ExprId> LayoutBuilder::compoundComponents(DataId compound, yy::location loc)
 {
     std::vector<ExprId> out;
     for(const DataToken& token : inst.data(compound).tokens)
@@ -401,7 +401,7 @@ std::vector<ExprId> Compiler::compoundComponents(DataId compound, yy::location l
     return out;
 }
 
-NodeId Compiler::instantiateCompoundField(FieldId fieldId, const SimpleField& f,
+NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId, const SimpleField& f,
                                           ScopeId scope, const DataItem* item)
 {
     std::vector<ExprId> components;
@@ -446,7 +446,7 @@ NodeId Compiler::instantiateCompoundField(FieldId fieldId, const SimpleField& f,
     return makeSequence(children, f.loc, NodeKind::Compound);
 }
 
-std::uint32_t Compiler::countSlots(FieldRange fields) const
+std::uint32_t LayoutBuilder::countSlots(FieldRange fields) const
 {
     std::uint32_t n = 0;
     for(std::uint32_t i = 0; i < fields.count; ++i)
@@ -464,7 +464,7 @@ std::uint32_t Compiler::countSlots(FieldRange fields) const
     return n;
 }
 
-NodeId Compiler::instantiateArray(FieldId fieldId, const ArrayField& f,
+NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& f,
                                   const DataItem& item)
 {
     if(item.kind != DataItemKind::Compound)
@@ -547,7 +547,7 @@ NodeId Compiler::instantiateArray(FieldId fieldId, const ArrayField& f,
     return makeSequence(elements, f.loc, NodeKind::Array);
 }
 
-NodeId Compiler::instantiateSwitch(FieldId, const SwitchField& f,
+NodeId LayoutBuilder::instantiateSwitch(FieldId, const SwitchField& f,
                                    const DataItem& item)
 {
     if(item.kind != DataItemKind::Case)
@@ -757,13 +757,13 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
 }
 
 // ---------------------------------------------------------------------------
-// Evaluator: Rez emission and diagnostics
+// Materializer: Rez emission and diagnostics
 // ---------------------------------------------------------------------------
 
-class Evaluator
+class Materializer
 {
 public:
-    Evaluator(ResourceInstance& inst, Context& ctx)
+    Materializer(ResourceInstance& inst, Context& ctx)
         : inst(inst), ctx(ctx), bitSource(inst), graph(inst, bitSource)
     {
         bitSource.setEvaluator(&graph);
@@ -788,7 +788,7 @@ private:
     BitWriter writer;
 };
 
-std::size_t Evaluator::forceRootSize()
+std::size_t Materializer::forceRootSize()
 {
     std::int32_t bits = graph.forceInt(inst.rootSize);
     if(bits < 0)
@@ -803,7 +803,7 @@ std::size_t Evaluator::forceRootSize()
     return static_cast<std::size_t>(bits);
 }
 
-void Evaluator::checkArrayConstraints()
+void Materializer::checkArrayConstraints()
 {
     for(const auto& c : inst.arrayConstraints)
     {
@@ -818,7 +818,7 @@ void Evaluator::checkArrayConstraints()
     }
 }
 
-std::string Evaluator::emit()
+std::string Materializer::emit()
 {
     emitNode(inst.root);
     std::size_t expected = static_cast<std::size_t>(graph.forceInt(inst.rootSize));
@@ -832,14 +832,14 @@ std::string Evaluator::emit()
     return writer.data();
 }
 
-std::string Evaluator::dump()
+std::string Materializer::dump()
 {
     std::ostringstream out;
     dumpNode(out, inst.root, 0);
     return out.str();
 }
 
-void Evaluator::emitNode(NodeId id)
+void Materializer::emitNode(NodeId id)
 {
     const Node& node = inst.nodes[id];
     switch(nodeKind(node))
@@ -890,7 +890,7 @@ void Evaluator::emitNode(NodeId id)
     }
 }
 
-void Evaluator::dumpNode(std::ostringstream& out, NodeId id, int depth)
+void Materializer::dumpNode(std::ostringstream& out, NodeId id, int depth)
 {
     const Node& n = inst.nodes[id];
     out << std::string(depth * 2, ' ');
@@ -941,16 +941,16 @@ CompileResult compileResource(const Program& program,
                            ? std::numeric_limits<std::size_t>::max()
                            : maxBytes * 8;
 
-        Compiler compiler(inst, ctx);
-        NodeId root = compiler.build(type, body);
+        LayoutBuilder builder(inst, ctx);
+        NodeId root = builder.build(type, body);
         inst.root = root;
         inst.rootSize = inst.nodes[root].size;
 
-        Evaluator evaluator(inst, ctx);
-        evaluator.checkArrayConstraints();
-        evaluator.forceRootSize();
-        result.data = evaluator.emit();
-        result.layout = evaluator.dump();
+        Materializer materializer(inst, ctx);
+        materializer.checkArrayConstraints();
+        materializer.forceRootSize();
+        result.data = materializer.emit();
+        result.layout = materializer.dump();
         result.ok = !ctx.hadError;
     }
     catch(const EvalError& e)

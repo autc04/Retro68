@@ -1108,6 +1108,24 @@ already-decoded label inside a width or fill count, because `evalConstExpr`
 rejects labels. The general decoder resolves those through the symbol graph.
 No current test or fixed-size schema depends on it.
 
+### 2026-10-22: classes and modules renamed for role clarity
+
+After Step 5 the names no longer matched the code:
+
+- `Compiler` → **`LayoutBuilder`**: it instantiates and lowers, while the
+  Compiler is the whole module (`compileResource` plus its helpers).
+- `Evaluator` → **`Materializer`**: it no longer evaluates, and the name
+  collided with `GraphEvaluator`. Its job is the architecture document's
+  Materialization sequence.
+- `Core/Eval.{h,cc}` → **`Core/Expr.{h,cc}`**: the module handles expression
+  operators, constant evaluation, folding, and lowering.
+- `Core/Force.{h,cc}` → **`Core/GraphEval.{h,cc}`**: the module evaluates the
+  symbol graph.
+
+Includes, the CMake source list, `Rez/README.md`, and the architecture
+file map were updated. Earlier as-built text keeps the old names, because
+history is not rewritten. All 11 host tests pass after the rename.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
