@@ -304,9 +304,8 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
     BOOST_REQUIRE(bin);
     BOOST_CHECK(bin->op == BinOp::Add);
 
-    EvalServices services;
     StubBitSource bits;
-    GraphEvaluator graph(inst, bits, services);
+    GraphEvaluator graph(inst, bits);
     BOOST_CHECK_EQUAL(asInt(graph.force(bin->a)), 2);
     BOOST_CHECK_EQUAL(asInt(graph.force(bin->b)), 40);
     BOOST_CHECK_EQUAL(graph.forceInt(target), 42);

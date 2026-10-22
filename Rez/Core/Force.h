@@ -8,8 +8,6 @@
 
 #include "Core/Model.h"
 
-class EvalServices;
-
 // Driver-specific bit source for CPeek computations. Rez reads from the
 // symbolic layout tree; DeRez reads from the concrete resource buffer.
 class BitSource
@@ -22,16 +20,11 @@ public:
 
 // Graph evaluator: forces symbols, computes positions and sizes, prepares
 // strings. Shared between Rez and DeRez.
-//
-// The EvalServices reference is temporary: it exists only to evaluate
-// CEvalExpr nodes. When CEvalExpr is removed (Step 5e), the parameter
-// goes away.
 class GraphEvaluator
 {
 public:
-    GraphEvaluator(ResourceInstance& inst, BitSource& bits,
-                   EvalServices& exprServices)
-        : inst(inst), bits(bits), exprServices(exprServices)
+    GraphEvaluator(ResourceInstance& inst, BitSource& bits)
+        : inst(inst), bits(bits)
     {}
 
     Value force(SymId id);
@@ -49,7 +42,6 @@ private:
 
     ResourceInstance& inst;
     BitSource& bits;
-    EvalServices& exprServices;
     std::vector<SymId> stack;
     std::map<NodeId, bool> stringFallback;
     std::map<NodeId, std::string> stringCache;

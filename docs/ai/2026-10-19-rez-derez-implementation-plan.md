@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5d done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5e done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -829,9 +829,20 @@ the rejected label case.
 
 ##### Step 5e: remove `CEvalExpr`
 
-- Remove `CEvalExpr` from `Model.h` (struct and variant member).
-- Remove the `CEvalExpr` branch from `GraphEvaluator::compute()`.
-- Remove `Compiler::evalSym()`.
+**Status: Done (2026-10-22).**
+
+- Removed `CEvalExpr` from `Model.h` (struct and variant member) and the
+  `CEvalExpr` branch from `GraphEvaluator::compute()`.
+- `Compiler::evalSym` was already replaced by `pendingSym` in Step 5d.
+- `GraphEvaluator` lost its temporary `EvalServices&` parameter.
+- Deviation: `Evaluator` also lost its `EvalServices` inheritance and the
+  `label`/`count`/`peek` overrides in this step. They existed solely to
+  serve `CEvalExpr`, so keeping them would have left dead code. Step 5f
+  therefore covers the `Decoder` only.
+- `Rez/README.md` updated: no expression interpreter at evaluation time;
+  the `Computation` list and the lowering explanation replace the old
+  `CEvalExpr` bridge text.
+- All 11 host tests pass.
 
 ##### Step 5f: remove `EvalServices` from `Evaluator` and `Decoder`
 

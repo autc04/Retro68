@@ -111,12 +111,6 @@ Value GraphEvaluator::compute(SymId id)
             if constexpr(std::is_same_v<T, CConstant>)
                 return c.value;
 
-            else if constexpr(std::is_same_v<T, CEvalExpr>)
-            {
-                ExprEvaluator evaluator(*inst.program, exprServices);
-                return evaluator.eval(c.expr, inst.scopes[c.scope], 0);
-            }
-
             else if constexpr(std::is_same_v<T, CBinary>)
                 return applyBinary(c.op, force(c.a), force(c.b), sym.loc);
 

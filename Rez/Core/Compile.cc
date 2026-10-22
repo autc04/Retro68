@@ -760,11 +760,11 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
 // Evaluator: Rez emission and diagnostics
 // ---------------------------------------------------------------------------
 
-class Evaluator : private EvalServices
+class Evaluator
 {
 public:
     Evaluator(ResourceInstance& inst, Context& ctx)
-        : inst(inst), ctx(ctx), bitSource(inst), graph(inst, bitSource, *this)
+        : inst(inst), ctx(ctx), bitSource(inst), graph(inst, bitSource)
     {
         bitSource.setEvaluator(&graph);
     }
@@ -776,17 +776,6 @@ public:
     bool hadError() const { return ctx.hadError; }
 
 private:
-    // --- EvalServices (temporary, for CEvalExpr) ---
-
-    std::optional<std::int32_t> label(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override;
-    std::optional<std::int32_t> count(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override;
-    std::int32_t peek(std::int64_t position, std::int32_t width,
-                      const yy::location& loc) override;
-
     // --- emission ---
 
     void emitNode(NodeId id);
@@ -848,30 +837,6 @@ std::string Evaluator::dump()
     std::ostringstream out;
     dumpNode(out, inst.root, 0);
     return out.str();
-}
-
-std::optional<std::int32_t> Evaluator::label(
-    const std::string& name, const std::vector<std::int32_t>& path)
-{
-    auto it = inst.labels.find(std::make_pair(name, path));
-    if(it == inst.labels.end())
-        return std::nullopt;
-    return static_cast<std::int32_t>(graph.startOf(it->second));
-}
-
-std::optional<std::int32_t> Evaluator::count(
-    const std::string& name, const std::vector<std::int32_t>& path)
-{
-    auto it = inst.counts.find(std::make_pair(name, path));
-    if(it == inst.counts.end())
-        return std::nullopt;
-    return static_cast<std::int32_t>(it->second);
-}
-
-std::int32_t Evaluator::peek(std::int64_t position, std::int32_t width,
-                             const yy::location& loc)
-{
-    return bitSource.readBits(position, width, loc);
 }
 
 void Evaluator::emitNode(NodeId id)

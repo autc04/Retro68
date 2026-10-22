@@ -35,7 +35,7 @@ Terminology used in the notes and code:
 - **Data tree** always means `Program::data` (`DataCompound`/`DataItem`), i.e. the parsed resource body. It never means the layout.
 - **Layout tree** or **instance tree** means `ResourceInstance::nodes` (`Node`).
 - **Program** is parse-once state shared by all resources; **ResourceInstance** is per-resource state created during compilation.
-- Expressions exist in both places: schema expressions are reusable templates, data expressions belong to one resource. Evaluation is always per-instance via `CEvalExpr { ExprId, ScopeId }`.
+- Expressions exist in both places: schema expressions are reusable templates, data expressions belong to one resource. Every occurrence is lowered into the per-resource symbol graph; there is no expression interpreter at evaluation time.
 
 At a glance:
 
@@ -91,7 +91,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `body` | `DataId` of this resource's parsed body | `Rez/Core/Model.h` |
 | `syms: SymArena` | Lazy dependency graph nodes | `Rez/Core/Model.h` |
 | `Sym` | `{state, value, Computation, loc}` | `Rez/Core/Model.h` |
-| `Computation` | `variant<CConstant, CEvalExpr, CBinary, CUnary, CStart, CPeek, CSum, CFillSize, CAlignSize, CStringSize>` | `Rez/Core/Model.h` |
+| `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CPeek, CSum, CFillSize, CAlignSize, CStringSize>` | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
 | `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
 | `Node` | `{kind, size SymId, start SymId, parent, index, child range, field Syms}` | `Rez/Core/Model.h` |
@@ -101,7 +101,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
 
-`CEvalExpr { ExprId, ScopeId }` is the bridge: `ExprId` points into the shared `Program::exprs`; `ScopeId` points at this resource's scope. A schema expression is a template reused by every element/resource; each occurrence gets its own `Sym`.
+Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Eval.cc`) into a chain of `Computation` nodes with explicit `SymId` dependencies. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved.
 
 ### Layout tree node kinds
 

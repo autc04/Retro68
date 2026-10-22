@@ -168,15 +168,6 @@ struct CConstant
     Value value;
 };
 
-// Evaluate an expression in the context of one schema field instance. The
-// scope supplies field-local named values, the current array subscripts and
-// the current array indices.
-struct CEvalExpr
-{
-    ExprId expr = noExpr;
-    ScopeId scope = noScope;
-};
-
 struct CBinary
 {
     BinOp op = BinOp::Add;
@@ -227,7 +218,7 @@ struct CStringSize
     NodeId node = noNode;
 };
 
-using Computation = std::variant<CConstant, CEvalExpr, CBinary, CUnary,
+using Computation = std::variant<CConstant, CBinary, CUnary,
                                  CStart, CPeek, CSum,
                                  CFillSize, CAlignSize, CStringSize>;
 
