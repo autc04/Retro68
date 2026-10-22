@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5j done; building and validating |
+| Current plan Step 5: lower expressions into the symbol graph | Done | No AST evaluator; expressions lower into the graph |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -728,7 +728,7 @@ Replace the duplicated expression walkers and constant folders with one
 
 ### Step 5: lower expressions into the symbol graph
 
-**Status: Planned.**
+**Status: Done (2026-10-22).**
 
 #### Goal
 
@@ -911,8 +911,16 @@ cannot compile while half the removal is in place.
 
 ##### Step 5k: build and run all tests
 
-Full host suite, `DeRezStep3`, `SymbolicRegressions`, `Issue250`,
-RIncludes parse test, `DeRezRoundTrip`.
+**Status: Done (2026-10-22).**
+
+- Clean rebuild of the whole host tree succeeded with no errors.
+- `ctest`: 11/11 pass, including `RezUnitTests`, `RezFormatTests`,
+  `RezDecompileTests`, `RezEvalTests`, `DeRezRoundTrip`, `DeRezStep1`,
+  `Step1b`, `DeRezStep3`, `RIncludesParse`, `Issue250`, and
+  `SymbolicRegressions`.
+- Sample resources `Samples/Dialog/dialog.r`,
+  `Samples/SharedLibrary/library.r`, and
+  `LaunchAPPL/Server/LauncherIcon.r` still compile.
 
 ## Test strategy
 
@@ -1080,6 +1088,25 @@ partial LayoutTree and does not use Hole payloads. For the fixed-size subset
 there is nothing to search or backtrack, so the hole machinery has no role
 yet; it remains part of the future general design for variable-size and
 ambiguous decoding.
+
+### 2026-10-22: Step 5 implemented with three deviations
+
+Step 5 landed as planned except for the following, each recorded in its
+sub-step:
+
+- Subscript arguments are evaluated with `evalConstExpr` instead of a
+dedicated `IntLit`/`ArrayIndex` helper. This accepts more constant forms and
+still rejects layout-dependent ones.
+- Step 5e also removed `Evaluator`'s `EvalServices` inheritance, because that
+inheritance existed only to serve `CEvalExpr`. Step 5f consequently covered
+the DeRez `Decoder` only.
+- Steps 5h, 5i, and 5j are one commit: the library and the test target
+cannot compile while only part of the removal is in place.
+
+The temporary Step 3 decoder lost the ability to resolve an
+already-decoded label inside a width or fill count, because `evalConstExpr`
+rejects labels. The general decoder resolves those through the symbol graph.
+No current test or fixed-size schema depends on it.
 
 ## Decisions and constraints
 
