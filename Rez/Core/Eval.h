@@ -17,57 +17,6 @@ public:
     using EvalError::EvalError;
 };
 
-// External bindings used by the expression evaluator. Field-local named
-// values and array indices are read directly from Program and Scope; these
-// providers supply everything else.
-//
-// The defaults describe constant-only evaluation: no labels, no counts, and
-// no bit source. Concrete evaluators override the providers they can answer.
-class EvalServices
-{
-public:
-    virtual ~EvalServices() = default;
-
-    // Exact lookup; the evaluator handles walking out of enclosing arrays.
-    virtual std::optional<std::int32_t> label(
-        const std::string&, const std::vector<std::int32_t>&)
-    {
-        return std::nullopt;
-    }
-
-    virtual std::optional<std::int32_t> count(
-        const std::string&, const std::vector<std::int32_t>&)
-    {
-        return std::nullopt;
-    }
-
-    // Read width bits at an absolute bit position.
-    virtual std::int32_t peek(std::int64_t, std::int32_t,
-                              const yy::location& loc)
-    {
-        throw EvalError("peek is not available", loc);
-    }
-};
-
-class ExprEvaluator
-{
-public:
-    ExprEvaluator(const Program& program, EvalServices& services)
-        : program(program), services(services)
-    {}
-
-    Value eval(ExprId id, const Scope& scope, int depth = 0) const;
-
-private:
-    Value evalIdentifier(const Expr& e, const Scope& scope, int depth) const;
-    Value evalCountOf(const Expr& e, const Scope& scope, int depth) const;
-    std::vector<std::int32_t> subscripts(const Expr& e, const Scope& scope,
-                                         int depth) const;
-
-    const Program& program;
-    EvalServices& services;
-};
-
 std::int32_t toInt(const Value& v, yy::location loc);
 const std::string& toString(const Value& v, yy::location loc);
 
@@ -113,7 +62,6 @@ std::optional<unsigned> fieldWidth(const Program& program,
                                    const SimpleField& field);
 std::optional<unsigned> fieldWidth(const Program& program,
                                    const SimpleField& field,
-                                   const Scope& scope,
-                                   EvalServices* services = nullptr);
+                                   const Scope& scope);
 
 #endif // REZ_CORE_EVAL_H

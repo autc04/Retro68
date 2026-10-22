@@ -3,7 +3,6 @@
 #define BOOST_TEST_MAIN
 #include <boost/test/unit_test.hpp>
 
-#include <functional>
 #include <string>
 #include <utility>
 
@@ -54,49 +53,6 @@ ExprId identifier(Program& program, std::string name)
     return addExpr(program, std::move(e));
 }
 
-ExprId binary(Program& program, BinOp op, ExprId a, ExprId b)
-{
-    Expr e;
-    e.kind = ExprKind::Binary;
-    e.binOp = op;
-    e.args = {a, b};
-    return addExpr(program, std::move(e));
-}
-
-using BindingLookup = std::function<std::optional<std::int32_t>(
-    const std::string&, const std::vector<std::int32_t>&)>;
-
-class TestServices : public EvalServices
-{
-public:
-    BindingLookup labelFn;
-    BindingLookup countFn;
-    std::function<std::int32_t(std::int64_t, std::int32_t,
-                               const yy::location&)> peekFn;
-
-    std::optional<std::int32_t> label(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override
-    {
-        return labelFn ? labelFn(name, path) : std::nullopt;
-    }
-
-    std::optional<std::int32_t> count(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override
-    {
-        return countFn ? countFn(name, path) : std::nullopt;
-    }
-
-    std::int32_t peek(std::int64_t position, std::int32_t width,
-                      const yy::location& loc) override
-    {
-        if(peekFn)
-            return peekFn(position, width, loc);
-        return EvalServices::peek(position, width, loc);
-    }
-};
-
 struct StubBitSource : BitSource
 {
     std::int32_t readBits(std::int64_t, std::int32_t,
@@ -126,116 +82,70 @@ BOOST_AUTO_TEST_CASE(arithmeticAndConcat)
                       EvalError);
 }
 
-BOOST_AUTO_TEST_CASE(namedValues)
+BOOST_AUTO_TEST_CASE(loweringCountOf)
 {
     RezWorld world;
-    parse(world, "type 'EVAL' { integer zero, one, two; };");
+    parse(world, "type 'CNTL' { integer; };");
 
     Program& program = world.getProgram();
-    const TypeDefinition& type = typeDefinition(world, "EVAL");
+    const TypeDefinition& type = typeDefinition(world, "CNTL");
 
-    Scope scope;
-    scope.field = program.fieldAt(type.fields, 0);
-
-    EvalServices services;
-    ExprEvaluator evaluator(program, services);
-
-    ExprId two = identifier(program, "two");
-    BOOST_CHECK_EQUAL(asInt(evaluator.eval(two, scope)), 2);
-}
-
-BOOST_AUTO_TEST_CASE(labelProvider)
-{
-    RezWorld world;
-    parse(world, "type 'EVAL' { integer; };");
-
-    Program& program = world.getProgram();
-    const TypeDefinition& type = typeDefinition(world, "EVAL");
-
-    Scope scope;
-    scope.field = program.fieldAt(type.fields, 0);
-
-    TestServices services;
-    services.labelFn = [](const std::string& name,
-                          const std::vector<std::int32_t>& path)
-        -> std::optional<std::int32_t>
-    {
-        if(name == "Here" && path.empty())
-            return 100;
-        return std::nullopt;
-    };
-
-    ExprEvaluator evaluator(program, services);
-
-    ExprId sum = binary(program, BinOp::Add, identifier(program, "Here"),
-                        intLit(program, 5));
-    BOOST_CHECK_EQUAL(asInt(evaluator.eval(sum, scope)), 105);
-
-    ExprId missing = identifier(program, "Missing");
-    BOOST_CHECK_THROW(evaluator.eval(missing, scope), UnknownValue);
-}
-
-BOOST_AUTO_TEST_CASE(peekProvider)
-{
-    RezWorld world;
-    parse(world, "type 'EVAL' { integer; };");
-
-    Program& program = world.getProgram();
-    const TypeDefinition& type = typeDefinition(world, "EVAL");
-
-    Scope scope;
-    scope.field = program.fieldAt(type.fields, 0);
-
-    TestServices services;
-    services.peekFn = [](std::int64_t position, std::int32_t width,
-                         const yy::location&) -> std::int32_t
-    {
-        BOOST_CHECK_EQUAL(position, 13);
-        BOOST_CHECK_EQUAL(width, 8);
-        return 0x7F;
-    };
-
-    ExprEvaluator evaluator(program, services);
-
-    Expr e;
-    e.kind = ExprKind::Peek;
-    e.args = {intLit(program, 10), intLit(program, 3), intLit(program, 8)};
-    ExprId peek = addExpr(program, std::move(e));
-
-    BOOST_CHECK_EQUAL(asInt(evaluator.eval(peek, scope)), 0x7F);
-}
-
-BOOST_AUTO_TEST_CASE(countsAndArrayIndex)
-{
-    RezWorld world;
-    parse(world, "type 'EVAL' { integer; };");
-
-    Program& program = world.getProgram();
-    const TypeDefinition& type = typeDefinition(world, "EVAL");
+    ResourceInstance inst;
+    inst.program = &program;
 
     Scope scope;
     scope.field = program.fieldAt(type.fields, 0);
     scope.indices["Items"] = 2;
+    inst.counts[{"Items", {}}] = 3;
 
-    TestServices services;
-    services.countFn = [](const std::string& name,
-                          const std::vector<std::int32_t>&)
-        -> std::optional<std::int32_t>
-    {
-        return name == "Items" ? std::optional<std::int32_t>{3} : std::nullopt;
-    };
-
-    ExprEvaluator evaluator(program, services);
-
+    // A count becomes a constant in the graph; it is not a lookup node.
     Expr count;
     count.kind = ExprKind::CountOf;
     count.text = "Items";
-    BOOST_CHECK_EQUAL(asInt(evaluator.eval(addExpr(program, count), scope)), 3);
+    Computation comp = lowerExpr(inst, addExpr(program, std::move(count)), scope);
 
+    const auto *constant = std::get_if<CConstant>(&comp);
+    BOOST_REQUIRE(constant);
+    BOOST_CHECK_EQUAL(asInt(constant->value), 3);
+
+    // An array index comes from the scope.
     Expr index;
     index.kind = ExprKind::ArrayIndex;
     index.text = "Items";
-    BOOST_CHECK_EQUAL(asInt(evaluator.eval(addExpr(program, index), scope)), 2);
+    comp = lowerExpr(inst, addExpr(program, std::move(index)), scope);
+
+    constant = std::get_if<CConstant>(&comp);
+    BOOST_REQUIRE(constant);
+    BOOST_CHECK_EQUAL(asInt(constant->value), 2);
+}
+
+BOOST_AUTO_TEST_CASE(loweringPeek)
+{
+    RezWorld world;
+    parse(world, "type 'PEEK' { integer; };");
+
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeDefinition(world, "PEEK");
+
+    ResourceInstance inst;
+    inst.program = &program;
+
+    Scope scope;
+    scope.field = program.fieldAt(type.fields, 0);
+
+    Expr e;
+    e.kind = ExprKind::Peek;
+    e.args = {intLit(program, 10), intLit(program, 3), intLit(program, 8)};
+    Computation comp = lowerExpr(inst, addExpr(program, std::move(e)), scope);
+
+    const auto *peek = std::get_if<CPeek>(&comp);
+    BOOST_REQUIRE(peek);
+
+    StubBitSource bits;
+    GraphEvaluator graph(inst, bits);
+    BOOST_CHECK_EQUAL(graph.forceInt(peek->address), 10);
+    BOOST_CHECK_EQUAL(graph.forceInt(peek->offset), 3);
+    BOOST_CHECK_EQUAL(graph.forceInt(peek->width), 8);
 }
 
 BOOST_AUTO_TEST_CASE(constExpr)

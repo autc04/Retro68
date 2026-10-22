@@ -82,138 +82,6 @@ Value applyBinary(BinOp op, Value a, Value b, yy::location loc)
     evalFail("invalid binary operation", loc);
 }
 
-std::vector<std::int32_t> ExprEvaluator::subscripts(const Expr& e,
-                                                    const Scope& scope,
-                                                    int depth) const
-{
-    if(e.args.empty())
-        return scope.path;
-
-    std::vector<std::int32_t> result;
-    result.reserve(e.args.size());
-    for(ExprId arg : e.args)
-        result.push_back(toInt(eval(arg, scope, depth + 1), e.loc));
-    return result;
-}
-
-Value ExprEvaluator::evalIdentifier(const Expr& e, const Scope& scope,
-                                    int depth) const
-{
-    // A field-local named value shadows a label of the same name.
-    if(e.args.empty() && scope.field.valid())
-    {
-        const Field& field = program.field(scope.field);
-        if(const auto *simple = std::get_if<SimpleField>(&field))
-            for(const auto& named : simple->namedValues)
-                if(named.first == e.text)
-                    return eval(named.second, scope, depth + 1);
-    }
-
-    // Exact match, then walk out of enclosing arrays.
-    std::vector<std::int32_t> key = subscripts(e, scope, depth);
-    for(;;)
-    {
-        if(auto value = services.label(e.text, key))
-            return Value{*value};
-
-        if(e.args.empty() && !key.empty())
-        {
-            key.pop_back();
-            continue;
-        }
-        break;
-    }
-
-    throw UnknownValue("label \"" + e.text + "\" is not defined", e.loc);
-}
-
-Value ExprEvaluator::evalCountOf(const Expr& e, const Scope& scope,
-                                 int depth) const
-{
-    std::vector<std::int32_t> key = subscripts(e, scope, depth);
-    for(;;)
-    {
-        if(auto value = services.count(e.text, key))
-            return Value{*value};
-
-        if(key.empty())
-            break;
-        key.pop_back();
-    }
-
-    throw UnknownValue("unknown array \"" + e.text + "\"", e.loc);
-}
-
-Value ExprEvaluator::eval(ExprId id, const Scope& scope, int depth) const
-{
-    if(depth > 256)
-        evalFail("expression nesting too deep", program.exprs[id].loc);
-
-    const Expr& e = program.exprs[id];
-    switch(e.kind)
-    {
-        case ExprKind::IntLit:
-            return Value{e.intValue};
-
-        case ExprKind::StringLit:
-            return Value{e.text};
-
-        case ExprKind::Compound:
-            evalFail("compound value used as a scalar", e.loc);
-
-        case ExprKind::Binary:
-        {
-            Value a = eval(e.args[0], scope, depth + 1);
-            Value b = eval(e.args[1], scope, depth + 1);
-            return applyBinary(e.binOp, std::move(a), std::move(b), e.loc);
-        }
-
-        case ExprKind::Unary:
-            return applyUnary(e.unOp, eval(e.args[0], scope, depth + 1), e.loc);
-
-        case ExprKind::Identifier:
-            return evalIdentifier(e, scope, depth);
-
-        case ExprKind::CountOf:
-            return evalCountOf(e, scope, depth);
-
-        case ExprKind::ArrayIndex:
-        {
-            auto it = scope.indices.find(e.text);
-            return Value{it == scope.indices.end() ? 0 : it->second};
-        }
-
-        case ExprKind::Peek:
-        {
-            std::int32_t address =
-                toInt(eval(e.args[0], scope, depth + 1), e.loc);
-            std::int32_t offset =
-                toInt(eval(e.args[1], scope, depth + 1), e.loc);
-            std::int32_t width =
-                toInt(eval(e.args[2], scope, depth + 1), e.loc);
-
-            return Value{services.peek(static_cast<std::int64_t>(address)
-                                           + offset,
-                                       width, e.loc)};
-        }
-
-        case ExprKind::ReadFile:
-        {
-            std::string filename =
-                toString(eval(e.args[0], scope, depth + 1), e.loc);
-            std::ifstream in(filename, std::ios::binary);
-            if(!in)
-                evalFail("could not $$read file " + filename, e.loc);
-            return Value{std::string(std::istreambuf_iterator<char>(in),
-                                     std::istreambuf_iterator<char>())};
-        }
-
-        case ExprKind::PackedSize:
-            evalFail("$$PackedSize is only supported when decompiling", e.loc);
-    }
-    evalFail("unsupported expression", e.loc);
-}
-
 std::optional<std::int32_t> literalInt(const Program& program, ExprId id,
                                        int depth)
 {
@@ -525,8 +393,7 @@ std::optional<unsigned> fieldWidth(const Program& program,
 
 std::optional<unsigned> fieldWidth(const Program& program,
                                    const SimpleField& field,
-                                   const Scope& scope,
-                                   EvalServices* services)
+                                   const Scope& scope)
 {
     if(auto width = staticWidth(field.type))
         return width;
@@ -534,12 +401,9 @@ std::optional<unsigned> fieldWidth(const Program& program,
     if(field.type != SimpleType::BitString || !field.width.valid())
         return std::nullopt;
 
-    EvalServices empty;
-    ExprEvaluator evaluator(program, services ? *services : empty);
-
     try
     {
-        Value width = evaluator.eval(field.width, scope, 0);
+        Value width = evalConstExpr(program, field.width, scope);
         if(!isInt(width))
             return std::nullopt;
 

@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5g done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5j done; building and validating |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -874,23 +874,40 @@ with an empty scope instead of building an `ExprEvaluator` over a default
 
 ##### Step 5h: remove `ExprEvaluator`/`EvalServices` from `Eval.{h,cc}`
 
-Delete the classes. Keep `UnknownValue` (still the base of `CycleError`).
-Keep `applyBinary`, `applyUnary`, `toInt`, `toString`, `literalInt`,
-`resolveNamedValue`, `staticWidth`, `fieldWidth`.
+**Status: Done (2026-10-22), together with 5i and 5j.**
+
+`EvalServices` and `ExprEvaluator` are deleted. `UnknownValue` remains as
+the base of `CycleError`. `applyBinary`, `applyUnary`, `toInt`,
+`toString`, `literalInt`, `resolveNamedValue`, `staticWidth`, `fieldWidth`,
+`evalConstExpr`, `lowerExpr`, and `lowerExpressions` remain.
 
 ##### Step 5i: simplify `fieldWidth`
 
-Remove the `EvalServices*` parameter. Use `evalConstExpr` for `BitString`
-widths. Update `Format.cc` call site (no signature change needed for the
-no-services overload).
+**Status: Done (2026-10-22), together with 5h and 5j.**
+
+`fieldWidth` lost its `EvalServices*` parameter and evaluates bitstring
+widths with `evalConstExpr`. `Format.cc` needed no change (it already used
+the three-argument overload).
 
 ##### Step 5j: rewrite `EvalTests.cc`
 
-- Tests that used `ExprEvaluator`/`EvalServices` are rewritten to test
-  `evalConstExpr`, `lowerExpr`, or integration through `compileResource`.
-- `arithmeticAndConcat` and `literalAndWidths` are mostly unchanged.
-- `namedValues`, `labelProvider`, `peekProvider`, `countsAndArrayIndex`
-  need new shapes.
+**Status: Done (2026-10-22), together with 5h and 5i.**
+
+The provider-based tests (`namedValues`, `labelProvider`, `peekProvider`,
+`countsAndArrayIndex`) are gone. They are replaced by:
+
+- `constExpr` — arithmetic, named values, array indices, and the rejected
+  label case;
+- `loweringArithmetic` — a named-value expression lowers to an explicit
+  `CBinary` over two constant symbols, and an unknown label fails to lower;
+- `loweringCountOf` — `$$CountOf` lowers to a constant from the count
+  table and `$$ArrayIndex` to a constant from the scope;
+- `loweringPeek` — `$$Peek` lowers to `CPeek` with three operand symbols.
+
+`literalAndWidths` and `arithmeticAndConcat` are unchanged.
+
+Steps 5h–5j landed as one commit because the library and the test target
+cannot compile while half the removal is in place.
 
 ##### Step 5k: build and run all tests
 
