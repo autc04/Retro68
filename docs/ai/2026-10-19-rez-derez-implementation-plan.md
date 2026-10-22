@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5e done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5f done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -844,14 +844,25 @@ the rejected label case.
   `CEvalExpr` bridge text.
 - All 11 host tests pass.
 
-##### Step 5f: remove `EvalServices` from `Evaluator` and `Decoder`
+##### Step 5f: remove `EvalServices` from the DeRez `Decoder`
 
-- `Evaluator` (in `Compile.cc`) no longer inherits `EvalServices`. Its
-  `label()`, `count()`, `peek()` overrides are deleted. `CPeek` uses the
-  `BitSource` interface instead.
-- `Decoder` (in `Decompile.cc`) no longer inherits `EvalServices` and no
-  longer has an `ExprEvaluator` member. Uses `evalConstExpr` for constant
-  expressions (fill counts, bitstring widths, named values).
+**Status: Done (2026-10-22).**
+
+- `Decoder` no longer inherits `EvalServices` and no longer holds an
+  `ExprEvaluator`. Its `label`, `count`, and `peek` overrides are deleted.
+- Fill counts, bitstring widths, and named values evaluate through
+  `evalConstExpr`.
+- `fieldWidth` is called without a service provider.
+- The `Evaluator` side of the original step was done in Step 5e, because
+  its `EvalServices` role existed only for `CEvalExpr`.
+- Known limitation, accepted for the temporary Step 3 decoder: a width or
+  fill count that references an already-decoded label no longer resolves,
+  because `evalConstExpr` rejects labels. The general decoder resolves
+  these through the symbol graph instead. The current tests and the Step 3
+  subset (fixed-size schemas) are unaffected.
+- `DeRezContext::counts` is now unread by the straight-line decoder; it is
+  kept for the general decoder.
+- All 11 host tests pass.
 
 ##### Step 5g: update `RezWorld.cc`
 

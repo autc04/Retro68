@@ -29,11 +29,11 @@ std::int32_t signExtend(std::uint64_t value, unsigned width)
     return static_cast<std::int32_t>(result);
 }
 
-class Decoder : private EvalServices
+class Decoder
 {
 public:
     explicit Decoder(DeRezContext& ctx)
-        : ctx(ctx), evaluator(ctx.program, *this)
+        : ctx(ctx)
     {}
 
     bool decode(const TypeDefinition& type, DataCompound& compound)
@@ -43,14 +43,6 @@ public:
 
 private:
     bool fail(std::string message, yy::location loc);
-    std::optional<std::int32_t> label(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override;
-    std::optional<std::int32_t> count(
-        const std::string& name,
-        const std::vector<std::int32_t>& path) override;
-    std::int32_t peek(std::int64_t position, std::int32_t width,
-                      const yy::location& loc) override;
     std::string matchNamedValue(const SimpleField& field, const Scope& scope,
                                 std::uint64_t value, unsigned width) const;
     ExprId addInt(std::int32_t value, yy::location loc);
@@ -66,7 +58,6 @@ private:
     bool decodeFields(const FieldRange& fields, DataCompound& compound);
 
     DeRezContext& ctx;
-    ExprEvaluator evaluator;
 };
 
 bool Decoder::fail(std::string message, yy::location loc)
@@ -82,37 +73,6 @@ bool Decoder::fail(std::string message, yy::location loc)
         ctx.error = out.str();
     }
     return false;
-}
-
-std::optional<std::int32_t> Decoder::label(
-    const std::string& name, const std::vector<std::int32_t>& path)
-{
-    auto it = ctx.labels.find(std::make_pair(name, path));
-    if(it == ctx.labels.end())
-        return std::nullopt;
-    return static_cast<std::int32_t>(it->second);
-}
-
-std::optional<std::int32_t> Decoder::count(
-    const std::string& name, const std::vector<std::int32_t>& path)
-{
-    auto it = ctx.counts.find(std::make_pair(name, path));
-    if(it == ctx.counts.end() || !it->second)
-        return std::nullopt;
-    return static_cast<std::int32_t>(*it->second);
-}
-
-std::int32_t Decoder::peek(std::int64_t position, std::int32_t width,
-                           const yy::location& loc)
-{
-    if(position < 0 || width < 0 || width > 32)
-        throw EvalError("invalid peek", loc);
-
-    std::uint64_t value = 0;
-    if(!ctx.reader.peekBits(static_cast<std::size_t>(position),
-                            static_cast<unsigned>(width), value))
-        throw EvalError("peek outside the resource", loc);
-    return static_cast<std::int32_t>(value);
 }
 
 std::string Decoder::matchNamedValue(const SimpleField& field,
@@ -132,7 +92,7 @@ std::string Decoder::matchNamedValue(const SimpleField& field,
     {
         try
         {
-            Value namedValue = evaluator.eval(named.second, scope, 0);
+            Value namedValue = evalConstExpr(ctx.program, named.second, scope);
             if(isInt(namedValue)
                && (static_cast<std::uint32_t>(asInt(namedValue)) & mask) == bits)
                 return named.first;
@@ -214,7 +174,7 @@ bool Decoder::decodeSimple(const SimpleField& field, const Scope& scope,
     if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
         return decodeCompound(field, compound);
 
-    auto width = fieldWidth(ctx.program, field, scope, this);
+    auto width = fieldWidth(ctx.program, field, scope);
     if(!width)
         return fail("field type is not supported by the Step 3 decoder",
                     field.loc);
@@ -299,7 +259,8 @@ bool Decoder::decodeFill(const FillField& field, const Scope& scope)
 
     std::int32_t count = 1;
     if(field.count.valid())
-        count = toInt(evaluator.eval(field.count, scope, 0), field.loc);
+        count = toInt(evalConstExpr(ctx.program, field.count, scope),
+                      field.loc);
 
     if(count < 0)
         return fail("negative fill count", field.loc);
