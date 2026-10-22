@@ -130,7 +130,7 @@ private:
     SymId addSym(Computation comp, yy::location loc);
     SymId constantInt(std::int32_t v, yy::location loc);
     ScopeId makeScope(FieldId field, yy::location loc);
-    SymId evalSym(ExprId expr, ScopeId scope, yy::location loc);
+    SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
     NodeId addNode(Node node);
     NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc,
                         NodeKind kind = NodeKind::Sequence);
@@ -152,16 +152,24 @@ private:
     Context& ctx;
     std::vector<std::int32_t> path;
     std::map<std::string, std::int32_t> indices;
+    std::vector<PendingExpr> pending;
 };
 
 NodeId Compiler::build(const TypeDefinition& type, DataId body)
 {
+    // Pass 1 (structure): create every node and register every label, count,
+    // and scope. Expressions are recorded as pending.
     const std::vector<DataToken>& tokens = inst.data(body).tokens;
     Cursor cur{&tokens, 0};
     NodeId root = instantiateFields(type.fields, cur, false, true,
                                     tokens.empty() ? yy::location()
                                                    : tokens.front().item.loc);
     inst.root = root;
+
+    // Pass 2 (lowering): every label and count now exists, so each recorded
+    // expression can become a Computation chain with explicit dependencies.
+    lowerExpressions(inst, pending);
+
     return root;
 }
 
@@ -187,11 +195,16 @@ ScopeId Compiler::makeScope(FieldId field, yy::location loc)
     return inst.scopes.add(std::move(s));
 }
 
-SymId Compiler::evalSym(ExprId expr, ScopeId scope, yy::location loc)
+SymId Compiler::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
 {
     if(!expr.valid())
         return noSym;
-    return addSym(CEvalExpr{expr, scope}, std::move(loc));
+
+    // The placeholder is replaced by the lowering pass before anything is
+    // forced, so its value is never observed.
+    SymId target = addSym(CConstant{Value{0}}, std::move(loc));
+    pending.push_back(PendingExpr{target, expr, scope});
+    return target;
 }
 
 NodeId Compiler::addNode(Node node)
@@ -274,7 +287,7 @@ NodeId Compiler::instantiateField(FieldId fieldId, Cursor& cur, bool elementMode
     {
         int unitBits = static_cast<int>(f->unit);
         ScopeId scope = makeScope(fieldId, f->loc);
-        SymId count = f->count.valid() ? evalSym(f->count, scope, f->loc)
+        SymId count = f->count.valid() ? pendingSym(f->count, scope, f->loc)
                                        : constantInt(1, f->loc);
 
         NodePayload payload = f->align
@@ -324,12 +337,12 @@ NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
             if(item && item->kind != DataItemKind::Expr)
                 fail("compound value where a string was expected", item->loc);
 
-            SymId value = evalSym(valueExpr, scope, f.loc);
+            SymId value = pendingSym(valueExpr, scope, f.loc);
             SymId width = noSym;
             if(f.type == SimpleType::Char)
                 width = constantInt(1, f.loc);
             else if(f.width.valid())
-                width = evalSym(f.width, scope, f.loc);
+                width = pendingSym(f.width, scope, f.loc);
 
             Node node{StringFieldData{f.type, f.attrs, width, value}};
             node.loc = f.loc;
@@ -349,7 +362,7 @@ NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
             {
                 if(!f.width.valid())
                     fail("bitstring without a length", f.loc);
-                width = evalSym(f.width, scope, f.loc);
+                width = pendingSym(f.width, scope, f.loc);
             }
             else if(auto bits = staticWidth(f.type))
                 width = constantInt(static_cast<std::int32_t>(*bits), f.loc);
@@ -357,7 +370,7 @@ NodeId Compiler::instantiateSimpleField(FieldId fieldId, const SimpleField& f,
                 fail("unsupported simple field type", f.loc);
 
             Node node{IntFieldData{f.type, f.attrs, width,
-                                   evalSym(valueExpr, scope, f.loc)}};
+                                   pendingSym(valueExpr, scope, f.loc)}};
             node.loc = f.loc;
             node.size = width;
             return addNode(std::move(node));
@@ -424,7 +437,7 @@ NodeId Compiler::instantiateCompoundField(FieldId fieldId, const SimpleField& f,
     {
         SymId width = constantInt(16, f.loc);
         Node node{IntFieldData{SimpleType::Integer, 0, width,
-                               evalSym(component, scope, f.loc)}};
+                               pendingSym(component, scope, f.loc)}};
         node.loc = f.loc;
         node.size = width;
         children.push_back(addNode(std::move(node)));
@@ -524,7 +537,7 @@ NodeId Compiler::instantiateArray(FieldId fieldId, const ArrayField& f,
         if(f.count.valid())
         {
             ScopeId scope = makeScope(fieldId, f.loc);
-            SymId declared = evalSym(f.count, scope, f.loc);
+            SymId declared = pendingSym(f.count, scope, f.loc);
             inst.arrayConstraints.push_back(
                 ResourceInstance::ArrayConstraint{
                     declared, static_cast<std::uint32_t>(elements.size()), f.loc});

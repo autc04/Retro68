@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5c done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5d done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -811,11 +811,21 @@ the rejected label case.
 
 ##### Step 5d: split `Compiler::build()` into two passes
 
-- Pass 1 (structure): existing `instantiateFields` logic, but instead of
-  calling `evalSym`, create a placeholder symbol (`CConstant{0}`) and
-  record a `PendingExpr` for later lowering.
-- Pass 2 (lowering): call `lowerExpressions(inst, pending)`.
-- The placeholder is never forced because pass 2 runs before any forcing.
+**Status: Done (2026-10-22).**
+
+- Pass 1 (structure): `instantiateFields` and friends create every node and
+  register every label, count, and scope, as before. `Compiler::evalSym`
+  became `Compiler::pendingSym`, which allocates a placeholder symbol
+  (`CConstant{0}`) and records a `PendingExpr` instead of emitting
+  `CEvalExpr`.
+- Pass 2 (lowering): `build()` calls `lowerExpressions(inst, pending)` once
+  the structure pass is complete.
+- The placeholder is never forced because lowering runs before
+  `compileResource` forces anything.
+- Whole suite passes, including `Issue250`, `SymbolicRegressions`
+  (forward `$$CountOf`, forward labels, `$$ArrayIndex`, and the `PPAT`
+  label-difference string length), and `DeRezStep3`. Sample resources
+  `dialog.r`, `library.r`, and `LauncherIcon.r` also compile unchanged.
 
 ##### Step 5e: remove `CEvalExpr`
 
