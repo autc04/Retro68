@@ -342,10 +342,7 @@ std::int32_t RezWorld::evaluateConstantInt(ExprId expr, yy::location loc)
 {
     try
     {
-        EvalServices services;
-        ExprEvaluator evaluator(program, services);
-        Scope scope;
-        return toInt(evaluator.eval(expr, scope, 0), std::move(loc));
+        return toInt(evalConstExpr(program, expr, Scope{}), std::move(loc));
     }
     catch(const EvalError& e)
     {
@@ -358,10 +355,7 @@ std::string RezWorld::evaluateConstantString(ExprId expr, yy::location loc)
 {
     try
     {
-        EvalServices services;
-        ExprEvaluator evaluator(program, services);
-        Scope scope;
-        Value value = evaluator.eval(expr, scope, 0);
+        Value value = evalConstExpr(program, expr, Scope{});
         if(!isString(value))
             throw EvalError("expected a constant string expression", std::move(loc));
         return asString(value);

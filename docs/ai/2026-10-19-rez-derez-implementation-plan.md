@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5f done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5g done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -866,8 +866,11 @@ the rejected label case.
 
 ##### Step 5g: update `RezWorld.cc`
 
-Replace `ExprEvaluator` with `evalConstExpr` in `evaluateConstantInt` and
-`evaluateConstantString`.
+**Status: Done (2026-10-22).**
+
+`evaluateConstantInt` and `evaluateConstantString` use `evalConstExpr`
+with an empty scope instead of building an `ExprEvaluator` over a default
+`EvalServices`. All 11 host tests pass.
 
 ##### Step 5h: remove `ExprEvaluator`/`EvalServices` from `Eval.{h,cc}`
 
