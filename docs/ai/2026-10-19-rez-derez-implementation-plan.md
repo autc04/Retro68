@@ -51,7 +51,7 @@ Status values:
 | Current plan Step 2c: kind-specific Node payloads | Done | No Hole payloads yet |
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
-| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a, 5b done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
+| Current plan Step 5: lower expressions into the symbol graph | In progress | 5a-5c done; replaces `CEvalExpr`/`ExprEvaluator`/`EvalServices` |
 | General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -787,6 +787,8 @@ the rejected label case.
 
 ##### Step 5c: add lowering to `Eval.{h,cc}`
 
+**Status: Done (2026-10-22).**
+
 - `PendingExpr { SymId target; ExprId expr; ScopeId scope; }` — a reference
   to an expression that needs lowering, plus the symbol to fill in.
 - `lowerExpressions(ResourceInstance&, const std::vector<PendingExpr>&)` —
@@ -798,10 +800,14 @@ the rejected label case.
   from the scope).
 - Label references resolve through `inst.labels` to the label node's
   `start` symbol. Count references resolve through `inst.counts`.
-- Subscript arguments are evaluated with a small constant evaluator
-  (`constSubscript`) that handles `IntLit` and `ArrayIndex` only.
-
-This is additive; no existing code changes.
+- Subscript arguments are evaluated with `evalConstExpr` (refinement of the
+  original plan, which proposed a dedicated `IntLit`/`ArrayIndex` helper).
+  This accepts any pre-lowering constant and rejects labels, counts, and
+  peeks, which is the required invariant.
+- Unknown labels are lowering errors, not deferred unknowns.
+- `EvalTests` gained `loweringArithmetic`, which checks that a named-value
+  expression lowers to an explicit `CBinary` over two constant symbols and
+  that an unknown label fails to lower.
 
 ##### Step 5d: split `Compiler::build()` into two passes
 

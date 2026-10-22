@@ -88,6 +88,25 @@ Value evalConstExpr(const Program& program, ExprId id, const Scope& scope,
 ExprId resolveNamedValue(const Program& program, const Field* field,
                          ExprId expr, int depth = 0);
 
+// An expression that must be lowered into the symbol graph after the
+// structure pass has registered every label and count. The target symbol
+// already exists; lowering fills in its computation.
+struct PendingExpr
+{
+    SymId target = noSym;
+    ExprId expr = noExpr;
+    ScopeId scope = noScope;
+};
+
+// Lower one expression into a Computation. Child expressions get symbols of
+// their own; the returned Computation belongs to a symbol the caller owns.
+// Labels resolve to their node's start, counts to their recorded value.
+Computation lowerExpr(ResourceInstance& inst, ExprId expr, const Scope& scope);
+
+// Fill every pending target symbol with the lowered form of its expression.
+void lowerExpressions(ResourceInstance& inst,
+                      const std::vector<PendingExpr>& pending);
+
 // Width of a fixed-width simple type; nullopt for variable-width types.
 std::optional<unsigned> staticWidth(SimpleType type);
 std::optional<unsigned> fieldWidth(const Program& program,

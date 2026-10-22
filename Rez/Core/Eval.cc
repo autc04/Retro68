@@ -341,6 +341,168 @@ ExprId resolveNamedValue(const Program& program, const Field* field,
     return expr;
 }
 
+// ---------------------------------------------------------------------------
+// Lowering: Expr -> Computation
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+SymId lowerAddSym(ResourceInstance& inst, Computation comp, yy::location loc)
+{
+    Sym s;
+    s.comp = std::move(comp);
+    s.loc = std::move(loc);
+    return inst.syms.add(std::move(s));
+}
+
+Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
+                     int depth);
+
+SymId lowerToSym(ResourceInstance& inst, ExprId expr, const Scope& scope,
+                 int depth)
+{
+    const Expr& e = (*inst.program).exprs[expr];
+    return lowerAddSym(inst, lowerRec(inst, expr, scope, depth), e.loc);
+}
+
+// Concrete subscript path for an identifier occurrence. Subscript arguments
+// must be known before lowering, so only constant expressions are accepted.
+std::vector<std::int32_t> subscriptPath(ResourceInstance& inst, const Expr& e,
+                                        const Scope& scope)
+{
+    if(e.args.empty())
+        return scope.path;
+
+    const Program& program = *inst.program;
+    std::vector<std::int32_t> result;
+    result.reserve(e.args.size());
+    for(ExprId arg : e.args)
+        result.push_back(
+            toInt(evalConstExpr(program, arg, scope), program.exprs[arg].loc));
+    return result;
+}
+
+Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
+                     int depth)
+{
+    const Program& program = *inst.program;
+    if(depth > 256)
+        evalFail("expression nesting too deep", program.exprs[expr].loc);
+
+    const Expr& e = program.exprs[expr];
+    switch(e.kind)
+    {
+        case ExprKind::IntLit:
+            return CConstant{Value{e.intValue}};
+
+        case ExprKind::StringLit:
+            return CConstant{Value{e.text}};
+
+        case ExprKind::Compound:
+            evalFail("compound value used as a scalar", e.loc);
+
+        case ExprKind::Binary:
+            return CBinary{e.binOp, lowerToSym(inst, e.args[0], scope, depth + 1),
+                           lowerToSym(inst, e.args[1], scope, depth + 1)};
+
+        case ExprKind::Unary:
+            return CUnary{e.unOp, lowerToSym(inst, e.args[0], scope, depth + 1)};
+
+        case ExprKind::Identifier:
+        {
+            // A field-local named value shadows a label of the same name.
+            if(e.args.empty() && scope.field.valid())
+            {
+                const Field& field = program.field(scope.field);
+                if(const auto *simple = std::get_if<SimpleField>(&field))
+                    for(const auto& named : simple->namedValues)
+                        if(named.first == e.text)
+                            return lowerRec(inst, named.second, scope, depth + 1);
+            }
+
+            // Exact match, then walk out of enclosing arrays.
+            std::vector<std::int32_t> key = subscriptPath(inst, e, scope);
+            for(;;)
+            {
+                auto it = inst.labels.find(std::make_pair(e.text, key));
+                if(it != inst.labels.end())
+                    return CStart{it->second};
+
+                if(e.args.empty() && !key.empty())
+                {
+                    key.pop_back();
+                    continue;
+                }
+                break;
+            }
+            evalFail("label \"" + e.text + "\" is not defined", e.loc);
+        }
+
+        case ExprKind::CountOf:
+        {
+            std::vector<std::int32_t> key = subscriptPath(inst, e, scope);
+            for(;;)
+            {
+                auto it = inst.counts.find(std::make_pair(e.text, key));
+                if(it != inst.counts.end())
+                    return CConstant{Value{static_cast<std::int32_t>(it->second)}};
+
+                if(key.empty())
+                    break;
+                key.pop_back();
+            }
+            evalFail("unknown array \"" + e.text + "\"", e.loc);
+        }
+
+        case ExprKind::ArrayIndex:
+        {
+            auto it = scope.indices.find(e.text);
+            return CConstant{Value{it == scope.indices.end() ? 0 : it->second}};
+        }
+
+        case ExprKind::Peek:
+            return CPeek{lowerToSym(inst, e.args[0], scope, depth + 1),
+                         lowerToSym(inst, e.args[1], scope, depth + 1),
+                         lowerToSym(inst, e.args[2], scope, depth + 1)};
+
+        case ExprKind::ReadFile:
+        {
+            std::string filename = toString(
+                evalConstExpr(program, e.args[0], scope), e.loc);
+            std::ifstream in(filename, std::ios::binary);
+            if(!in)
+                evalFail("could not $$read file " + filename, e.loc);
+            return CConstant{Value{std::string(
+                std::istreambuf_iterator<char>(in),
+                std::istreambuf_iterator<char>())}};
+        }
+
+        case ExprKind::PackedSize:
+            evalFail("$$PackedSize is only supported when decompiling", e.loc);
+    }
+    evalFail("unsupported expression", e.loc);
+}
+
+} // namespace
+
+Computation lowerExpr(ResourceInstance& inst, ExprId expr, const Scope& scope)
+{
+    return lowerRec(inst, expr, scope, 0);
+}
+
+void lowerExpressions(ResourceInstance& inst,
+                      const std::vector<PendingExpr>& pending)
+{
+    for(const PendingExpr& p : pending)
+    {
+        if(!p.target.valid() || !p.expr.valid() || !p.scope.valid())
+            continue;
+        inst.syms[p.target].comp =
+            lowerRec(inst, p.expr, inst.scopes[p.scope], 0);
+    }
+}
+
 std::optional<unsigned> staticWidth(SimpleType type)
 {
     switch(type)

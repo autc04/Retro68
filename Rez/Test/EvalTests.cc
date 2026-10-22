@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "Core/Eval.h"
+#include "Core/Force.h"
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
 #include "RezWorld.h"
@@ -93,6 +94,15 @@ public:
         if(peekFn)
             return peekFn(position, width, loc);
         return EvalServices::peek(position, width, loc);
+    }
+};
+
+struct StubBitSource : BitSource
+{
+    std::int32_t readBits(std::int64_t, std::int32_t,
+                          const yy::location& loc) override
+    {
+        throw EvalError("no bits in this test", loc);
     }
 };
 
@@ -259,6 +269,57 @@ BOOST_AUTO_TEST_CASE(constExpr)
     // A label needs a layout, so it is not a constant expression.
     ExprId missing = identifier(program, "Missing");
     BOOST_CHECK_THROW(evalConstExpr(program, missing, scope), EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(loweringArithmetic)
+{
+    RezWorld world;
+    parse(world, "type 'LOWR' { integer zero, one, two; };");
+
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeDefinition(world, "LOWR");
+
+    ResourceInstance inst;
+    inst.program = &program;
+
+    Scope scope;
+    scope.field = program.fieldAt(type.fields, 0);
+    ScopeId scopeId = inst.scopes.add(scope);
+
+    // `two` is a named value; the result must be an explicit CBinary over two
+    // constant symbols, not an opaque expression node.
+    Expr sum;
+    sum.kind = ExprKind::Binary;
+    sum.binOp = BinOp::Add;
+    sum.args = {identifier(program, "two"), intLit(program, 40)};
+    ExprId sumId = addExpr(program, std::move(sum));
+
+    Sym sym;
+    sym.comp = CConstant{Value{0}};
+    SymId target = inst.syms.add(sym);
+
+    lowerExpressions(inst, {PendingExpr{target, sumId, scopeId}});
+
+    const auto *bin = std::get_if<CBinary>(&inst.syms[target].comp);
+    BOOST_REQUIRE(bin);
+    BOOST_CHECK(bin->op == BinOp::Add);
+
+    EvalServices services;
+    StubBitSource bits;
+    GraphEvaluator graph(inst, bits, services);
+    BOOST_CHECK_EQUAL(asInt(graph.force(bin->a)), 2);
+    BOOST_CHECK_EQUAL(asInt(graph.force(bin->b)), 40);
+    BOOST_CHECK_EQUAL(graph.forceInt(target), 42);
+
+    // An unknown label is a lowering error, not a deferred unknown.
+    Sym placeholder;
+    placeholder.comp = CConstant{Value{0}};
+    SymId missing = inst.syms.add(placeholder);
+    BOOST_CHECK_THROW(
+        lowerExpressions(inst,
+                         {PendingExpr{missing, identifier(program, "Missing"),
+                                      scopeId}}),
+        EvalError);
 }
 
 BOOST_AUTO_TEST_CASE(literalAndWidths)
