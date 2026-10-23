@@ -44,19 +44,6 @@ struct Context
     throw EvalError(std::move(message), std::move(loc));
 }
 
-NodePayload emptyNodePayload(NodeKind kind, yy::location loc)
-{
-    switch(kind)
-    {
-        case NodeKind::Sequence: return SequenceData{};
-        case NodeKind::Compound: return CompoundData{};
-        case NodeKind::Array: return ArrayData{};
-        case NodeKind::Switch: return SwitchData{};
-        case NodeKind::Label: return LabelData{};
-        default:
-            fail("unsupported empty node kind", std::move(loc));
-    }
-}
 
 const IntFieldData& intData(const Node& node)
 {
@@ -132,8 +119,7 @@ private:
     ScopeId makeScope(FieldId field, yy::location loc);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
     NodeId addNode(Node node);
-    NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc,
-                        NodeKind kind = NodeKind::Sequence);
+    NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc);
     NodeId instantiateFields(const FieldRange& fields, Cursor& cur,
                              bool elementMode, bool checkExtra, yy::location loc);
     NodeId instantiateField(FieldId fieldId, Cursor& cur, bool elementMode);
@@ -215,9 +201,9 @@ NodeId LayoutBuilder::addNode(Node node)
 }
 
 NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
-                              yy::location loc, NodeKind kind)
+                              yy::location loc)
 {
-    Node node{emptyNodePayload(kind, loc)};
+    Node node{SequenceData{}};
     node.loc = loc;
     node.childFirst = static_cast<std::uint32_t>(inst.childIds.size());
     node.childCount = static_cast<std::uint32_t>(children.size());
@@ -443,7 +429,7 @@ NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId, const SimpleFiel
         children.push_back(addNode(std::move(node)));
     }
 
-    return makeSequence(children, f.loc, NodeKind::Compound);
+    return makeSequence(children, f.loc);
 }
 
 std::uint32_t LayoutBuilder::countSlots(FieldRange fields) const
@@ -544,7 +530,7 @@ NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& f,
         }
     }
 
-    return makeSequence(elements, f.loc, NodeKind::Array);
+    return makeSequence(elements, f.loc);
 }
 
 NodeId LayoutBuilder::instantiateSwitch(FieldId, const SwitchField& f,
@@ -568,16 +554,7 @@ NodeId LayoutBuilder::instantiateSwitch(FieldId, const SwitchField& f,
     NodeId caseNode = instantiateFields(selected->fields, body, false, true,
                                         selected->loc);
 
-    Node node{SwitchData{}};
-    node.loc = f.loc;
-    NodeId id = addNode(std::move(node));
-
-    inst.nodes[caseNode].parent = id;
-    inst.nodes[id].childFirst = static_cast<std::uint32_t>(inst.childIds.size());
-    inst.nodes[id].childCount = 1;
-    inst.childIds.push_back(caseNode);
-    inst.nodes[id].size = addSym(CSum{id}, f.loc);
-    return id;
+    return caseNode;
 }
 
 // ---------------------------------------------------------------------------
@@ -718,12 +695,7 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
         case NodeKind::Label:
             return 0;
 
-        case NodeKind::Switch:
-            return readNodeBits(inst.child(nodeId, 0), offset, nBits, loc);
-
         case NodeKind::Sequence:
-        case NodeKind::Compound:
-        case NodeKind::Array:
         {
             std::size_t local = offset;
             for(std::uint32_t i = 0; i < node.childCount; ++i)
@@ -845,14 +817,8 @@ void Materializer::emitNode(NodeId id)
     switch(nodeKind(node))
     {
         case NodeKind::Sequence:
-        case NodeKind::Compound:
-        case NodeKind::Array:
             for(std::uint32_t i = 0; i < node.childCount; ++i)
                 emitNode(inst.child(id, i));
-            break;
-
-        case NodeKind::Switch:
-            emitNode(inst.child(id, 0));
             break;
 
         case NodeKind::Label:
@@ -899,10 +865,7 @@ void Materializer::dumpNode(std::ostringstream& out, NodeId id, int depth)
     {
         case NodeKind::Sequence: kind = "sequence"; break;
         case NodeKind::IntField: kind = "int"; break;
-        case NodeKind::Compound: kind = "compound"; break;
         case NodeKind::StringField: kind = "string"; break;
-        case NodeKind::Array: kind = "array"; break;
-        case NodeKind::Switch: kind = "switch"; break;
         case NodeKind::Label: kind = "label"; break;
         case NodeKind::Fill: kind = "fill"; break;
         case NodeKind::Align: kind = "align"; break;

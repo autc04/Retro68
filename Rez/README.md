@@ -105,7 +105,9 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 ### Layout tree node kinds
 
-`Sequence`, `IntField`, `Compound`, `StringField`, `Array`, `Switch`, `Label`, `Fill`, `Align` — `Rez/Core/Model.h`.
+`Sequence`, `IntField`, `StringField`, `Label`, `Fill`, `Align` — `Rez/Core/Model.h`.
+
+`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes.
 
 ### Algorithms
 

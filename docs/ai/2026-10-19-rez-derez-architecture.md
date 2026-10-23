@@ -257,18 +257,9 @@ struct TypeDefinition { FieldRange fields; };
 `TypeDefinition::fields` indexes `Program::fieldChildren`; nested
 arrays/switches have their own ranges.
 
-Per-instance IDs (`SymId`, `NodeId`, `ScopeId`, `BoundaryId`) must not cross
-the `Program`/`ResourceInstance` boundary. Shared parse IDs (`ExprId`,
-`FieldId`, `DataId`) live in `Program`.
-
-```cpp
-struct BoundaryTag;
-using BoundaryId = Id<BoundaryTag>;
-```
-
-A `BoundaryId` names a bit boundary shared by adjacent nodes, holes, and
-labels. The boundary table resolves it to a position `SymId`; that position
-may be known or symbolic.
+Per-instance IDs (`SymId`, `NodeId`, `ScopeId`) must not cross the
+`Program`/`ResourceInstance` boundary. Shared parse IDs (`ExprId`, `FieldId`,
+`DataId`) live in `Program`.
 
 ### Program
 
@@ -503,8 +494,8 @@ header is not a separate struct.
 
 ```cpp
 enum class NodeKind {
-    Sequence, IntField, Compound, StringField,
-    Array, Switch, Label, Fill, Align,
+    Sequence, IntField, StringField,
+    Label, Fill, Align,
     FieldsHole, ElementsHole
 };
 
@@ -514,9 +505,6 @@ struct CountRange {
 };
 
 struct SequenceData {};
-struct CompoundData {};
-struct ArrayData {};
-struct SwitchData {};
 struct LabelData {};
 
 struct IntFieldData {
@@ -544,8 +532,6 @@ struct AlignData {
 
 struct FieldsHoleData {
     FieldRange remainingFields;  // the full field list of this hole
-    BoundaryId left;             // the undecoded interval [left, right)
-    BoundaryId right;
     std::uint32_t leftCursor = 0;   // fields placed from the left
     std::uint32_t rightCursor = 0;  // fields placed from the right
 };
@@ -553,14 +539,12 @@ struct FieldsHoleData {
 struct ElementsHoleData {
     FieldRange elementSchema;
     CountRange count;            // remaining elements; total = left + right + count
-    BoundaryId left;             // the undecoded interval [left, right)
-    BoundaryId right;
     std::uint32_t leftElements = 0;   // indices 1..leftElements
     std::uint32_t rightElements = 0;  // indices depend on the total count
 };
 
 using NodePayload = std::variant<
-    SequenceData, CompoundData, ArrayData, SwitchData, LabelData,
+    SequenceData, LabelData,
     IntFieldData, StringFieldData, FillData, AlignData,
     FieldsHoleData, ElementsHoleData
 >;
@@ -590,15 +574,25 @@ holes, and completeness is an invariant rather than a type distinction. Nodes
 are immutable: a move produces a new root and shares the unchanged subtrees,
 so an earlier decode state remains valid.
 
+`Sequence` is the only grouping kind. There is no `Compound`, `Array`, or
+`Switch` node: `point`/`rect` values, array elements, and the selected switch
+case all instantiate as sequences. Arrays and switches remain schema
+constructs (`ArrayField`, `SwitchField`), but their structure is resolved
+during instantiation, so a layout needs no node kind to remember it. An
+unresolved switch in DeRez will be represented by a hole payload, not by a
+layout node kind.
+
 `Node` has no meaningful default payload. Construct it through an explicit
 payload, or provide a clearly named `UninitializedNode` alternative if
 `Arena::reserve()` is required. Do not default it to `SequenceData`.
 
 Hole payloads are DeRez-only. A Rez layout contains none. The DeRez driver
-removes all holes before producing a solved layout or data tree. Hole edges are
-boundaries; their positions may be concrete or symbolic. The current
-fixed-size decoder resolves them immediately; the general decoder keeps them
-in the boundary table. The shared Rez driver never sees holes or boundaries.
+removes all holes before producing a solved layout or data tree. A hole's two
+edges are ordinary derived positions: the left edge is `start(hole)` and the
+right edge is `start(hole) + size(hole)`, computed like any other node's
+position and possibly symbolic. The current fixed-size decoder resolves them
+immediately; the general decoder forces them on demand. The shared Rez driver
+never sees holes.
 
 Direct children are stored contiguously in `ResourceInstance::childIds`. A
 hole is a normal child node with a hole payload, not a missing child or a null
@@ -609,18 +603,19 @@ Partial-layout invariants:
 - Every sequence's child list is complete; holes are explicit children.
 - A hole node has no children.
 - Children are ordered, non-overlapping, and cover the sequence's bit range.
-- A `FieldsHoleData` has ordered boundaries and
+- A `FieldsHoleData` satisfies
   `leftCursor + rightCursor <= remainingFields.count`. The undecoded schema
   is `remainingFields[leftCursor .. count - rightCursor)`.
-- An `ElementsHoleData` has ordered boundaries, a non-empty remaining count
-  range whose minimum is never negative, and
-  `leftElements + rightElements + count.min` as the minimum total count.
+- An `ElementsHoleData` has a non-empty remaining count range whose minimum is
+  never negative, and `leftElements + rightElements + count.min` as the
+  minimum total count.
 - A hole whose schema range is exhausted is removed; a `{0,0}` element hole
   disappears; a `{1,1}` element hole is folded into its element schema.
 - A completed layout contains no `FieldsHoleData` or `ElementsHoleData`.
 - A hole is never an overlay on a decoded node; decoded and hole payloads are
   disjoint in the child list.
-- Labels attach to boundaries, not to mutable hole internals.
+- A label is a zero-size `Label` node; labels still inside an undecoded hole
+  are not nodes yet.
 
 ### Positions and anchors
 
@@ -666,11 +661,10 @@ struct ResourceInstance {
 index mappings. Labels and counts are keyed by name plus subscript path, so
 nested arrays with the same name do not collide.
 
-In a completed Rez layout the label map points at the zero-size label node.
-During partial DeRez decoding the target representation maps a label key to a
-`BoundaryId`. Label keys always use concrete subscript paths; a label whose
-index is not yet known is kept pending on its boundary until the index
-resolves (see "Labels during decoding").
+In both a completed Rez layout and a partial DeRez layout the label map points
+at the zero-size `Label` node. Label keys always use concrete subscript paths;
+a label whose index is not yet known is kept pending on the node that owns it
+until the index resolves (see "Labels during decoding").
 
 ## Rez driver
 
@@ -681,11 +675,13 @@ Schema x data -> layout, in two passes:
 **Pass 1 — structure:**
 
 - `Sequence`: walk fields; value-consuming fields consume data items;
-  constants consume nothing.
+  constants consume nothing. This is the only grouping node kind.
 - `Array`: split the grouped data tree into elements using declared
-  separators and the element schema. Each element is a sequence with a
-  subscript and `ArrayIndex`.
-- `Switch`: select the compiled case by the data tag.
+  separators and the element schema, then instantiate the elements as a
+  sequence. Each element is a nested sequence with a subscript and
+  `ArrayIndex`.
+- `Switch`: select the compiled case by the data tag and instantiate its
+  fields as a sequence.
 - `Label`: create a zero-size node and register it in the label table.
 - `SimpleField`: create the node; record width/content/value expressions
   for lowering.
@@ -892,30 +888,30 @@ implies.
 
 ### Labels during decoding
 
-A label is identified by `(name, subscript path)` and marks a **boundary**,
-not the node that happens to be adjacent to it.
+A label is identified by `(name, subscript path)` and marks the position
+between two siblings, not either node.
 
-- The label table maps `LabelKey` to a `BoundaryId`.
-- A `BoundaryId` denotes a bit boundary and resolves to a position (`SymId`).
-  It may be a concrete bit offset, the left or right boundary of a hole, or an
-  internal boundary that is not yet decoded. Adjacent regions and holes share
-  the `BoundaryId` at their common edge.
-- A `Label` node is a zero-size marker used by printing/emission; its `start`
-  is the boundary's position.
-- Shrinking a hole preserves labels on the boundary it moves. Labels in the
-  undecoded interior are not yet known; they are defined when that interior is
-  decoded or split.
+- A label is represented by a zero-size `Label` node placed between its
+  neighbours. Its position is the node's derived `start`, produced by the same
+  `CStart`/`CSum` machinery as every other position; labels need no separate
+  position identity.
+- A label adjacent to a hole can be placed immediately. The hole's edge is
+  `start(hole)` or `start(hole) + size(hole)`, so a zero-size `Label` sibling
+  at that edge has the same derived position.
+- Shrinking a hole preserves the `Label` nodes on the edge it moves. Labels in
+  the undecoded interior are not nodes yet; they are created when that
+  interior is decoded or split.
 - Right-shrinking an elements hole is the hard case: the element index is
-  `total - rightElements` and may be unknown. Such a label is **pending**: it
-  is attached to its boundary together with the symbolic value (`SymId`) of
-  each unresolved path component, but it is not inserted into the label table
-  yet. When the total count is resolved, the symbolic values are forced, the
-  concrete path is formed, and the label is inserted (or checked for
+  `total - rightElements` and may be unknown. The `Label` nodes inside the
+  decoded element are placed normally, but their label-table keys are
+  **pending**: each key holds the symbolic value (`SymId`) of every unresolved
+  path component. When the total count is resolved, the symbolic values are
+  forced, the concrete path is formed, and the key is inserted (or checked for
   conflict). If the count is never resolved and the label is needed, the
   decode cannot complete. Left-decoded elements have concrete indices and are
   inserted immediately.
-- Binding a key to two different boundaries fails the move; binding it twice
-  to the same boundary is a no-op. Because table keys are concrete, label and
+- Binding a key to two different positions fails the move; binding it twice to
+  the same position is a no-op. Because table keys are concrete, label and
   `$$CountOf` lookups never need symbolic-index normalization.
 - All label-table keys are concrete. Symbolic index values exist only inside
   pending labels, never as map keys.
@@ -923,7 +919,7 @@ not the node that happens to be adjacent to it.
 ### Bindings and verification
 
 A decode state is a partial layout plus a binding store. Bindings include
-label boundaries, array counts, switch-case choices, and split points. A move
+label positions, array counts, switch-case choices, and split points. A move
 may add bindings but must be consistent with existing ones; the non-negative
 remaining count is an invariant of every state. Backtracking restores an
 earlier state.

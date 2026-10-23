@@ -249,19 +249,13 @@ enum class NodeKind
 {
     Sequence,
     IntField,
-    Compound,
     StringField,
-    Array,
-    Switch,
     Label,
     Fill,
     Align
 };
 
 struct SequenceData {};
-struct CompoundData {};
-struct ArrayData {};
-struct SwitchData {};
 struct LabelData {};
 
 struct IntFieldData
@@ -291,8 +285,7 @@ struct AlignData
     FillUnit unit;
 };
 
-using NodePayload = std::variant<SequenceData, CompoundData, ArrayData,
-                                 SwitchData, LabelData, IntFieldData,
+using NodePayload = std::variant<SequenceData, LabelData, IntFieldData,
                                  StringFieldData, FillData, AlignData>;
 
 struct Node
@@ -321,12 +314,6 @@ inline NodeKind nodeKind(const Node& node)
             using T = std::decay_t<decltype(data)>;
             if constexpr(std::is_same_v<T, SequenceData>)
                 return NodeKind::Sequence;
-            else if constexpr(std::is_same_v<T, CompoundData>)
-                return NodeKind::Compound;
-            else if constexpr(std::is_same_v<T, ArrayData>)
-                return NodeKind::Array;
-            else if constexpr(std::is_same_v<T, SwitchData>)
-                return NodeKind::Switch;
             else if constexpr(std::is_same_v<T, LabelData>)
                 return NodeKind::Label;
             else if constexpr(std::is_same_v<T, IntFieldData>)

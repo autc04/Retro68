@@ -1128,6 +1128,17 @@ file map were updated. The `RezEvalTests` target and `EvalTests.cc` became
 text keeps the old names, because history is not rewritten. All 11 host
 tests pass after the rename.
 
+### 2026-10-24: layout tree has one grouping kind
+
+`Compound`, `Array`, and `Switch` were removed from `NodeKind` and from the
+`NodePayload` variant. `point`/`rect` values, array elements, and the selected
+switch case now all instantiate as `Sequence` nodes. Arrays and switches stay
+schema constructs (`ArrayField`, `SwitchField`) and are resolved during
+instantiation, so a solved Rez layout has no node kind for them. The Step 2c
+as-built text still lists the removed payloads, because history is not
+rewritten. A future DeRez switch will be a hole payload rather than a node
+kind. All 11 host tests pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
