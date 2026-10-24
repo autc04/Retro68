@@ -398,6 +398,7 @@ using Computation = std::variant<
     CFillSize,      // fill unit * count
     CAlignSize,     // padding to a boundary
     CStringSize,    // string size from content/length
+    CDeclaredWidth, // declared string width, or -1 when self-referential
     CHoleSize       // always unknown; the hole is removed when resolved
 >;
 ```
@@ -529,8 +530,8 @@ struct IntFieldData {
 struct StringFieldData {
     SimpleType type;
     std::uint8_t attrs = 0;
-    SymId width = noSym;
     SymId value = noSym;
+    SymId declared = noSym;   // CDeclaredWidth, or a constant for char
 };
 
 struct FillData {
@@ -720,7 +721,9 @@ references.
 - `point`/`rect`: 2/4 times 16 bits.
 - Strings: declared length when resolvable; otherwise content length.
   Self-referential/tautological length expressions fall back to content
-  length, matching observed Apple behavior.
+  length, matching observed Apple behavior. The decision is the value of the
+  field's `CDeclaredWidth` symbol (`-1` for the fallback), so it is memoized
+  once per occurrence and is covered by symbol rollback.
 - `pstring`/`wstring`: length header plus content.
 - Arrays: sum of element sizes.
 - `Align`: `(boundary - start % boundary) % boundary`.

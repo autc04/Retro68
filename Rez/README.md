@@ -91,7 +91,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `body` | `DataId` of this resource's parsed body | `Rez/Core/Model.h` |
 | `syms: SymArena` | Lazy dependency graph nodes | `Rez/Core/Model.h` |
 | `Sym` | `{state, value, Computation, loc}` | `Rez/Core/Model.h` |
-| `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CHoleSize>` | `Rez/Core/Model.h` |
+| `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CDeclaredWidth, CHoleSize>` | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
 | `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
 | `Node` | `{size SymId, start SymId, end SymId, parent, child range, payload}` | `Rez/Core/Model.h` |

@@ -2,7 +2,6 @@
 #define REZ_CORE_GRAPHEVAL_H
 
 #include <cstdint>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -47,8 +46,6 @@ private:
     ResourceInstance& inst;
     BitSource& bits;
     std::vector<SymId> stack;
-    std::map<NodeId, bool> stringFallback;
-    std::map<NodeId, std::string> stringCache;
 };
 
 #endif // REZ_CORE_GRAPHEVAL_H

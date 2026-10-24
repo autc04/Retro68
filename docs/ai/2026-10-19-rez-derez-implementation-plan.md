@@ -1163,6 +1163,19 @@ right-anchored end/start derivation with the `end - start == size` invariant,
 and the `CPosition` fallback. No decoder passes were added; `Decompile.cc`
 still uses the direct Step 3 path. All 11 host tests pass.
 
+### 2026-10-24: string fallback is a symbol, caches removed
+
+`GraphEvaluator::stringCache` was a pure memo and is gone.
+`GraphEvaluator::stringFallback` was effectively write-only while that cache
+existed: the cache made the first result final, so the flag was set and never
+read. The decision now lives in a `CDeclaredWidth` symbol on each string field
+(`-1` when the self-referential width falls back to the content length), so it
+is memoized once per occurrence and is covered by symbol rollback instead of
+being evaluator-owned `NodeId`-keyed state. `StringFieldData::width` is replaced
+by `declared`; a char width is used directly because it cannot cycle. New
+`GraphSuite` cases cover the normal width, the negative-width error, and the
+sticky fallback. All 11 host tests pass, including `SymbolicRegressions`.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly

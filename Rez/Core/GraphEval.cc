@@ -194,6 +194,25 @@ Value GraphEvaluator::compute(SymId id)
                     + stringPrefixBits(stringData(inst.nodes[c.node]).type))};
             }
 
+            else if constexpr(std::is_same_v<T, CDeclaredWidth>)
+            {
+                try
+                {
+                    std::int32_t width = forceInt(c.width);
+                    if(width < 0)
+                        fail("negative string length", sym.loc);
+                    return Value{width};
+                }
+                catch(CycleError&)
+                {
+                    // A self-referential declared length (ppat idiom) has no
+                    // unique solution. The supplied content is the sensible
+                    // base, matching Apple Rez. The -1 is memoized, so the
+                    // fallback is chosen once per field occurrence.
+                    return Value{std::int32_t{-1}};
+                }
+            }
+
             else
             {
                 static_assert(sizeof(T) == 0, "unhandled computation");
@@ -325,37 +344,16 @@ unsigned GraphEvaluator::stringPrefixBits(SimpleType type)
 
 std::string GraphEvaluator::prepareString(NodeId nodeId)
 {
-    auto cached = stringCache.find(nodeId);
-    if(cached != stringCache.end())
-        return cached->second;
-
     const Node& node = inst.nodes[nodeId];
     const StringFieldData& data = stringData(node);
     std::string str = toString(force(data.value), node.loc);
 
     int declared = -1;
-    if(data.width.valid())
+    if(data.declared.valid())
     {
-        bool fellBack = stringFallback.count(nodeId) != 0;
-        if(!fellBack)
-        {
-            try
-            {
-                declared = forceInt(data.width);
-            }
-            catch(CycleError&)
-            {
-                // A self-referential declared length (ppat idiom) has no
-                // unique solution. The supplied content is the sensible
-                // base, matching Apple Rez.
-                stringFallback[nodeId] = true;
-                fellBack = true;
-                declared = -1;
-            }
-        }
-
-        if(declared < 0 && !fellBack)
-            fail("negative string length", node.loc);
+        declared = forceInt(data.declared);
+        if(declared < 0)
+            declared = -1;
     }
 
     if(declared >= 0)
@@ -406,6 +404,5 @@ std::string GraphEvaluator::prepareString(NodeId nodeId)
             break;
     }
 
-    stringCache[nodeId] = str;
     return str;
 }

@@ -330,7 +330,16 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId, const SimpleField&
             else if(f.width.valid())
                 width = pendingSym(f.width, scope, f.loc);
 
-            Node node{StringFieldData{f.type, f.attrs, width, value}};
+            // The declared length is its own symbol so that the self-referential
+            // fallback is a memoized decision and is covered by rollback. A char
+            // width is always 1 and cannot cycle, so it is used directly.
+            SymId declared = noSym;
+            if(width.valid())
+                declared = f.type == SimpleType::Char
+                               ? width
+                               : addSym(CDeclaredWidth{width}, f.loc);
+
+            Node node{StringFieldData{f.type, f.attrs, value, declared}};
             node.loc = f.loc;
             NodeId id = addNode(std::move(node));
             inst.nodes[id].size = addSym(CStringSize{id}, f.loc);

@@ -241,11 +241,19 @@ struct CStringSize
     NodeId node = noNode;
 };
 
+// Declared string width, or -1 when the width is self-referential and the
+// content length is used instead. The value is memoized, so the fallback
+// decision is taken once per field occurrence.
+struct CDeclaredWidth
+{
+    SymId width = noSym;
+};
+
 using Computation = std::variant<CConstant, CBinary, CUnary,
                                  CStart, CEnd, CStartFromEnd, CPosition,
                                  CPeek, CSum,
                                  CFillSize, CAlignSize, CStringSize,
-                                 CHoleSize>;
+                                 CDeclaredWidth, CHoleSize>;
 
 struct Sym
 {
@@ -297,8 +305,8 @@ struct StringFieldData
 {
     SimpleType type;
     std::uint8_t attrs = 0;
-    SymId width = noSym;
     SymId value = noSym;
+    SymId declared = noSym;   // CDeclaredWidth, or a constant for char
 };
 
 struct FillData

@@ -357,4 +357,48 @@ BOOST_AUTO_TEST_CASE(positionFallsBackToEnd)
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 12u);
 }
 
+BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
+{
+    ResourceInstance inst;
+    NoBits bits;
+    GraphEvaluator graph(inst, bits);
+
+    SymId width = constantSym(inst, 3);
+    SymId declared = compSym(inst, CDeclaredWidth{width});
+    BOOST_CHECK_EQUAL(graph.forceInt(declared), std::int32_t{3});
+
+    SymId negative = constantSym(inst, -1);
+    SymId bad = compSym(inst, CDeclaredWidth{negative});
+    BOOST_CHECK_THROW(graph.force(bad), EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(selfReferentialStringWidthFallsBackOnce)
+{
+    ResourceInstance inst;
+    NoBits bits;
+    GraphEvaluator graph(inst, bits);
+
+    Sym value;
+    value.comp = CConstant{Value{std::string("hello")}};
+    SymId valueSym = inst.syms.add(std::move(value));
+
+    // width = width + width: forcing it reports a cycle.
+    SymId width = compSym(inst, CBinary{BinOp::Add, noSym, noSym});
+    inst.syms[width].comp = CBinary{BinOp::Add, width, width};
+
+    SymId declared = compSym(inst, CDeclaredWidth{width});
+    NodeId node = testNode(inst,
+        StringFieldData{SimpleType::String, 0, valueSym, declared});
+    inst.nodes[node].size = compSym(inst, CStringSize{node});
+
+    BOOST_CHECK_EQUAL(graph.prepareString(node), std::string("hello"));
+    BOOST_CHECK(inst.syms[declared].state == SymState::Known);
+    BOOST_CHECK_EQUAL(asInt(inst.syms[declared].value), -1);
+    BOOST_CHECK_EQUAL(graph.sizeOf(node), 40u);
+
+    // Repeating the query must not revisit the cyclic width.
+    BOOST_CHECK_EQUAL(graph.prepareString(node), std::string("hello"));
+    BOOST_CHECK_EQUAL(graph.sizeOf(node), 40u);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
