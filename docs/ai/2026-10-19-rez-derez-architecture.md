@@ -42,8 +42,8 @@ polymorphic object graphs:
 - `Id<Tag>` prevents accidentally mixing expression, field, node, symbol, and
   data IDs.
 - `Arena<Tag, T>` owns items; IDs are stable indices.
-- Direct children live in separate ID-list arenas (`fieldChildren`,
-  `childIds`) with explicit `FieldRange` / child ranges.
+- Direct children live in separate id arenas (`fieldChildren`, `childIds`)
+  and are referred to by an `IdList`.
 - Recursive structures use IDs and ranges, not recursive `std::variant`
   members or owning pointers.
 
@@ -72,11 +72,13 @@ interface visible without scrolling through implementations.
 
 ### Symbolic evaluation
 
-- Every unknown is a `Sym` with a data-defined `Computation`.
-- Source-level expressions are **lowered** into the graph at instantiation
-  time: each occurrence of an `Expr` becomes a chain of `Computation` nodes
-  with explicit `SymId` dependencies. There is no AST interpreter at force
-  time.
+- A `Sym` is a **value**: known or not, and if known, what. It is not a
+  computation.
+- Equations are separate, immutable objects. The model is a bipartite graph of
+  syms and equations, linked by per-sym incidence lists.
+- Source-level expressions are **lowered** into equations at instantiation
+  time: each occurrence of an `Expr` becomes a chain of equations with an
+  explicit operand list. There is no AST interpreter at force time.
 - Forcing a symbol is lazy and memoized.
 - Dependencies are explicit; cycles are diagnosed with a dependency chain.
 - Unknown must never be coerced to zero.
@@ -112,7 +114,7 @@ flowchart TB
     end
 
     subgraph Core[Shared symbolic core]
-        S[Sym and Computation lazy evaluation]
+        S[Sym and equation graph]
         E[Expressions and schema traversal]
         Pos[Derived positions and anchors]
         S --- E --- Pos
@@ -238,11 +240,31 @@ template<class Tag, class T>
 class Arena {
 public:
     using IdType = Id<Tag>;
+
     IdType add(T value);
+    Range<IdType> addRange(std::span<const T> values);
     T& operator[](IdType id);
     const T& operator[](IdType id) const;
     void truncate(std::uint32_t size);
+    std::uint32_t size() const;
 };
+
+// A contiguous run of Ids in one arena. Not an Id, and not indexable on its
+// own: only the owning arena turns a slot into a value.
+template<class IdT>
+struct Range {
+    IdT first{};
+    std::uint32_t count = 0;
+
+    constexpr bool empty() const { return count == 0; }
+    constexpr IdT operator[](std::uint32_t i) const;
+};
+
+// An arena whose elements are Ids: an id list. The tag names the list; the
+// element type names what the list holds.
+template<class Tag> struct IdArenaTag;
+template<class Tag> using IdArena = Arena<IdArenaTag<Tag>, Id<Tag>>;
+template<class Tag> using IdList  = Range<Id<IdArenaTag<Tag>>>;
 ```
 
 - No implicit conversion between ID kinds.
@@ -250,19 +272,28 @@ public:
 - Arena IDs are stable across vector reallocation; pointers/references are not.
 - `truncate` drops the tail. Journal rollback uses it to reclaim objects
   allocated after a checkpoint, so dropped IDs must not be referenced again.
-- Build children before parents and store direct children in an ID-list arena:
+- There are two storage kinds. An `Arena<Tag, T>` holds objects, each
+  referenced individually by `Id<Tag>`; allocation order carries no meaning.
+  An `IdArena<Tag>` holds *lists*: a list is appended in one `addRange` call,
+  so it is always contiguous, and `IdList<Tag>` names that run. Every list in
+  the model — field children, layout children, equation operands — is an
+  `IdList`.
+- `IdList<Tag>` is a handle, not a container. It has no `add`; its
+  `operator[]` returns a slot `Id<IdArenaTag<Tag>>`, and the owning
+  `IdArena<Tag>` turns that slot into an `Id<Tag>`. `Range` is used nowhere
+  else: a contiguous range over an object arena has no meaning in this model.
+- Store direct children in an id list:
 
 ```cpp
-struct FieldRange { std::uint32_t first = 0; std::uint32_t count = 0; };
-struct TypeDefinition { FieldRange fields; };
+struct TypeDefinition { IdList<FieldTag> fields; };
 ```
 
-`TypeDefinition::fields` indexes `Program::fieldChildren`; nested
-arrays/switches have their own ranges.
+`TypeDefinition::fields` is a list in `Program::fieldChildren`; nested
+arrays/switches have their own lists.
 
-Per-instance IDs (`SymId`, `NodeId`, `ScopeId`) must not cross the
-`Program`/`ResourceInstance` boundary. Shared parse IDs (`ExprId`, `FieldId`,
-`DataId`) live in `Program`.
+Per-instance IDs (`SymId`, `NodeId`, `ScopeId`, `EquationId`, `IncidenceId`)
+must not cross the `Program`/`ResourceInstance` boundary. Shared parse IDs
+(`ExprId`, `FieldId`, `DataId`) live in `Program`.
 
 ### Program
 
@@ -270,10 +301,10 @@ Per-instance IDs (`SymId`, `NodeId`, `ScopeId`) must not cross the
 
 ```cpp
 struct Program {
-    ExprArena exprs;                   // schema and resource-body expressions
-    FieldArena fields;                 // all schema fields, any nesting
-    std::vector<FieldId> fieldChildren; // direct field IDs per field list
-    DataArena data;                    // parsed resource bodies
+    ExprArena exprs;                    // schema and resource-body expressions
+    FieldArena fields;                  // all schema fields, any nesting
+    IdArena<FieldTag> fieldChildren;    // field lists, one run per list
+    DataArena data;                     // parsed resource bodies
     std::map<TypeSpec, TypeDefinition> types;
 };
 ```
@@ -332,12 +363,16 @@ struct ArrayField {
     std::string name;
     ExprId count;                    // declared `[expr]`
     bool wide;
-    FieldRange fields;               // element schema
+    IdList<FieldTag> fields;         // element schema
     yy::location loc;
 };
 
 struct SwitchField {
-    struct Case { std::string name; FieldRange fields; yy::location loc; };
+    struct Case {
+        std::string name;
+        IdList<FieldTag> fields;
+        yy::location loc;
+    };
     std::vector<Case> cases;
 };
 
@@ -348,7 +383,8 @@ using Field = std::variant<SimpleField, ArrayField, SwitchField,
                            LabelField, FillField>;
 ```
 
-`FieldRange` indexes the field-ID list, not the field arena itself.
+`IdList<FieldTag>` is a list of field IDs in `Program::fieldChildren`, not a
+range into the field arena itself.
 
 ### Resource data tree
 
@@ -377,7 +413,11 @@ variable-arity elements representable.
 DeRez appends decoded bodies to a `Program::data` arena owned by the DeRez
 context, so the same `compileResource` oracle can validate them.
 
-### Symbols and computations
+### Symbols, equations, and incidences
+
+A `Sym` is a value cell. Equations are separate objects, and the model is a
+bipartite graph: each sym links to the equations that mention it, and each
+equation links to its operands.
 
 ```cpp
 enum class SymState { Unknown, Evaluating, Known, Failed };
@@ -385,42 +425,82 @@ enum class SymState { Unknown, Evaluating, Known, Failed };
 struct Sym {
     SymState state = SymState::Unknown;
     Value value;
-    Computation comp;
+    IncidenceId incidences = noIncidence;  // head of this sym's equation list
     yy::location loc;
 };
 
-using Computation = std::variant<
-    CConstant,      // fixed value
-    CBinary, CUnary,
-    CStart,         // position from the left anchor: start(parent) + prefix
-    CEnd,           // position from the right anchor: end(parent) - suffix
-    CStartFromEnd,  // end(node) - size(node), for back-anchored fixed sizes
-    CPosition,      // a zero-size marker's position: start, else end
-    CPeek,          // read bits at a symbolic address
-    CSum,           // sum of child sizes
-    CFillSize,      // fill unit * count
-    CAlignSize,     // padding to a boundary
-    CStringSize,    // string size from content/length
-    CDeclaredWidth, // declared string width, or -1 when self-referential
-    CHoleSize       // always unknown; the hole is removed when resolved
+struct Incidence {
+    EquationId equation = noEquation;
+    IncidenceId next = noIncidence;
+};
+
+struct Equation {
+    IdList<SymTag> operands;   // every variable, in order
+    EquationData data;         // kind payload; may name a NodeId
+    yy::location loc;
+};
+
+using EquationData = std::variant<
+    CConstant,      // operands: [out]
+    CBinary,        // operands: [out, a, b] + op
+    CUnary,         // operands: [out, a] + op
+    CStart,         // operands: [out, start(parent), size(c0) ... size(ci-1)]
+    CEnd,           // operands: [out, end(parent), size(ci+1) ...]
+    CStartFromEnd,  // operands: [out, end(node), size(node)]
+    CPosition,      // operands: [out, start, end?] — a zero-size marker
+    CPeek,          // operands: [out, address, offset, width]
+    CSum,           // operands: [out, size(c0) ... size(cn-1)]
+    CFillSize,      // operands: [out, count] + unitBits
+    CAlignSize,     // operands: [out, start(node)] + boundaryBits
+    CStringSize,    // operands: [out, value, declared?] + field type
+    CDeclaredWidth  // operands: [out, width] — -1 when self-referential
 >;
 ```
 
-There is no `CEvalExpr`. Every source-level expression is lowered into the
-graph at instantiation time (see "Expression lowering" below), so every
-dependency is an explicit `SymId` edge.
+- `operands[0]` is the conventional output. Nothing in the data structure
+  enforces that: an equation is a relation, and a future solver may solve for
+  any operand. The current equation set solves only `operands[0]`.
+- Equations are immutable after creation. Operand lists live in
+  `ResourceInstance::operands`, incidences in an incidence arena. Prepending an
+  incidence rewrites the sym's head, which is journaled as a symbol change.
+- Incidence lists are singly linked, so forcing a sym walks only the equations
+  that mention it; there is no scan over all equations.
+- A hole's size symbol has **no equation**. Nothing determines it, so forcing
+  it reports unknown; it becomes known only when the hole is replaced by a real
+  subtree.
+
+The abstract operation on an equation is:
+
+```text
+tryEvaluate(equation, query) -> optional<Value> | throws
+```
+
+- a `Value`: computed from the other operands;
+- `nullopt`: unknown in this direction — an operand is unknown, or the equation
+  cannot be inverted for `query`;
+- `EvalError`: a real failure (contradiction, invalid value).
+
+`force(sym)` walks the sym's incidences and calls `tryEvaluate` on each: the
+first value wins, `nullopt` moves to the next equation, and an `EvalError`
+fails. Because an unknown input yields `nullopt` rather than an exception, one
+unusable equation does not stop another from producing the value.
 
 Forcing rules:
 
 - `Known`: return memoized value.
 - `Failed`: propagate failure.
 - `Evaluating`: report a cycle with the dependency stack.
-- `Unknown`: mark evaluating, push, compute, memoize, pop.
+- `Unknown`: mark evaluating, push, try each incidence, memoize, pop.
 
-A computation whose value depends on an unresolved hole, or on a position that
-is not anchored, raises `UnknownValue`. The symbol returns to `Unknown` and is
-computed again on the next force, so it can become known later in the same
-decode. Any other exception marks the symbol `Failed` permanently.
+An equation that needs an unresolved hole, or a position that is not anchored,
+throws `UnknownValue`. The symbol returns to `Unknown` and is tried again on
+the next force, so it can become known later in the same decode. Any other
+exception marks the symbol `Failed` permanently.
+
+Unknown results never invalidate known ones. A known sym was derived from
+operands that were already known, so nothing decided later can contradict it.
+There is no epoch, generation counter, or invalidation pass: deciding a hole
+changes the tree and adds syms and equations; it never retracts a value.
 
 Outcomes are therefore three-valued at the core boundary:
 
@@ -443,39 +523,44 @@ Instead, instantiation runs in two passes:
    every node (and end symbols in DeRez). Record which `ExprId` belongs to
    which field width, value, fill count, etc., along with the `ScopeId` needed
    to lower it.
-2. **Lowering pass.** For each recorded `(ExprId, ScopeId)` pair, walk the
-   `Expr` tree and emit a chain of `Computation` nodes with explicit
-   `SymId` dependencies.
+2. **Equation pass.** Build equations from the finished tree. Structural
+   equations connect each node's `size`, `start`, and `end` to its anchor and
+   to its siblings' sizes; lowered equations come from each recorded
+   `(ExprId, ScopeId)` pair.
 
-Because the structure pass completes before lowering begins, all labels and
-counts are already registered when an expression references them. Forward
+Both kinds are created in one pass because an operand list depends on the
+final child lists; a hole move later removes and re-adds the affected
+structural equations the same way.
+
+Because the structure pass completes before equations are built, all labels
+and counts are already registered when an expression references them. Forward
 references resolve through the same tables as backward references.
 
 Lowering rules:
 
 | `Expr` node | Lowers to |
 |---|---|
-| `IntLit`, `StringLit` | `CConstant` |
-| `Binary(op, a, b)` | `CBinary(op, lower(a), lower(b))` |
-| `Unary(op, a)` | `CUnary(op, lower(a))` |
-| `Identifier(name)` (label) | the `start` symbol of the label's node |
+| `IntLit`, `StringLit` | a `CConstant` equation |
+| `Binary(op, a, b)` | a `CBinary` equation with operands `[out, lower(a), lower(b)]` |
+| `Unary(op, a)` | a `CUnary` equation with operands `[out, lower(a)]` |
+| `Identifier(name)` (label) | no equation: the symbol is the label node's `start` |
 | `Identifier(name)` (named value) | lower the named value's expression |
 | `CountOf(name)` | the count symbol for the named array |
-| `ArrayIndex(name)` | `CConstant(scope.indices[name])` |
-| `Peek(addr, off, w)` | `CPeek(lower(addr), lower(off), lower(w))` |
-| `ReadFile(path)` | `CConstant(fileContents)` |
+| `ArrayIndex(name)` | a `CConstant` equation from `scope.indices[name]` |
+| `Peek(addr, off, w)` | a `CPeek` equation with operands `[out, lower(addr), lower(off), lower(w)]` |
+| `ReadFile(path)` | a `CConstant` equation |
 
 Named-value shadowing is resolved at lowering time: the compiler knows the
 field and its named values, so it can substitute the named value's
 expression directly. If the identifier does not match a named value, it is
 a label reference.
 
-After lowering, the graph contains only `Computation` nodes. `Rez/Core/Expr.{h,cc}`
-holds the lowering pass, constant-only evaluation (`evalConstExpr`), and the
-shared arithmetic primitives (`applyBinary`, `applyUnary`, `toInt`,
-`toString`, `literalInt`); the graph itself is forced by
-`Rez/Core/GraphEval.{h,cc}`. The AST walker (`ExprEvaluator`) and the
-provider interface (`EvalServices`) no longer exist.
+After lowering, the graph contains equations and the syms they mention.
+`Rez/Core/Expr.{h,cc}` holds the lowering pass, constant-only evaluation
+(`evalConstExpr`), and the shared arithmetic primitives (`applyBinary`,
+`applyUnary`, `toInt`, `toString`, `literalInt`); the graph itself is forced by
+`Rez/Core/GraphEval.{h,cc}`. The AST walker (`ExprEvaluator`) and the provider
+interface (`EvalServices`) no longer exist.
 
 The only driver-specific hook that remains is the bit source for `CPeek`.
 `GraphEvaluator` takes a `BitSource&`; `RezBitSource` reads from the symbolic
@@ -568,8 +653,7 @@ struct Node {
     SymId end;               // memoized derived end (DeRez only)
     NodeId parent;           // sibling rank is derived from the parent's child list
 
-    std::uint32_t childFirst = 0;
-    std::uint32_t childCount = 0;
+    IdList<NodeTag> children;  // this node's run in ResourceInstance::childIds
 
     yy::location loc;
     NodePayload payload;
@@ -603,14 +687,15 @@ payload, or provide a clearly named `UninitializedNode` alternative if
 
 Hole payloads are DeRez-only. A Rez layout contains none. A hole is an ordinary
 child node standing where undecoded elements or a branch would go. It has no
-boundaries and no count range: its size is `CHoleSize`, so it makes its own
-size, its parent's size, and every following position unknown until it is
-removed. Its position, when needed, is derived like any other node's. The
-Step 6 DeRez instantiator creates holes; a Rez layout never contains any.
+boundaries and no count range, and its `size` symbol has no equation, so it
+makes its own size, its parent's size, and every following position unknown
+until it is removed. Its position, when needed, is derived like any other
+node's. The Step 6 DeRez instantiator creates holes; a Rez layout never
+contains any.
 
-Direct children are stored contiguously in `ResourceInstance::childIds`. A
-hole is a normal child node with a hole payload, not a missing child or a null
-reference.
+Direct children are stored as a run in `ResourceInstance::childIds`, and
+`Node::children` is that run. A hole is a normal child node with a hole
+payload, not a missing child or a null reference.
 
 Partial-layout invariants:
 
@@ -645,7 +730,9 @@ start(n)      = end(n) - size(n)          (back-anchored fixed-size nodes)
   right anchor. `CStartFromEnd` is the explicit "`end - size`" derivation used
   for fixed-size nodes instantiated from the back. It is a choice made by the
   move, not an automatic fallback: `CAlignSize` depends on `start`, so a
-  fallback would make an align's size depend on its own start.
+  fallback would make an align's size depend on its own start. Each of these is
+  an equation whose conventional output is the derived symbol; a sym may later
+  carry more than one, and `force` takes whichever one can be solved.
 - `RootEnd` is known in DeRez and solved in Rez. `ResourceInstance::rootEnd` is
   set only by the DeRez driver; end symbols are not created in Rez.
 - A label is zero-size, so `start == end`. `CPosition` accepts either
@@ -667,9 +754,13 @@ struct ResourceInstance {
     DataId body;
 
     SymArena syms;
+    EquationArena equations;
+    IncidenceArena incidences;
+    IdArena<SymTag> operands;   // equation operand lists
+
     ScopeArena scopes;
     NodeArena nodes;
-    std::vector<NodeId> childIds;
+    IdArena<NodeTag> childIds;  // layout child lists
 
     NodeId root;
     SymId rootSize;
@@ -697,13 +788,16 @@ until the index resolves (see "Labels during decoding").
 
 All mutations of a `ResourceInstance` go through `Journal`
 (`Rez/Core/Journal.h`): symbol allocation, symbol state and value changes, node
-allocation and field writes, scope allocation, child-list appends, label and
-count entries, and array constraints. The journal is an undo log whose entries
-are a `std::variant`:
+allocation and field writes, scope allocation, equation and incidence
+allocation, operand-list and child-list appends, label and count entries, and
+array constraints. The journal is an undo log whose entries are a
+`std::variant`:
 
 - an **allocation** entry, recording the container and the size it had before
   the allocation; undoing it truncates the arena or vector;
-- a **symbol change** and a **node change**, recording the old object;
+- a **symbol change** and a **node change**, recording the old object (a symbol
+  change also covers the incidence-list head rewritten when an equation is
+  created);
 - a **label change** and a **count change**, recording whether the key existed
   and its old value, so an overwrite is restored correctly.
 
@@ -858,8 +952,8 @@ Only two structural unknowns remain, and therefore there are two hole payloads:
 A hole is an ordinary child node. Realized elements are siblings before and
 after an array hole in source order, so the number realized on each side is the
 hole's position in the parent's child list, not payload state. A hole has no
-children and no count range. Its size is `CHoleSize`, which is unknown until
-the hole is removed.
+children and no count range. Its `size` symbol has no equation, so it is
+unknown until the hole is removed.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
 appear only where an array or a switch has to be decided. Once element
@@ -950,9 +1044,9 @@ between two siblings, not either node.
   `CStart`/`CSum` machinery as every other position; labels need no separate
   position identity.
 - A label can be represented as a zero-size `Label` node immediately, including
-  at a hole edge. Whether its position is known depends on the anchors: the
-  hole's size is `CHoleSize`, so a right-edge position is known only when it is
-  derived from an end anchor.
+  at a hole edge. Whether its position is known depends on the anchors: a
+  hole's size has no equation, so a right-edge position is known only when it
+  is derived from an end anchor.
 - Instantiating an element preserves the `Label` nodes on the edge it moves.
   Labels in the undecoded interior are not nodes yet; they are created when
   that interior is instantiated.
@@ -1388,13 +1482,13 @@ references, convergence, latent hangs/crashes, or the inverse direction.
 
 ### Chosen: lower expressions into the symbol graph
 
-Source-level expressions are lowered to `Computation` chains at instantiation
-time rather than interpreted by an AST walker at force time. This makes every
-dependency an explicit `SymId` edge in the graph, which is required for DeRez
-equation solving (e.g., `x = Label2 - Label1` must be visible as
-`CBinary(Sub, start2, start1)`, not hidden inside an opaque evaluation).
-Lowering requires two-pass instantiation so that forward label references
-resolve through the fully populated label table.
+Source-level expressions are lowered to equations at instantiation time rather
+than interpreted by an AST walker at force time. This makes every dependency
+an explicit operand edge in the graph, which is required for DeRez equation
+solving (e.g., `x = Label2 - Label1` must be visible as a `CBinary` equation
+over `start2` and `start1`, not hidden inside an opaque evaluation). Lowering
+requires two-pass instantiation so that forward label references resolve
+through the fully populated label table.
 
 ### Rejected for now: fully unified bidirectional constraint solver
 
@@ -1443,19 +1537,21 @@ Shared core and tools:
 - `Rez/RezLexer.{h,cc}`, `Rez/RezLexerNextToken.cc` — preprocessing and
   tokens.
 - `Rez/RezWorld.{h,cc}` — parser state, type registry, resource entry points.
-- `Rez/Core/Id.h` — typed IDs and arenas.
+- `Rez/Core/Id.h` — typed IDs, arenas, id arenas and id lists, ranges.
 - `Rez/Core/Value.h` — `Value`, expression arena, `BinOp`/`UnOp`,
   `EvalError`.
 - `Rez/Core/Model.h` — schema/data arenas, `Program`,
-  `ResourceInstance`, `Sym`, `Computation`, layout `Node`.
+  `ResourceInstance`, `Sym`, `Equation`, layout `Node`.
 - `Rez/Core/Bits.{h,cc}` — `BitReader` and `BitWriter`.
 - `Rez/Core/Expr.{h,cc}` — expression lowering (`PendingExpr`,
   `lowerExpr`, `lowerExpressions`), constant-only evaluation
   (`evalConstExpr`), shared arithmetic primitives (`applyBinary`,
   `applyUnary`, `toInt`, `toString`), constant folding (`literalInt`),
   `UnknownValue`, and width helpers.
-- `Rez/Core/GraphEval.{h,cc}` — `GraphEvaluator` (force, compute, positions
-  and sizes, string preparation) and the `BitSource` interface for `CPeek`.
+- `Rez/Core/GraphEval.{h,cc}` — `GraphEvaluator` (force, `tryEvaluate`,
+  positions and sizes, string preparation) and the `BitSource` interface for
+  `CPeek`.
+- `Rez/Core/Journal.{h,cc}` — the undo journal and its checkpoint stack.
 - `Rez/Core/Compile.{h,cc}` — the Compiler module: `LayoutBuilder`
   (structure pass, lowering pass), `Materializer` (size checks, emission,
   verification), `RezBitSource`, and `compileResource`.

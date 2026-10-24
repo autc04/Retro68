@@ -53,6 +53,8 @@ Status values:
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
 | Current plan Step 5: lower expressions into the symbol graph | Done | No AST evaluator; expressions lower into the graph |
 | Current plan Step 6: layout-first DeRez driver | Done | Fixed-size straight-line through the layout tree; no search |
+| Current plan Step 6b: id-list arenas | Planned | `IdArena`/`IdList` replace `FieldRange` and raw child ranges |
+| Current plan Step 7: syms as values, equations as objects | Planned | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1023,6 +1025,96 @@ once search and symbolic indices arrive. Do not treat them as settled:
 - The "fixed-size, align-free" restriction on back moves is a Step 6 scope
   limit, not an architectural constraint.
 
+### Step 6b: id-list arenas (planned)
+
+#### Goal
+
+Give lists of IDs one name, one representation, and one place to live, so
+that no ad-hoc `{first,count}` struct survives and so that Step 7's operand
+lists have a home. Purely mechanical: no behaviour changes.
+
+#### Shape
+
+```cpp
+// An arena whose elements are Ids. The tag names the list; the element type
+// names what the list holds.
+template<class Tag> struct IdArenaTag;
+template<class Tag> using IdArena = Arena<IdArenaTag<Tag>, Id<Tag>>;
+template<class Tag> using IdList  = Range<Id<IdArenaTag<Tag>>>;
+```
+
+- `Range<IdT>` stays the primitive: a contiguous range of IDs in one arena.
+  It is not indexable on its own; the owning arena turns a slot into a value.
+  Every `Range` in the model is an `IdList`.
+- `Arena::addRange(std::span<const T>)` returns `Range<IdType>`. This is the
+  only new arena method.
+- `Program::fieldChildren` becomes `IdArena<FieldTag>`; `ArrayField::fields`,
+  `SwitchCase::fields`, and `TypeDefinition::fields` become
+  `IdList<FieldTag>`; `FieldRange` is deleted.
+- `ResourceInstance::childIds` becomes `IdArena<NodeTag>`; `Node::childFirst`
+  and `childCount` become `IdList<NodeTag> children`.
+
+#### Out of scope
+
+- Operand lists; they arrive with Step 7.
+- The journal's `ChildIds` allocation entry is unchanged; `fieldChildren`
+  lives in `Program` and is never journaled.
+
+#### Validation
+
+- All 11 host tests pass.
+- Decoded and compiled bytes are unchanged by construction.
+
+### Step 7: syms as values, equations as objects (planned)
+
+#### Goal
+
+Make `Sym` a value cell and equations first-class objects: a bipartite graph of
+syms and equations with journal rollback. This is the data-structure half of
+the future solver. It adds no solving power: every equation still solves only
+its first operand.
+
+#### Shape
+
+- `Sym { state, value, incidences, loc }`, `Incidence { equation, next }`,
+  `Equation { operands: IdList<SymTag>, data, loc }`, plus `EquationArena` and
+  `IncidenceArena`.
+- `ResourceInstance::operands: IdArena<SymTag>` holds every operand list.
+- `Computation` is renamed `EquationData`; the `SymId` members inside its
+  alternatives move into the operand list. `CHoleSize` is deleted: a hole's
+  size symbol simply has no equation.
+- `GraphEvaluator::tryEvaluate(EquationId, SymId) -> std::optional<Value>`
+  keeps the current forward-only behaviour: `operands[0]` is the output,
+  unknown inputs and non-invertibility return `nullopt`, contradictions throw.
+  `force(sym)` walks `Sym::incidences`; a sym with no incidence is unknown.
+- Instantiators create syms and nodes only. A post-pass creates the structural
+  equations from the finished tree, and lowering creates the expression
+  equations. The post-pass is what lets `CStart`/`CEnd`/`CSum` name the
+  preceding or following siblings.
+- `Journal::addEquation(...)` allocates the operand run, the equation, and one
+  incidence per operand; `Allocation::Kind` gains `Operands`, `Equations`, and
+  `Incidences`. Equations and incidences are immutable, so no change entry is
+  needed for them; prepending an incidence journals the sym's old head.
+
+#### In scope
+
+- Every current equation kind, forward-only.
+- Rez's `LayoutBuilder` and DeRez's `LayoutInstantiator` both use the post-pass.
+
+#### Out of scope
+
+- Solving for any operand other than `operands[0]`; inversion; interval
+  domains; a solver.
+- Multiple equations for the same sym (the structure allows it; nothing
+  creates it yet).
+- Forcing `CEnd`/`rootEnd`.
+- Equation-level verification, propagation, or pruning stages.
+
+#### Validation
+
+- All 11 host tests pass, including `GraphSuite` and `SymbolicRegressions`.
+- Compiled and decoded output is byte-identical to the previous commit.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -1311,6 +1403,27 @@ Divergences: arrays are always holed in this phase, even with a declared
 count, because there are no moves; constant-field verification remains deferred
 to the round-trip check; `CEnd` is not forced. All 11 host tests pass.
 
+### 2026-10-24: id lists are arenas; syms stop owning computations
+
+Two shape decisions were settled before implementing Steps 6b and 7.
+
+First, lists of IDs get a tag and an arena of their own:
+`IdArenaTag<Tag>`, `IdArena<Tag> = Arena<IdArenaTag<Tag>, Id<Tag>>`, and
+`IdList<Tag> = Range<Id<IdArenaTag<Tag>>>`. `Range` keeps its meaning — a
+contiguous range of IDs in one arena — and is now used only for id lists.
+Earlier proposals named the element handle `Ref` and the storage `Pool`; both
+were rejected because `Arena` already provides the storage and neither name
+says "a list of IDs". `FieldRange` and the raw `childFirst`/`childCount` pair
+are both replaced by `IdList`.
+
+Second, `Sym` becomes a value cell and equations become separate objects: a
+sym holds its state, its value, and the head of its incidence list; an
+equation holds an operand list, a kind payload, and a location. `operands[0]`
+is the conventional output, but nothing enforces direction. `CHoleSize`
+disappears because a hole's size sym simply has no equation. Rollback needs no
+new mechanism: operand runs, equations, and incidences are allocated and
+truncated, and prepending an incidence is a symbol change.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -1350,10 +1463,12 @@ if they change.
     accepted.
 13. **Unsupported-feature summaries** are in the language notes. All are
     deferrable; none needs to be in the current plan.
-14. **DeRez equation-solving mechanism is postponed.** Step 6 is planned but
-    only needs start-position derivation. The intended starting point is still
-    bounded trial/search, but the exact solver design waits until typed DeRez
-    beyond the fixed-size straight-line case is planned.
+14. **DeRez equation solving is split into model and solver.** Step 7 settles
+    the model: `Sym` is a value, equations are separate immutable objects in a
+    bipartite graph, and `tryEvaluate` solves an equation's first operand.
+    Algebra (inversion, interval domains, single-unknown solving) and bounded
+    search remain postponed; Steps 6 and 7 need only start-position
+    derivation.
 15. **C++20** is the required standard. Done in `c4310bf8b4`.
 16. **Node representation**: a kind-specific payload `std::variant` inside
     the common `Node`, with the common layout header inlined into `Node`
