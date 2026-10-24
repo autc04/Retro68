@@ -47,13 +47,16 @@ struct PendingExpr
     ScopeId scope = noScope;
 };
 
+class Journal;
+
 // Lower one expression into a Computation. Child expressions get symbols of
 // their own; the returned Computation belongs to a symbol the caller owns.
-// Labels resolve to their node's start, counts to their recorded value.
-Computation lowerExpr(ResourceInstance& inst, ExprId expr, const Scope& scope);
+// Labels resolve to their node's position, counts to their recorded value.
+Computation lowerExpr(ResourceInstance& inst, Journal& journal, ExprId expr,
+                      const Scope& scope);
 
 // Fill every pending target symbol with the lowered form of its expression.
-void lowerExpressions(ResourceInstance& inst,
+void lowerExpressions(ResourceInstance& inst, Journal& journal,
                       const std::vector<PendingExpr>& pending);
 
 // Width of a fixed-width simple type; nullopt for variable-width types.

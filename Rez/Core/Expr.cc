@@ -1,5 +1,7 @@
 #include "Core/Expr.h"
 
+#include "Core/Journal.h"
+
 #include <fstream>
 #include <iterator>
 #include <utility>
@@ -216,22 +218,24 @@ ExprId resolveNamedValue(const Program& program, const Field* field,
 namespace
 {
 
-SymId lowerAddSym(ResourceInstance& inst, Computation comp, yy::location loc)
+SymId lowerAddSym(ResourceInstance& inst, Journal& journal, Computation comp,
+                  yy::location loc)
 {
     Sym s;
     s.comp = std::move(comp);
     s.loc = std::move(loc);
-    return inst.syms.add(std::move(s));
+    return journal.addSym(std::move(s));
 }
 
-Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
-                     int depth);
+Computation lowerRec(ResourceInstance& inst, Journal& journal, ExprId expr,
+                     const Scope& scope, int depth);
 
-SymId lowerToSym(ResourceInstance& inst, ExprId expr, const Scope& scope,
-                 int depth)
+SymId lowerToSym(ResourceInstance& inst, Journal& journal, ExprId expr,
+                 const Scope& scope, int depth)
 {
     const Expr& e = (*inst.program).exprs[expr];
-    return lowerAddSym(inst, lowerRec(inst, expr, scope, depth), e.loc);
+    return lowerAddSym(inst, journal,
+                       lowerRec(inst, journal, expr, scope, depth), e.loc);
 }
 
 // Concrete subscript path for an identifier occurrence. Subscript arguments
@@ -251,8 +255,8 @@ std::vector<std::int32_t> subscriptPath(ResourceInstance& inst, const Expr& e,
     return result;
 }
 
-Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
-                     int depth)
+Computation lowerRec(ResourceInstance& inst, Journal& journal, ExprId expr,
+                     const Scope& scope, int depth)
 {
     const Program& program = *inst.program;
     if(depth > 256)
@@ -271,11 +275,16 @@ Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
             evalFail("compound value used as a scalar", e.loc);
 
         case ExprKind::Binary:
-            return CBinary{e.binOp, lowerToSym(inst, e.args[0], scope, depth + 1),
-                           lowerToSym(inst, e.args[1], scope, depth + 1)};
+            return CBinary{e.binOp,
+                           lowerToSym(inst, journal, e.args[0], scope,
+                                      depth + 1),
+                           lowerToSym(inst, journal, e.args[1], scope,
+                                      depth + 1)};
 
         case ExprKind::Unary:
-            return CUnary{e.unOp, lowerToSym(inst, e.args[0], scope, depth + 1)};
+            return CUnary{e.unOp,
+                          lowerToSym(inst, journal, e.args[0], scope,
+                                     depth + 1)};
 
         case ExprKind::Identifier:
         {
@@ -286,7 +295,8 @@ Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
                 if(const auto *simple = std::get_if<SimpleField>(&field))
                     for(const auto& named : simple->namedValues)
                         if(named.first == e.text)
-                            return lowerRec(inst, named.second, scope, depth + 1);
+                            return lowerRec(inst, journal, named.second, scope,
+                                            depth + 1);
             }
 
             // Exact match, then walk out of enclosing arrays.
@@ -330,9 +340,9 @@ Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
         }
 
         case ExprKind::Peek:
-            return CPeek{lowerToSym(inst, e.args[0], scope, depth + 1),
-                         lowerToSym(inst, e.args[1], scope, depth + 1),
-                         lowerToSym(inst, e.args[2], scope, depth + 1)};
+            return CPeek{lowerToSym(inst, journal, e.args[0], scope, depth + 1),
+                         lowerToSym(inst, journal, e.args[1], scope, depth + 1),
+                         lowerToSym(inst, journal, e.args[2], scope, depth + 1)};
 
         case ExprKind::ReadFile:
         {
@@ -354,20 +364,22 @@ Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
 
 } // namespace
 
-Computation lowerExpr(ResourceInstance& inst, ExprId expr, const Scope& scope)
+Computation lowerExpr(ResourceInstance& inst, Journal& journal, ExprId expr,
+                      const Scope& scope)
 {
-    return lowerRec(inst, expr, scope, 0);
+    return lowerRec(inst, journal, expr, scope, 0);
 }
 
-void lowerExpressions(ResourceInstance& inst,
+void lowerExpressions(ResourceInstance& inst, Journal& journal,
                       const std::vector<PendingExpr>& pending)
 {
     for(const PendingExpr& p : pending)
     {
         if(!p.target.valid() || !p.expr.valid() || !p.scope.valid())
             continue;
-        inst.syms[p.target].comp =
-            lowerRec(inst, p.expr, inst.scopes[p.scope], 0);
+        Sym updated = inst.syms[p.target];
+        updated.comp = lowerRec(inst, journal, p.expr, inst.scopes[p.scope], 0);
+        journal.setSym(p.target, std::move(updated));
     }
 }
 

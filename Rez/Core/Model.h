@@ -419,6 +419,8 @@ struct Program
     const Field& field(FieldId id) const { return fields[id]; }
 };
 
+using LabelKey = std::pair<std::string, std::vector<std::int32_t>>;
+
 struct ResourceInstance
 {
     const Program* program = nullptr;
@@ -433,8 +435,8 @@ struct ResourceInstance
     SymId rootSize = noSym;
     SymId rootEnd = noSym;   // RootEnd anchor; set by the DeRez driver only
 
-    std::map<std::pair<std::string, std::vector<std::int32_t>>, NodeId> labels;
-    std::map<std::pair<std::string, std::vector<std::int32_t>>, std::uint32_t> counts;
+    std::map<LabelKey, NodeId> labels;
+    std::map<LabelKey, std::uint32_t> counts;
 
     struct ArrayConstraint
     {

@@ -1176,6 +1176,26 @@ by `declared`; a char width is used directly because it cannot cycle. New
 `GraphSuite` cases cover the normal width, the negative-width error, and the
 sticky fallback. All 11 host tests pass, including `SymbolicRegressions`.
 
+### 2026-10-24: undo journal implemented
+
+Every `ResourceInstance` mutation now goes through `Journal`
+(`Rez/Core/Journal.h`). Its entries are a `std::variant` of allocations (a container
+size to restore), symbol changes, node changes, and label/count changes. The
+journal owns the checkpoint stack: `checkpoint()` records the journal top and
+`rollback()` replays entries in reverse. `Arena::truncate` reclaims branch
+allocations; there is no separate snapshot.
+
+The journal is non-optional for now: Rez journals its construction-time
+mutations too and never rolls back. `LayoutBuilder`, `GraphEvaluator`, and
+`lowerExpressions` take a `Journal&`. `GraphEvaluator` records one symbol
+change per force attempt; lowering records the replaced computation on its
+placeholder symbols.
+
+`ResourceInstance` gained a `LabelKey` alias, and the journal entries use it.
+New `JournalSuite` tests cover allocation truncation, object and table
+restoration (including label overwrites), and nested checkpoints. All 11 host
+tests pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly

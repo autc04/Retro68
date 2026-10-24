@@ -57,7 +57,7 @@ resource bytes
 | Type | Meaning | File |
 |---|---|---|
 | `Id<Tag>` | Typed, non-interconvertible handle (index) | `Rez/Core/Id.h` |
-| `Arena<Tag,T>` | Append-only storage; `add`/`reserve`/`set`/`operator[](Id)` | `Rez/Core/Id.h` |
+| `Arena<Tag,T>` | Append-only storage; `add`/`reserve`/`set`/`truncate`/`operator[](Id)` | `Rez/Core/Id.h` |
 | `ExprId`, `FieldId`, `DataId`, `SymId`, `NodeId`, `ScopeId` | Per-kind handles; `noExpr`, `noField`, … mean invalid | `Rez/Core/Value.h` |
 | `Range<IdT>` | Contiguous range of item IDs; **only used by a unit test now** — not for child lists | `Rez/Core/Id.h` |
 | `FieldRange` | `{first,count}` into `Program::fieldChildren` | `Rez/Core/Model.h` |
@@ -115,6 +115,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 | Component | Responsibility | File |
 |---|---|---|
 | `LayoutBuilder` | Schema × data → layout; registers labels/counts; records expressions for lowering | `Rez/Core/Compile.cc` |
+| `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()` | `Rez/Core/Journal.{h,cc}` |
 | `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/Compile.cc` |
 | `GraphEvaluator` | Forces syms, computes positions/sizes, prepares strings; `CPeek` via `BitSource` | `Rez/Core/GraphEval.cc` |
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
@@ -127,7 +128,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
-3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds` and then lowers the recorded expressions into the symbol graph.
+3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds` and then lowers the recorded expressions into the symbol graph. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez will.
 4. `Materializer` forces `rootSize`, checks array counts and the 16 MB limit, then emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 

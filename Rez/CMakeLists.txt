@@ -71,6 +71,7 @@ add_library(RezLib
         Core/Expr.h Core/Expr.cc
         Core/GraphEval.h Core/GraphEval.cc
         Core/Compile.h Core/Compile.cc
+        Core/Journal.h Core/Journal.cc
         Core/Decompile.h Core/Decompile.cc
 
         Diagnostic.h Diagnostic.cc

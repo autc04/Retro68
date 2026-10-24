@@ -3,6 +3,7 @@
 #include "Core/Bits.h"
 #include "Core/Expr.h"
 #include "Core/GraphEval.h"
+#include "Core/Journal.h"
 #include "Core/Model.h"
 
 #include <algorithm>
@@ -105,8 +106,8 @@ struct Cursor
 class LayoutBuilder
 {
 public:
-    LayoutBuilder(ResourceInstance& inst, Context& ctx)
-        : inst(inst), ctx(ctx)
+    LayoutBuilder(ResourceInstance& inst, Journal& journal, Context& ctx)
+        : inst(inst), journal(journal), ctx(ctx)
     {}
 
     // --- instantiation ---
@@ -135,6 +136,7 @@ private:
     NodeId instantiateSwitch(FieldId, const SwitchField& f, const DataItem& item);
 
     ResourceInstance& inst;
+    Journal& journal;
     Context& ctx;
     std::vector<std::int32_t> path;
     std::map<std::string, std::int32_t> indices;
@@ -154,7 +156,7 @@ NodeId LayoutBuilder::build(const TypeDefinition& type, DataId body)
 
     // Pass 2 (lowering): every label and count now exists, so each recorded
     // expression can become a Computation chain with explicit dependencies.
-    lowerExpressions(inst, pending);
+    lowerExpressions(inst, journal, pending);
 
     return root;
 }
@@ -164,7 +166,7 @@ SymId LayoutBuilder::addSym(Computation comp, yy::location loc)
     Sym s;
     s.comp = std::move(comp);
     s.loc = std::move(loc);
-    return inst.syms.add(std::move(s));
+    return journal.addSym(std::move(s));
 }
 
 SymId LayoutBuilder::constantInt(std::int32_t v, yy::location loc)
@@ -178,7 +180,7 @@ ScopeId LayoutBuilder::makeScope(FieldId field, yy::location loc)
     s.field = field;
     s.path = path;
     s.indices = indices;
-    return inst.scopes.add(std::move(s));
+    return journal.addScope(std::move(s));
 }
 
 SymId LayoutBuilder::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
@@ -195,8 +197,10 @@ SymId LayoutBuilder::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
 
 NodeId LayoutBuilder::addNode(Node node)
 {
-    NodeId id = inst.nodes.add(std::move(node));
-    inst.nodes[id].start = addSym(CStart{id}, inst.nodes[id].loc);
+    NodeId id = journal.addNode(std::move(node));
+    Node updated = inst.nodes[id];
+    updated.start = addSym(CStart{id}, updated.loc);
+    journal.setNode(id, std::move(updated));
     return id;
 }
 
@@ -208,14 +212,20 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
     node.childFirst = static_cast<std::uint32_t>(inst.childIds.size());
     node.childCount = static_cast<std::uint32_t>(children.size());
     for(NodeId child : children)
-        inst.childIds.push_back(child);
+        journal.addChildId(child);
 
     NodeId id = addNode(std::move(node));
 
     for(NodeId child : children)
-        inst.nodes[child].parent = id;
+    {
+        Node updated = inst.nodes[child];
+        updated.parent = id;
+        journal.setNode(child, std::move(updated));
+    }
 
-    inst.nodes[id].size = addSym(CSum{id}, loc);
+    Node updated = inst.nodes[id];
+    updated.size = addSym(CSum{id}, loc);
+    journal.setNode(id, std::move(updated));
     return id;
 }
 
@@ -264,8 +274,10 @@ NodeId LayoutBuilder::instantiateField(FieldId fieldId, Cursor& cur, bool elemen
         Node node{LabelData{}};
         node.loc = f->loc;
         NodeId id = addNode(std::move(node));
-        inst.nodes[id].size = constantInt(0, f->loc);
-        inst.labels[std::make_pair(f->name, path)] = id;
+        Node updated = inst.nodes[id];
+        updated.size = constantInt(0, f->loc);
+        journal.setNode(id, std::move(updated));
+        journal.setLabel(std::make_pair(f->name, path), id);
         return id;
     }
 
@@ -282,10 +294,12 @@ NodeId LayoutBuilder::instantiateField(FieldId fieldId, Cursor& cur, bool elemen
         Node node{std::move(payload)};
         node.loc = f->loc;
         NodeId id = addNode(std::move(node));
+        Node updated = inst.nodes[id];
         if(f->align)
-            inst.nodes[id].size = addSym(CAlignSize{id, unitBits}, f->loc);
+            updated.size = addSym(CAlignSize{id, unitBits}, f->loc);
         else
-            inst.nodes[id].size = addSym(CFillSize{unitBits, count}, f->loc);
+            updated.size = addSym(CFillSize{unitBits, count}, f->loc);
+        journal.setNode(id, std::move(updated));
         return id;
     }
 
@@ -342,7 +356,9 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId, const SimpleField&
             Node node{StringFieldData{f.type, f.attrs, value, declared}};
             node.loc = f.loc;
             NodeId id = addNode(std::move(node));
-            inst.nodes[id].size = addSym(CStringSize{id}, f.loc);
+            Node updated = inst.nodes[id];
+            updated.size = addSym(CStringSize{id}, f.loc);
+            journal.setNode(id, std::move(updated));
             return id;
         }
 
@@ -527,13 +543,13 @@ NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& f,
     if(!f.name.empty())
     {
         auto key = std::make_pair(f.name, savedPath);
-        inst.counts[key] = static_cast<std::uint32_t>(elements.size());
+        journal.setCount(key, static_cast<std::uint32_t>(elements.size()));
 
         if(f.count.valid())
         {
             ScopeId scope = makeScope(fieldId, f.loc);
             SymId declared = pendingSym(f.count, scope, f.loc);
-            inst.arrayConstraints.push_back(
+            journal.addArrayConstraint(
                 ResourceInstance::ArrayConstraint{
                     declared, static_cast<std::uint32_t>(elements.size()), f.loc});
         }
@@ -748,8 +764,9 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
 class Materializer
 {
 public:
-    Materializer(ResourceInstance& inst, Context& ctx)
-        : inst(inst), ctx(ctx), bitSource(inst), graph(inst, bitSource)
+    Materializer(ResourceInstance& inst, Journal& journal, Context& ctx)
+        : inst(inst), ctx(ctx), bitSource(inst),
+          graph(inst, bitSource, journal)
     {
         bitSource.setEvaluator(&graph);
     }
@@ -917,18 +934,19 @@ CompileResult compileResource(const Program& program,
     try
     {
         ResourceInstance inst;
+        Journal journal(inst);
         inst.program = &program;
         inst.body = body;
         inst.maxBits = maxBytes > std::numeric_limits<std::size_t>::max() / 8
                            ? std::numeric_limits<std::size_t>::max()
                            : maxBytes * 8;
 
-        LayoutBuilder builder(inst, ctx);
+        LayoutBuilder builder(inst, journal, ctx);
         NodeId root = builder.build(type, body);
         inst.root = root;
         inst.rootSize = inst.nodes[root].size;
 
-        Materializer materializer(inst, ctx);
+        Materializer materializer(inst, journal, ctx);
         materializer.checkArrayConstraints();
         materializer.forceRootSize();
         result.data = materializer.emit();

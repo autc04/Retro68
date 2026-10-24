@@ -8,6 +8,7 @@
 
 #include "Core/Expr.h"
 #include "Core/GraphEval.h"
+#include "Core/Journal.h"
 #include "RezLexer.h"
 #include "RezParser.generated.hh"
 #include "RezWorld.h"
@@ -91,6 +92,7 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     const TypeDefinition& type = typeDefinition(world, "CNTL");
 
     ResourceInstance inst;
+    Journal journal(inst);
     inst.program = &program;
 
     Scope scope;
@@ -102,7 +104,8 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     Expr count;
     count.kind = ExprKind::CountOf;
     count.text = "Items";
-    Computation comp = lowerExpr(inst, addExpr(program, std::move(count)), scope);
+    Computation comp = lowerExpr(inst, journal, addExpr(program, std::move(count)),
+                                 scope);
 
     const auto *constant = std::get_if<CConstant>(&comp);
     BOOST_REQUIRE(constant);
@@ -112,7 +115,7 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     Expr index;
     index.kind = ExprKind::ArrayIndex;
     index.text = "Items";
-    comp = lowerExpr(inst, addExpr(program, std::move(index)), scope);
+    comp = lowerExpr(inst, journal, addExpr(program, std::move(index)), scope);
 
     constant = std::get_if<CConstant>(&comp);
     BOOST_REQUIRE(constant);
@@ -128,6 +131,7 @@ BOOST_AUTO_TEST_CASE(loweringPeek)
     const TypeDefinition& type = typeDefinition(world, "PEEK");
 
     ResourceInstance inst;
+    Journal journal(inst);
     inst.program = &program;
 
     Scope scope;
@@ -136,13 +140,14 @@ BOOST_AUTO_TEST_CASE(loweringPeek)
     Expr e;
     e.kind = ExprKind::Peek;
     e.args = {intLit(program, 10), intLit(program, 3), intLit(program, 8)};
-    Computation comp = lowerExpr(inst, addExpr(program, std::move(e)), scope);
+    Computation comp = lowerExpr(inst, journal, addExpr(program, std::move(e)),
+                                 scope);
 
     const auto *peek = std::get_if<CPeek>(&comp);
     BOOST_REQUIRE(peek);
 
     StubBitSource bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
     BOOST_CHECK_EQUAL(graph.forceInt(peek->address), 10);
     BOOST_CHECK_EQUAL(graph.forceInt(peek->offset), 3);
     BOOST_CHECK_EQUAL(graph.forceInt(peek->width), 8);
@@ -190,6 +195,7 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
     const TypeDefinition& type = typeDefinition(world, "LOWR");
 
     ResourceInstance inst;
+    Journal journal(inst);
     inst.program = &program;
 
     Scope scope;
@@ -208,14 +214,14 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
     sym.comp = CConstant{Value{0}};
     SymId target = inst.syms.add(sym);
 
-    lowerExpressions(inst, {PendingExpr{target, sumId, scopeId}});
+    lowerExpressions(inst, journal, {PendingExpr{target, sumId, scopeId}});
 
     const auto *bin = std::get_if<CBinary>(&inst.syms[target].comp);
     BOOST_REQUIRE(bin);
     BOOST_CHECK(bin->op == BinOp::Add);
 
     StubBitSource bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
     BOOST_CHECK_EQUAL(asInt(graph.force(bin->a)), 2);
     BOOST_CHECK_EQUAL(asInt(graph.force(bin->b)), 40);
     BOOST_CHECK_EQUAL(graph.forceInt(target), 42);
@@ -225,7 +231,7 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
     placeholder.comp = CConstant{Value{0}};
     SymId missing = inst.syms.add(placeholder);
     BOOST_CHECK_THROW(
-        lowerExpressions(inst,
+        lowerExpressions(inst, journal,
                          {PendingExpr{missing, identifier(program, "Missing"),
                                       scopeId}}),
         EvalError);

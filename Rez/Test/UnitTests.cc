@@ -9,6 +9,7 @@
 #include "Core/Id.h"
 #include "Core/Expr.h"
 #include "Core/GraphEval.h"
+#include "Core/Journal.h"
 
 #include <iostream>
 #include <string>
@@ -226,8 +227,9 @@ static void resolveSym(ResourceInstance& inst, SymId id, std::int32_t value)
 BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
 {
     ResourceInstance inst;
+    Journal journal(inst);
     NoBits bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
 
     SymId holeSize = compSym(inst, CHoleSize{});
     NodeId hole = testNode(inst, ArrayElementsHoleData{});
@@ -244,8 +246,9 @@ BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
 BOOST_AUTO_TEST_CASE(unknownPropagatesThroughSum)
 {
     ResourceInstance inst;
+    Journal journal(inst);
     NoBits bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
 
     NodeId root = testNode(inst, SequenceData{});
     inst.root = root;
@@ -272,8 +275,9 @@ BOOST_AUTO_TEST_CASE(unknownPropagatesThroughSum)
 BOOST_AUTO_TEST_CASE(endPositionsDeriveFromRightAnchor)
 {
     ResourceInstance inst;
+    Journal journal(inst);
     NoBits bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
 
     NodeId root = testNode(inst, SequenceData{});
     inst.root = root;
@@ -316,8 +320,9 @@ BOOST_AUTO_TEST_CASE(endPositionsDeriveFromRightAnchor)
 BOOST_AUTO_TEST_CASE(positionFallsBackToEnd)
 {
     ResourceInstance inst;
+    Journal journal(inst);
     NoBits bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
 
     NodeId root = testNode(inst, SequenceData{});
     inst.root = root;
@@ -360,8 +365,9 @@ BOOST_AUTO_TEST_CASE(positionFallsBackToEnd)
 BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
 {
     ResourceInstance inst;
+    Journal journal(inst);
     NoBits bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
 
     SymId width = constantSym(inst, 3);
     SymId declared = compSym(inst, CDeclaredWidth{width});
@@ -375,8 +381,9 @@ BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
 BOOST_AUTO_TEST_CASE(selfReferentialStringWidthFallsBackOnce)
 {
     ResourceInstance inst;
+    Journal journal(inst);
     NoBits bits;
-    GraphEvaluator graph(inst, bits);
+    GraphEvaluator graph(inst, bits, journal);
 
     Sym value;
     value.comp = CConstant{Value{std::string("hello")}};
@@ -399,6 +406,104 @@ BOOST_AUTO_TEST_CASE(selfReferentialStringWidthFallsBackOnce)
     // Repeating the query must not revisit the cyclic width.
     BOOST_CHECK_EQUAL(graph.prepareString(node), std::string("hello"));
     BOOST_CHECK_EQUAL(graph.sizeOf(node), 40u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(JournalSuite)
+
+BOOST_AUTO_TEST_CASE(rollbackTruncatesAllocations)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    NodeId before = journal.addNode(Node{SequenceData{}});
+    Sym sym;
+    journal.addSym(std::move(sym));
+
+    journal.checkpoint();
+    journal.addNode(Node{SequenceData{}});
+    Sym secondSym;
+    journal.addSym(std::move(secondSym));
+    journal.addChildId(before);
+    BOOST_CHECK_EQUAL(inst.nodes.size(), 2u);
+    BOOST_CHECK_EQUAL(inst.syms.size(), 2u);
+    BOOST_CHECK_EQUAL(inst.childIds.size(), 1u);
+
+    journal.rollback();
+    BOOST_CHECK_EQUAL(inst.nodes.size(), 1u);
+    BOOST_CHECK_EQUAL(inst.syms.size(), 1u);
+    BOOST_CHECK_EQUAL(inst.childIds.size(), 0u);
+    BOOST_CHECK(inst.nodes[before].payload.index() == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(rollbackRestoresObjectsAndTables)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    NodeId node = journal.addNode(Node{SequenceData{}});
+    Sym symState;
+    SymId sym = journal.addSym(std::move(symState));
+    LabelKey key{"label", {}};
+
+    journal.checkpoint();
+
+    Sym changed = inst.syms[sym];
+    changed.state = SymState::Known;
+    changed.value = Value{std::int32_t{7}};
+    journal.setSym(sym, std::move(changed));
+
+    Node changedNode = inst.nodes[node];
+    changedNode.childCount = 3;
+    journal.setNode(node, std::move(changedNode));
+
+    journal.setLabel(key, node);
+    journal.setCount(key, 5);
+
+    journal.rollback();
+
+    BOOST_CHECK(inst.syms[sym].state == SymState::Unknown);
+    BOOST_CHECK_EQUAL(inst.nodes[node].childCount, 0u);
+    BOOST_CHECK(inst.labels.empty());
+    BOOST_CHECK(inst.counts.empty());
+}
+
+BOOST_AUTO_TEST_CASE(rollbackRestoresOverwrittenLabel)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    NodeId first = journal.addNode(Node{SequenceData{}});
+    NodeId second = journal.addNode(Node{SequenceData{}});
+    LabelKey key{"x", {}};
+
+    journal.setLabel(key, first);
+    journal.checkpoint();
+    journal.setLabel(key, second);
+    BOOST_CHECK(inst.labels[key] == second);
+
+    journal.rollback();
+    BOOST_CHECK(inst.labels[key] == first);
+}
+
+BOOST_AUTO_TEST_CASE(nestedCheckpoints)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    journal.addNode(Node{SequenceData{}});
+    journal.checkpoint();
+    journal.addNode(Node{SequenceData{}});
+    journal.checkpoint();
+    journal.addNode(Node{SequenceData{}});
+    BOOST_CHECK_EQUAL(inst.nodes.size(), 3u);
+
+    journal.rollback();
+    BOOST_CHECK_EQUAL(inst.nodes.size(), 2u);
+
+    journal.rollback();
+    BOOST_CHECK_EQUAL(inst.nodes.size(), 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -74,6 +74,14 @@ public:
         items_[id.value] = std::move(value);
     }
 
+    // Drop every element at or after the given size. The caller must ensure
+    // that no surviving ID refers to a dropped slot.
+    void truncate(std::uint32_t size)
+    {
+        assert(size <= items_.size());
+        items_.erase(items_.begin() + size, items_.end());
+    }
+
     T& operator[](IdType id)
     {
         assert(id.valid() && id.value < items_.size());

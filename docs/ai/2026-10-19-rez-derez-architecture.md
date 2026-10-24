@@ -241,12 +241,15 @@ public:
     IdType add(T value);
     T& operator[](IdType id);
     const T& operator[](IdType id) const;
+    void truncate(std::uint32_t size);
 };
 ```
 
 - No implicit conversion between ID kinds.
 - No `operator[](std::size_t)` on arenas; callers must construct an ID.
 - Arena IDs are stable across vector reallocation; pointers/references are not.
+- `truncate` drops the tail. Journal rollback uses it to reclaim objects
+  allocated after a checkpoint, so dropped IDs must not be referenced again.
 - Build children before parents and store direct children in an ID-list arena:
 
 ```cpp
@@ -582,8 +585,9 @@ or `value` on every node: those live only in `IntFieldData` and
 `SwitchHoleData` are ordinary payload alternatives in the same `NodeArena`.
 There is also no distinct partial-tree type: the same `Node` tree may contain
 holes, and completeness is an invariant rather than a type distinction. Nodes
-are immutable: a move produces a new root and shares the unchanged subtrees,
-so an earlier decode state remains valid.
+are mutable and are edited in place; every mutation is recorded in the
+`Journal`, so a checkpoint captures the state and rollback restores it. A
+mutation invalidates earlier states, since there is no immutable snapshot.
 
 `Sequence` is the only grouping kind. There is no `Compound`, `Array`, or
 `Switch` node: `point`/`rect` values, array elements, and the selected switch
@@ -671,8 +675,8 @@ struct ResourceInstance {
     SymId rootSize;
     SymId rootEnd;           // RootEnd anchor; set by the DeRez driver only
 
-    std::map<std::pair<std::string, std::vector<std::int32_t>>, NodeId> labels;
-    std::map<std::pair<std::string, std::vector<std::int32_t>>, std::uint32_t> counts;
+    std::map<LabelKey, NodeId> labels;
+    std::map<LabelKey, std::uint32_t> counts;
 
     std::size_t maxBits;
 };
@@ -686,6 +690,33 @@ In both a completed Rez layout and a partial DeRez layout the label map points
 at the zero-size `Label` node. Label keys always use concrete subscript paths;
 a label whose index is not yet known is kept pending on the node that owns it
 until the index resolves (see "Labels during decoding").
+
+### Journal and rollback
+
+All mutations of a `ResourceInstance` go through `Journal`
+(`Rez/Core/Journal.h`): symbol allocation, symbol state and value changes, node
+allocation and field writes, scope allocation, child-list appends, label and
+count bindings, and array constraints. The journal is an undo log whose entries
+are a `std::variant`:
+
+- an **allocation** entry, recording the container and the size it had before
+  the allocation; undoing it truncates the arena or vector;
+- a **symbol change** and a **node change**, recording the old object;
+- a **label change** and a **count change**, recording whether the key existed
+  and its old value, so an overwrite is restored correctly.
+
+`Journal::checkpoint()` pushes the current journal top onto a stack inside the
+journal; `Journal::rollback()` pops it and undoes entries in reverse. Callers
+never hold checkpoint values. Because an allocation entry carries the saved size,
+rollback needs no separate snapshot of the arenas.
+
+The journal is not optional: Rez journals every mutation too, although it never
+takes a checkpoint and never rolls back. This keeps the journaled and
+unjournaled paths from diverging.
+
+This supports strict depth-first search only. Rollback restores the state and
+reclaims branch allocations, but an abandoned state is not kept alive; branch
+comparison or non-DFS search would require a different design.
 
 ## Rez driver
 
@@ -932,7 +963,7 @@ A decode state is a partial layout plus a binding store. Bindings include
 label positions, array counts, switch-case choices, and split points. A move
 may add bindings but must be consistent with existing ones; the non-negative
 remaining count is an invariant of every state. Backtracking restores an
-earlier state.
+earlier state through the journal.
 
 Completeness is not success by itself. The authoritative check is rendering
 the completed tree and comparing the result with the input bytes. A mismatch

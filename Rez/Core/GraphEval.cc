@@ -1,6 +1,7 @@
 #include "Core/GraphEval.h"
 
 #include "Core/Expr.h"
+#include "Core/Journal.h"
 
 #include <algorithm>
 #include <limits>
@@ -73,6 +74,7 @@ Value GraphEvaluator::force(SymId id)
 
         case SymState::Unknown:
         {
+            journal.recordSym(id, sym);
             sym.state = SymState::Evaluating;
             stack.push_back(id);
             try

@@ -17,13 +17,15 @@ public:
                                   const yy::location& loc) = 0;
 };
 
+class Journal;
+
 // Graph evaluator: forces symbols, computes positions and sizes, prepares
 // strings. Shared between Rez and DeRez.
 class GraphEvaluator
 {
 public:
-    GraphEvaluator(ResourceInstance& inst, BitSource& bits)
-        : inst(inst), bits(bits)
+    GraphEvaluator(ResourceInstance& inst, BitSource& bits, Journal& journal)
+        : inst(inst), bits(bits), journal(journal)
     {}
 
     Value force(SymId id);
@@ -45,6 +47,7 @@ private:
 
     ResourceInstance& inst;
     BitSource& bits;
+    Journal& journal;
     std::vector<SymId> stack;
 };
 
