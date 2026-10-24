@@ -33,6 +33,11 @@ struct CycleError : UnknownValue
     throw EvalError(std::move(message), std::move(loc));
 }
 
+[[noreturn]] static void unknown(std::string message, yy::location loc)
+{
+    throw UnknownValue(std::move(message), std::move(loc));
+}
+
 static const StringFieldData& stringData(const Node& node)
 {
     if(const auto *data = std::get_if<StringFieldData>(&node.payload))
@@ -84,6 +89,12 @@ Value GraphEvaluator::force(SymId id)
                 sym.state = SymState::Unknown;
                 throw;
             }
+            catch(UnknownValue&)
+            {
+                stack.pop_back();
+                sym.state = SymState::Unknown;
+                throw;
+            }
             catch(...)
             {
                 stack.pop_back();
@@ -119,6 +130,20 @@ Value GraphEvaluator::compute(SymId id)
 
             else if constexpr(std::is_same_v<T, CStart>)
                 return Value{static_cast<std::int32_t>(computeStart(c.node))};
+
+            else if constexpr(std::is_same_v<T, CEnd>)
+                return Value{static_cast<std::int32_t>(computeEnd(c.node))};
+
+            else if constexpr(std::is_same_v<T, CStartFromEnd>)
+                return Value{static_cast<std::int32_t>(
+                    computeStartFromEnd(c.node))};
+
+            else if constexpr(std::is_same_v<T, CPosition>)
+                return Value{static_cast<std::int32_t>(
+                    computePosition(c.node))};
+
+            else if constexpr(std::is_same_v<T, CHoleSize>)
+                unknown("hole size is not resolved", sym.loc);
 
             else if constexpr(std::is_same_v<T, CPeek>)
             {
@@ -182,6 +207,13 @@ std::uint64_t GraphEvaluator::startOf(NodeId node)
     return static_cast<std::uint32_t>(forceInt(inst.nodes[node].start));
 }
 
+std::uint64_t GraphEvaluator::endOf(NodeId node)
+{
+    if(!inst.nodes[node].end.valid())
+        unknown("end position is not anchored", inst.nodes[node].loc);
+    return static_cast<std::uint32_t>(forceInt(inst.nodes[node].end));
+}
+
 std::uint64_t GraphEvaluator::sizeOf(NodeId node)
 {
     return static_cast<std::uint32_t>(forceInt(inst.nodes[node].size));
@@ -207,6 +239,78 @@ std::uint64_t GraphEvaluator::computeStart(NodeId node)
     }
 
     fail("node is not a child of its parent", n.loc);
+}
+
+// end(node) = end(parent) - sum of sizes of following siblings.
+std::uint64_t GraphEvaluator::computeEnd(NodeId node)
+{
+    const Node& n = inst.nodes[node];
+    if(node == inst.root)
+    {
+        if(!inst.rootEnd.valid())
+            unknown("resource end is not anchored", n.loc);
+        return static_cast<std::uint32_t>(forceInt(inst.rootEnd));
+    }
+
+    if(!n.parent.valid())
+        unknown("node has no parent", n.loc);
+
+    const Node& parent = inst.nodes[n.parent];
+    std::uint64_t suffix = 0;
+    bool found = false;
+    for(std::uint32_t i = parent.childCount; i > 0; --i)
+    {
+        NodeId sibling = inst.child(n.parent, i - 1);
+        if(sibling == node)
+        {
+            found = true;
+            break;
+        }
+        suffix += sizeOf(sibling);
+    }
+    if(!found)
+        fail("node is not a child of its parent", n.loc);
+
+    std::uint64_t end = endOf(n.parent);
+    if(suffix > end)
+        fail("layout position underflow", n.loc);
+    return end - suffix;
+}
+
+// start(node) = end(node) - size(node), for back-anchored fixed-size nodes.
+std::uint64_t GraphEvaluator::computeStartFromEnd(NodeId node)
+{
+    std::uint64_t end = endOf(node);
+    std::uint64_t size = sizeOf(node);
+    if(size > end)
+        fail("negative start position", inst.nodes[node].loc);
+    return end - size;
+}
+
+// A zero-size marker has one position; either derivation is valid.
+std::uint64_t GraphEvaluator::computePosition(NodeId node)
+{
+    const Node& n = inst.nodes[node];
+    if(n.start.valid())
+    {
+        try
+        {
+            return startOf(node);
+        }
+        catch(CycleError&)
+        {
+            throw;
+        }
+        catch(UnknownValue&)
+        {
+            if(!n.end.valid())
+                throw;
+        }
+    }
+    else if(!n.end.valid())
+        unknown("node has no position", n.loc);
+
+    return endOf(node);
 }
 
 unsigned GraphEvaluator::stringPrefixBits(SimpleType type)

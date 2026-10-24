@@ -295,7 +295,7 @@ Computation lowerRec(ResourceInstance& inst, ExprId expr, const Scope& scope,
             {
                 auto it = inst.labels.find(std::make_pair(e.text, key));
                 if(it != inst.labels.end())
-                    return CStart{it->second};
+                    return CPosition{it->second};
 
                 if(e.args.empty() && !key.empty())
                 {

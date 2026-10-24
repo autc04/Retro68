@@ -695,6 +695,10 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
         case NodeKind::Label:
             return 0;
 
+        case NodeKind::ArrayElementsHole:
+        case NodeKind::SwitchHole:
+            throw UnknownValue("peek into an unresolved hole", std::move(loc));
+
         case NodeKind::Sequence:
         {
             std::size_t local = offset;
@@ -824,6 +828,10 @@ void Materializer::emitNode(NodeId id)
         case NodeKind::Label:
             break;
 
+        case NodeKind::ArrayElementsHole:
+        case NodeKind::SwitchHole:
+            fail("unresolved hole in layout", node.loc);
+
         case NodeKind::Fill:
         case NodeKind::Align:
             writer.writeZeroBits(static_cast<std::size_t>(graph.sizeOf(id)));
@@ -869,6 +877,8 @@ void Materializer::dumpNode(std::ostringstream& out, NodeId id, int depth)
         case NodeKind::Label: kind = "label"; break;
         case NodeKind::Fill: kind = "fill"; break;
         case NodeKind::Align: kind = "align"; break;
+        case NodeKind::ArrayElementsHole: kind = "array-elements-hole"; break;
+        case NodeKind::SwitchHole: kind = "switch-hole"; break;
     }
     out << kind << " #" << id.value;
     try

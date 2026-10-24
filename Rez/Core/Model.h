@@ -181,11 +181,34 @@ struct CUnary
     SymId a = noSym;
 };
 
-// start(node) = derived from anchors and prefix sums.
+// start(node) = start(parent) + sum of sizes of preceding siblings.
 struct CStart
 {
     NodeId node = noNode;
 };
+
+// end(node) = end(parent) - sum of sizes of following siblings.
+// DeRez only: Rez has no RootEnd anchor.
+struct CEnd
+{
+    NodeId node = noNode;
+};
+
+// start(node) = end(node) - size(node), for back-anchored fixed-size nodes.
+struct CStartFromEnd
+{
+    NodeId node = noNode;
+};
+
+// Position of a zero-size marker: start when available, otherwise end.
+struct CPosition
+{
+    NodeId node = noNode;
+};
+
+// Size of an unresolved hole. Always unknown; the hole is removed when its
+// elements or branch are instantiated.
+struct CHoleSize {};
 
 // peek(address, offset, width)
 struct CPeek
@@ -195,7 +218,7 @@ struct CPeek
     SymId width = noSym;
 };
 
-// Sum of the sizes of a node's children (Sequence/Array/Compound/Switch).
+// Sum of the sizes of a node's children.
 struct CSum
 {
     NodeId node = noNode;
@@ -219,8 +242,10 @@ struct CStringSize
 };
 
 using Computation = std::variant<CConstant, CBinary, CUnary,
-                                 CStart, CPeek, CSum,
-                                 CFillSize, CAlignSize, CStringSize>;
+                                 CStart, CEnd, CStartFromEnd, CPosition,
+                                 CPeek, CSum,
+                                 CFillSize, CAlignSize, CStringSize,
+                                 CHoleSize>;
 
 struct Sym
 {
@@ -252,7 +277,9 @@ enum class NodeKind
     StringField,
     Label,
     Fill,
-    Align
+    Align,
+    ArrayElementsHole,
+    SwitchHole
 };
 
 struct SequenceData {};
@@ -285,8 +312,21 @@ struct AlignData
     FillUnit unit;
 };
 
+// DeRez-only. Stands for the still-unresolved elements of an array.
+struct ArrayElementsHoleData
+{
+    FieldId array = noField;   // the ArrayField in Program
+};
+
+// DeRez-only. Stands for an unresolved switch branch.
+struct SwitchHoleData
+{
+    FieldId sw = noField;      // the SwitchField in Program
+};
+
 using NodePayload = std::variant<SequenceData, LabelData, IntFieldData,
-                                 StringFieldData, FillData, AlignData>;
+                                 StringFieldData, FillData, AlignData,
+                                 ArrayElementsHoleData, SwitchHoleData>;
 
 struct Node
 {
@@ -295,6 +335,7 @@ struct Node
 
     SymId size = noSym;               // the only independent layout quantity
     SymId start = noSym;              // memoized derived start position
+    SymId end = noSym;                // memoized derived end position (DeRez)
 
     NodeId parent = noNode;           // noNode for the root
 
@@ -324,6 +365,10 @@ inline NodeKind nodeKind(const Node& node)
                 return NodeKind::Fill;
             else if constexpr(std::is_same_v<T, AlignData>)
                 return NodeKind::Align;
+            else if constexpr(std::is_same_v<T, ArrayElementsHoleData>)
+                return NodeKind::ArrayElementsHole;
+            else if constexpr(std::is_same_v<T, SwitchHoleData>)
+                return NodeKind::SwitchHole;
             else
                 static_assert(sizeof(T) == 0, "unhandled node payload");
         },
@@ -378,6 +423,7 @@ struct ResourceInstance
 
     NodeId root = noNode;
     SymId rootSize = noSym;
+    SymId rootEnd = noSym;   // RootEnd anchor; set by the DeRez driver only
 
     std::map<std::pair<std::string, std::vector<std::int32_t>>, NodeId> labels;
     std::map<std::pair<std::string, std::vector<std::int32_t>>, std::uint32_t> counts;

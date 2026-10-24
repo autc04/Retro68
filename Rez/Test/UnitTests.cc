@@ -7,6 +7,8 @@
 #include "RezParser.generated.hh"
 #include "RezWorld.h"
 #include "Core/Id.h"
+#include "Core/Expr.h"
+#include "Core/GraphEval.h"
 
 #include <iostream>
 #include <string>
@@ -166,6 +168,193 @@ BOOST_AUTO_TEST_CASE(rangeIndexesTypedIds)
     Range<TestId> empty;
     BOOST_CHECK(empty.empty());
     BOOST_CHECK(empty.count == 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(GraphSuite)
+
+struct NoBits : BitSource
+{
+    std::int32_t readBits(std::int64_t, std::int32_t,
+                          const yy::location&) override
+    {
+        throw std::logic_error("graph tests have no bit source");
+    }
+};
+
+static SymId constantSym(ResourceInstance& inst, std::int32_t value)
+{
+    Sym sym;
+    sym.comp = CConstant{Value{value}};
+    return inst.syms.add(std::move(sym));
+}
+
+static SymId compSym(ResourceInstance& inst, Computation comp)
+{
+    Sym sym;
+    sym.comp = std::move(comp);
+    return inst.syms.add(std::move(sym));
+}
+
+static NodeId testNode(ResourceInstance& inst, NodePayload payload)
+{
+    Node node{std::move(payload)};
+    return inst.nodes.add(std::move(node));
+}
+
+static void linkChildren(ResourceInstance& inst, NodeId parent,
+                         const std::vector<NodeId>& children)
+{
+    inst.nodes[parent].childFirst =
+        static_cast<std::uint32_t>(inst.childIds.size());
+    inst.nodes[parent].childCount =
+        static_cast<std::uint32_t>(children.size());
+    for(NodeId child : children)
+    {
+        inst.nodes[child].parent = parent;
+        inst.childIds.push_back(child);
+    }
+}
+
+static void resolveSym(ResourceInstance& inst, SymId id, std::int32_t value)
+{
+    inst.syms[id].state = SymState::Unknown;
+    inst.syms[id].comp = CConstant{Value{value}};
+}
+
+BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
+{
+    ResourceInstance inst;
+    NoBits bits;
+    GraphEvaluator graph(inst, bits);
+
+    SymId holeSize = compSym(inst, CHoleSize{});
+    NodeId hole = testNode(inst, ArrayElementsHoleData{});
+    inst.nodes[hole].size = holeSize;
+
+    // Unknown on every force: it must not become Failed.
+    BOOST_CHECK_THROW(graph.force(holeSize), UnknownValue);
+    BOOST_CHECK_THROW(graph.force(holeSize), UnknownValue);
+
+    resolveSym(inst, holeSize, 16);
+    BOOST_CHECK_EQUAL(graph.forceInt(holeSize), 16);
+}
+
+BOOST_AUTO_TEST_CASE(unknownPropagatesThroughSum)
+{
+    ResourceInstance inst;
+    NoBits bits;
+    GraphEvaluator graph(inst, bits);
+
+    NodeId root = testNode(inst, SequenceData{});
+    inst.root = root;
+
+    NodeId field = testNode(inst, SequenceData{});
+    inst.nodes[field].size = constantSym(inst, 8);
+
+    SymId holeSize = compSym(inst, CHoleSize{});
+    NodeId hole = testNode(inst, ArrayElementsHoleData{});
+    inst.nodes[hole].size = holeSize;
+
+    linkChildren(inst, root, {field, hole});
+    SymId rootSize = compSym(inst, CSum{root});
+    inst.nodes[root].size = rootSize;
+    inst.rootSize = rootSize;
+
+    BOOST_CHECK_THROW(graph.sizeOf(root), UnknownValue);
+    BOOST_CHECK_THROW(graph.sizeOf(root), UnknownValue);
+
+    resolveSym(inst, holeSize, 16);
+    BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
+}
+
+BOOST_AUTO_TEST_CASE(endPositionsDeriveFromRightAnchor)
+{
+    ResourceInstance inst;
+    NoBits bits;
+    GraphEvaluator graph(inst, bits);
+
+    NodeId root = testNode(inst, SequenceData{});
+    inst.root = root;
+
+    NodeId a = testNode(inst, SequenceData{});
+    NodeId b = testNode(inst, SequenceData{});
+    NodeId c = testNode(inst, SequenceData{});
+    inst.nodes[a].size = constantSym(inst, 8);
+    inst.nodes[b].size = constantSym(inst, 16);
+    inst.nodes[c].size = constantSym(inst, 8);
+    linkChildren(inst, root, {a, b, c});
+
+    inst.nodes[root].size = compSym(inst, CSum{root});
+    inst.rootSize = inst.nodes[root].size;
+    inst.rootEnd = constantSym(inst, 32);
+
+    for(NodeId node : {root, a, b, c})
+    {
+        inst.nodes[node].start = compSym(inst, CStart{node});
+        inst.nodes[node].end = compSym(inst, CEnd{node});
+    }
+
+    BOOST_CHECK_EQUAL(graph.startOf(root), 0u);
+    BOOST_CHECK_EQUAL(graph.endOf(root), 32u);
+    BOOST_CHECK_EQUAL(graph.startOf(a), 0u);
+    BOOST_CHECK_EQUAL(graph.endOf(a), 8u);
+    BOOST_CHECK_EQUAL(graph.startOf(b), 8u);
+    BOOST_CHECK_EQUAL(graph.endOf(b), 24u);
+    BOOST_CHECK_EQUAL(graph.startOf(c), 24u);
+    BOOST_CHECK_EQUAL(graph.endOf(c), 32u);
+
+    for(NodeId node : {a, b, c})
+        BOOST_CHECK_EQUAL(graph.endOf(node) - graph.startOf(node),
+                          graph.sizeOf(node));
+
+    SymId startFromEnd = compSym(inst, CStartFromEnd{c});
+    BOOST_CHECK_EQUAL(graph.forceInt(startFromEnd), std::int32_t{24});
+}
+
+BOOST_AUTO_TEST_CASE(positionFallsBackToEnd)
+{
+    ResourceInstance inst;
+    NoBits bits;
+    GraphEvaluator graph(inst, bits);
+
+    NodeId root = testNode(inst, SequenceData{});
+    inst.root = root;
+
+    SymId holeSize = compSym(inst, CHoleSize{});
+    NodeId hole = testNode(inst, ArrayElementsHoleData{});
+    inst.nodes[hole].size = holeSize;
+
+    NodeId label = testNode(inst, LabelData{});
+    inst.nodes[label].size = constantSym(inst, 0);
+
+    NodeId tail = testNode(inst, SequenceData{});
+    inst.nodes[tail].size = constantSym(inst, 8);
+
+    linkChildren(inst, root, {hole, label, tail});
+    inst.nodes[root].size = compSym(inst, CSum{root});
+    inst.rootSize = inst.nodes[root].size;
+    inst.rootEnd = constantSym(inst, 12);
+
+    for(NodeId node : {root, hole, label, tail})
+    {
+        inst.nodes[node].start = compSym(inst, CStart{node});
+        inst.nodes[node].end = compSym(inst, CEnd{node});
+    }
+
+    SymId labelPosition = compSym(inst, CPosition{label});
+
+    // start(label) crosses the unresolved hole; end(label) is anchored.
+    BOOST_CHECK_THROW(graph.startOf(label), UnknownValue);
+    BOOST_CHECK_EQUAL(graph.endOf(label), 4u);
+    BOOST_CHECK_EQUAL(graph.forceInt(labelPosition), std::int32_t{4});
+
+    // Resolving the hole makes both derivations agree.
+    resolveSym(inst, holeSize, 4);
+    BOOST_CHECK_EQUAL(graph.startOf(label), 4u);
+    BOOST_CHECK_EQUAL(graph.endOf(label), 4u);
+    BOOST_CHECK_EQUAL(graph.sizeOf(root), 12u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

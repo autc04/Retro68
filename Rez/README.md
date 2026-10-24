@@ -91,12 +91,13 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `body` | `DataId` of this resource's parsed body | `Rez/Core/Model.h` |
 | `syms: SymArena` | Lazy dependency graph nodes | `Rez/Core/Model.h` |
 | `Sym` | `{state, value, Computation, loc}` | `Rez/Core/Model.h` |
-| `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CPeek, CSum, CFillSize, CAlignSize, CStringSize>` | `Rez/Core/Model.h` |
+| `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CHoleSize>` | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
 | `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
-| `Node` | `{kind, size SymId, start SymId, parent, index, child range, field Syms}` | `Rez/Core/Model.h` |
+| `Node` | `{size SymId, start SymId, end SymId, parent, child range, payload}` | `Rez/Core/Model.h` |
 | `childIds` | Direct child `NodeId`s, grouped per parent | `Rez/Core/Model.h` |
 | `root`, `rootSize` | Root sequence and its size symbol | `Rez/Core/Model.h` |
+| `rootEnd` | `RootEnd` anchor symbol; set by the DeRez driver only | `Rez/Core/Model.h` |
 | `labels` | `(name, subscript path) → NodeId` position labels | `Rez/Core/Model.h` |
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
@@ -105,9 +106,9 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 ### Layout tree node kinds
 
-`Sequence`, `IntField`, `StringField`, `Label`, `Fill`, `Align` — `Rez/Core/Model.h`.
+`Sequence`, `IntField`, `StringField`, `Label`, `Fill`, `Align`, `ArrayElementsHole`, `SwitchHole` — `Rez/Core/Model.h`.
 
-`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes.
+`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes. The two hole payloads are DeRez-only; each stores a `FieldId` and nothing else.
 
 ### Algorithms
 

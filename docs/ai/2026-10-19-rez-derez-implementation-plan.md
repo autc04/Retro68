@@ -1139,6 +1139,30 @@ as-built text still lists the removed payloads, because history is not
 rewritten. A future DeRez switch will be a hole payload rather than a node
 kind. All 11 host tests pass.
 
+### 2026-10-24: two hole kinds, right anchor, retryable unknown
+
+Replaced `FieldsHoleData`/`ElementsHoleData` with `ArrayElementsHoleData` and
+`SwitchHoleData`, each holding only a `FieldId`. Instantiation no longer
+requires a known address, so only repetition and branch choice are structural
+unknowns; a declared-count array is instantiated without a hole. Holes carry no
+cursors, boundaries, or count range; their size is `CHoleSize` and stays
+unknown until the hole is removed.
+
+Added `CEnd` (right-anchored end), `CStartFromEnd` (`end - size`, chosen by a
+back move rather than used as an automatic fallback), `CPosition` (a zero-size
+marker known from either side; label lowering now emits it), and
+`ResourceInstance::rootEnd`, which only DeRez sets. Variable-size back decoding
+is out of scope.
+
+`GraphEvaluator::force` now returns a symbol to `Unknown` for `UnknownValue`
+instead of marking it `Failed`, so an unresolved hole can become known later in
+the same decode. Other exceptions still mark it `Failed`.
+
+New `GraphSuite` in `RezUnitTests` covers unknown propagation and retry,
+right-anchored end/start derivation with the `end - start == size` invariant,
+and the `CPosition` fallback. No decoder passes were added; `Decompile.cc`
+still uses the direct Step 3 path. All 11 host tests pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly

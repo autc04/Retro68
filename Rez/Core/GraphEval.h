@@ -31,6 +31,7 @@ public:
     std::int32_t forceInt(SymId id);
 
     std::uint64_t startOf(NodeId node);
+    std::uint64_t endOf(NodeId node);
     std::uint64_t sizeOf(NodeId node);
 
     std::string prepareString(NodeId nodeId);
@@ -39,6 +40,9 @@ public:
 private:
     Value compute(SymId id);
     std::uint64_t computeStart(NodeId node);
+    std::uint64_t computeEnd(NodeId node);
+    std::uint64_t computeStartFromEnd(NodeId node);
+    std::uint64_t computePosition(NodeId node);
 
     ResourceInstance& inst;
     BitSource& bits;

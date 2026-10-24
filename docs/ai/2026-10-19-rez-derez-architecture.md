@@ -389,12 +389,16 @@ struct Sym {
 using Computation = std::variant<
     CConstant,      // fixed value
     CBinary, CUnary,
-    CStart,         // derived position of a node
+    CStart,         // position from the left anchor: start(parent) + prefix
+    CEnd,           // position from the right anchor: end(parent) - suffix
+    CStartFromEnd,  // end(node) - size(node), for back-anchored fixed sizes
+    CPosition,      // a zero-size marker's position: start, else end
     CPeek,          // read bits at a symbolic address
     CSum,           // sum of child sizes
     CFillSize,      // fill unit * count
     CAlignSize,     // padding to a boundary
-    CStringSize     // string size from content/length
+    CStringSize,    // string size from content/length
+    CHoleSize       // always unknown; the hole is removed when resolved
 >;
 ```
 
@@ -406,12 +410,24 @@ Forcing rules:
 
 - `Known`: return memoized value.
 - `Failed`: propagate failure.
-- `Evaluating`: report a cycle with the dependency stack, then fail.
+- `Evaluating`: report a cycle with the dependency stack.
 - `Unknown`: mark evaluating, push, compute, memoize, pop.
 
-Evaluation failures are exceptions (`EvalError`, `CycleError`) at the core
-boundary; drivers convert them into diagnostics and either abort the resource
-or fall back to `data`.
+A computation whose value depends on an unresolved hole, or on a position that
+is not anchored, raises `UnknownValue`. The symbol returns to `Unknown` and is
+computed again on the next force, so it can become known later in the same
+decode. Any other exception marks the symbol `Failed` permanently.
+
+Outcomes are therefore three-valued at the core boundary:
+
+- **unknown**: `UnknownValue` (including `CycleError`); the bindings do not
+  determine the value yet.
+- **invalid**: `EvalError`; the value is definitely wrong.
+- **known**: a `Value`.
+
+Drivers choose the unknown policy: Rez treats it as an error; DeRez treats it
+as "this path cannot proceed yet" and either resolves a hole, tries another
+move, or falls back to `data`.
 
 ### Expression lowering
 
@@ -419,9 +435,10 @@ Source-level expressions (`Expr` trees) are never interpreted at force time.
 Instead, instantiation runs in two passes:
 
 1. **Structure pass.** Walk the schema and data tree. Create all layout
-   nodes, register all labels and counts, create size/start symbols for
-   every node. Record which `ExprId` belongs to which field width, value,
-   fill count, etc., along with the `ScopeId` needed to lower it.
+   nodes, register all labels and counts, create size and start symbols for
+   every node (and end symbols in DeRez). Record which `ExprId` belongs to
+   which field width, value, fill count, etc., along with the `ScopeId` needed
+   to lower it.
 2. **Lowering pass.** For each recorded `(ExprId, ScopeId)` pair, walk the
    `Expr` tree and emit a chain of `Computation` nodes with explicit
    `SymId` dependencies.
@@ -480,7 +497,7 @@ Consumers choose the unknown policy:
   any unknown as invalid.
 
 Search policy is separate. It decides which unknown structural quantities to
-bind (array ends, switch cases, `$$CountOf` equations), in what order, and
+bind (array counts, switch branches, `$$CountOf` equations), in what order, and
 when to backtrack or fall back. The graph only answers what a given set of
 bindings implies.
 
@@ -496,12 +513,7 @@ header is not a separate struct.
 enum class NodeKind {
     Sequence, IntField, StringField,
     Label, Fill, Align,
-    FieldsHole, ElementsHole
-};
-
-struct CountRange {
-    std::optional<std::uint32_t> min;
-    std::optional<std::uint32_t> max;
+    ArrayElementsHole, SwitchHole
 };
 
 struct SequenceData {};
@@ -530,28 +542,26 @@ struct AlignData {
     FillUnit unit;
 };
 
-struct FieldsHoleData {
-    FieldRange remainingFields;  // the full field list of this hole
-    std::uint32_t leftCursor = 0;   // fields placed from the left
-    std::uint32_t rightCursor = 0;  // fields placed from the right
+// DeRez-only. The elements of this array are not instantiated yet.
+struct ArrayElementsHoleData {
+    FieldId array = noField;   // the ArrayField in Program
 };
 
-struct ElementsHoleData {
-    FieldRange elementSchema;
-    CountRange count;            // remaining elements; total = left + right + count
-    std::uint32_t leftElements = 0;   // indices 1..leftElements
-    std::uint32_t rightElements = 0;  // indices depend on the total count
+// DeRez-only. The switch branch is not chosen yet.
+struct SwitchHoleData {
+    FieldId sw = noField;      // the SwitchField in Program
 };
 
 using NodePayload = std::variant<
     SequenceData, LabelData,
     IntFieldData, StringFieldData, FillData, AlignData,
-    FieldsHoleData, ElementsHoleData
+    ArrayElementsHoleData, SwitchHoleData
 >;
 
 struct Node {
     SymId size;              // the only independent layout quantity
-    SymId start;             // memoized derived position, not source of truth
+    SymId start;             // memoized derived start, not source of truth
+    SymId end;               // memoized derived end (DeRez only)
     NodeId parent;           // sibling rank is derived from the parent's child list
 
     std::uint32_t childFirst = 0;
@@ -567,8 +577,8 @@ using NodeArena = Arena<NodeTag, Node>;
 There is no stored `kind` field: `nodeKind(node)` is derived from
 `payload.index()`/a visitor. There is no stored `simpleType`, `attrs`, `width`,
 or `value` on every node: those live only in `IntFieldData` and
-`StringFieldData`. There is no separate hole arena: `FieldsHoleData` and
-`ElementsHoleData` are ordinary payload alternatives in the same `NodeArena`.
+`StringFieldData`. There is no separate hole arena: `ArrayElementsHoleData` and
+`SwitchHoleData` are ordinary payload alternatives in the same `NodeArena`.
 There is also no distinct partial-tree type: the same `Node` tree may contain
 holes, and completeness is an invariant rather than a type distinction. Nodes
 are immutable: a move produces a new root and shares the unchanged subtrees,
@@ -578,21 +588,20 @@ so an earlier decode state remains valid.
 `Switch` node: `point`/`rect` values, array elements, and the selected switch
 case all instantiate as sequences. Arrays and switches remain schema
 constructs (`ArrayField`, `SwitchField`), but their structure is resolved
-during instantiation, so a layout needs no node kind to remember it. An
-unresolved switch in DeRez will be represented by a hole payload, not by a
-layout node kind.
+during instantiation. An unresolved array is an `ArrayElementsHole` child and
+an unresolved switch is a `SwitchHole` child; choosing a branch replaces the
+latter with a sequence.
 
 `Node` has no meaningful default payload. Construct it through an explicit
 payload, or provide a clearly named `UninitializedNode` alternative if
 `Arena::reserve()` is required. Do not default it to `SequenceData`.
 
-Hole payloads are DeRez-only. A Rez layout contains none. The DeRez driver
-removes all holes before producing a solved layout or data tree. A hole's two
-edges are ordinary derived positions: the left edge is `start(hole)` and the
-right edge is `start(hole) + size(hole)`, computed like any other node's
-position and possibly symbolic. The current fixed-size decoder resolves them
-immediately; the general decoder forces them on demand. The shared Rez driver
-never sees holes.
+Hole payloads are DeRez-only. A Rez layout contains none. A hole is an ordinary
+child node standing where undecoded elements or a branch would go. It has no
+boundaries and no count range: its size is `CHoleSize`, so it makes its own
+size, its parent's size, and every following position unknown until it is
+removed. Its position, when needed, is derived like any other node's. The
+current fixed-size decoder never creates holes; the general decoder does.
 
 Direct children are stored contiguously in `ResourceInstance::childIds`. A
 hole is a normal child node with a hole payload, not a missing child or a null
@@ -601,17 +610,15 @@ reference.
 Partial-layout invariants:
 
 - Every sequence's child list is complete; holes are explicit children.
-- A hole node has no children.
+- A hole node has no children and no count range.
 - Children are ordered, non-overlapping, and cover the sequence's bit range.
-- A `FieldsHoleData` satisfies
-  `leftCursor + rightCursor <= remainingFields.count`. The undecoded schema
-  is `remainingFields[leftCursor .. count - rightCursor)`.
-- An `ElementsHoleData` has a non-empty remaining count range whose minimum is
-  never negative, and `leftElements + rightElements + count.min` as the
-  minimum total count.
-- A hole whose schema range is exhausted is removed; a `{0,0}` element hole
-  disappears; a `{1,1}` element hole is folded into its element schema.
-- A completed layout contains no `FieldsHoleData` or `ElementsHoleData`.
+- An array hole sits between the elements already realized to its left and its
+  right, and the child list stays in source order.
+- There is at most one array hole per array; nested arrays and switches have
+  their own holes.
+- A hole is removed when it is decided: an array hole once its elements are
+  instantiated, a switch hole once a branch is chosen. A completed layout
+  contains no holes.
 - A hole is never an overlay on a decoded node; decoded and hole payloads are
   disjoint in the child list.
 - A label is a zero-size `Label` node; labels still inside an undecoded hole
@@ -619,21 +626,33 @@ Partial-layout invariants:
 
 ### Positions and anchors
 
-Positions are terms:
+Positions are terms derived from two anchors:
 
 ```text
 start(root)   = RootStart (0)
-end(root)     = RootEnd   (resourceBits)
-end(n)        = start(n) + size(n)
-start(c_i)    = start(sequence) + sum_{j<i} size(c_j)
+end(root)     = RootEnd   (resourceBits; DeRez only)
+start(c_i)    = start(parent) + sum_{j<i} size(c_j)
+end(c_i)      = end(parent)   - sum_{j>i} size(c_j)
+start(n)      = end(n) - size(n)          (back-anchored fixed-size nodes)
 ```
 
-- A label is the position between two siblings.
-- `align` depends on the derived start position.
-- A node whose end is anchored can be solved backwards, which is required for
-  DeRez.
-- `startOf(node, index)` and `sizeOf(node)` force the necessary symbols and
-  memoize the result.
+- `CStart` derives `start` from the left anchor; `CEnd` derives `end` from the
+  right anchor. `CStartFromEnd` is the explicit "`end - size`" derivation used
+  for fixed-size nodes instantiated from the back. It is a choice made by the
+  move, not an automatic fallback: `CAlignSize` depends on `start`, so a
+  fallback would make an align's size depend on its own start.
+- `RootEnd` is known in DeRez and solved in Rez. `ResourceInstance::rootEnd` is
+  set only by the DeRez driver; end symbols are not created in Rez.
+- A label is zero-size, so `start == end`. `CPosition` accepts either
+  derivation, which is why a label can be known from whichever side is
+  anchored.
+- `align` depends on the absolute start; if the start is unknown, the padding
+  is unknown.
+- When `start`, `end`, and `size` are all known they must satisfy
+  `end - start == size`. This is the consistency invariant between the two
+  derivations.
+- `startOf`, `endOf`, and `sizeOf` force the necessary symbols and memoize the
+  result. An unanchored or hole-dependent position raises `UnknownValue`.
 
 ### ResourceInstance
 
@@ -649,6 +668,7 @@ struct ResourceInstance {
 
     NodeId root;
     SymId rootSize;
+    SymId rootEnd;           // RootEnd anchor; set by the DeRez driver only
 
     std::map<std::pair<std::string, std::vector<std::int32_t>>, NodeId> labels;
     std::map<std::pair<std::string, std::vector<std::int32_t>>, std::uint32_t> counts;
@@ -784,35 +804,32 @@ part of the architecture.
 
 ### Partial layout and holes
 
-Decoding is incremental: sizes, counts, and boundaries may not be known when a
-field is first encountered. A partial layout records what has been decoded and
-leaves the undecoded parts as holes. A hole is both a placeholder and a work
-item: it states what schema remains, over which bit interval, and what has
-already been placed from each end. Moves operate on holes until none remain.
+Decoding is incremental, but instantiation does not require knowing addresses:
+a field can be placed in the tree as soon as its schema position is known,
+with its size and position left symbolic. Only two structural unknowns remain,
+and therefore there are two hole payloads:
 
-Decoding starts with one fields hole spanning the whole resource and the
-complete field list of the type.
+- **ArrayElementsHole** — an unknown number of repetitions of one element
+  schema. It stores the `FieldId` of the `ArrayField`; the element schema, the
+  array name, and the declared count expression are read from `Program`.
+- **SwitchHole** — an unresolved switch branch. It stores the `FieldId` of the
+  `SwitchField`.
 
-A **fields hole** means "these schema fields have not been placed yet, and
-they lie between these two boundaries". Fields may be placed from either end:
-decoding from the left places the next field at the left boundary; decoding
-from the right places the last remaining field so that it ends at the right
-boundary. What has been placed from each side bounds the remaining schema
-range. The two boundaries may coincide when only zero-size fields remain.
+A hole is an ordinary child node. Realized elements are siblings before and
+after an array hole in source order, so the number realized on each side is the
+hole's position in the parent's child list, not payload state. A hole has no
+children and no count range. Its size is `CHoleSize`, which is unknown until
+the hole is removed.
 
-An **elements hole** means "an unknown number of repetitions of this element
-schema lie between these two boundaries". Its count range describes the
-elements *still unplaced*; the total count is
-`leftElements + rightElements + remaining`. The range can be 0+, 1+, 0 or 1,
-or a fixed number. Elements placed from the left have known indices
-`1..leftElements`; elements placed from the right have indices determined by
-the total and may remain symbolic until it is known. Every element taken from
-either end tightens the remaining range.
+Decoding starts by instantiating the type's field list as a sequence. Holes
+appear only where an array or a switch has to be decided. An array with a known
+count needs no hole: all its elements are instantiated immediately, with
+symbolic sizes.
 
-Holes express uncertainty, not failure. A hole whose remaining schema is
-exhausted is removed; an element hole constrained to exactly one element is
-replaced by that element. When no holes remain, the layout is a complete,
-ordinary layout ready for sizing, emission, and printing.
+Holes express uncertainty, not failure. When no holes remain, the layout is a
+complete, ordinary layout ready for sizing, emission, and printing. Nothing is
+encoded as zero: an unresolved hole makes its own size, its parent's size, and
+every following position unknown.
 
 ### Moves
 
@@ -820,50 +837,39 @@ A move is an atomic, pure rewrite of one hole. It either returns a new partial
 layout plus a binding delta, or fails and leaves the input unchanged. It never
 silently overwrites an existing binding; a conflicting bind fails the move.
 
-1. **Left-shrink fields.** Decode the next left field of a fields hole. If its
-   size is determined, place it at the left boundary and shrink the hole. If
-   its size is unknown, split the hole at a candidate boundary or defer the
-   field to a later resolve. (Safe when the width is determined; a candidate
-   split is tentative.)
-2. **Right-shrink fields.** Same from the right, in reverse schema order. Used
-   for trailing fields and for positions anchored at the resource end. (Safe
-   when the width is determined; a candidate split is tentative.)
-3. **Left-shrink elements.** Decode one element at the left boundary. This is
-   deterministic when the remaining count range has a positive minimum. With
-   an open-ended range (minimum 0) it is a tentative branch: it assumes one
-   more element and must be verified. Left-placed elements get concrete
-   indices and labels. (Safe when the minimum is positive; tentative at 0.)
-4. **Right-shrink elements.** Decode one element ending at the right boundary.
-   Allowed only when the remaining count minimum is positive, or when an
-   anchor or equation proves that an element exists at the right. This
-   prevents both ends from consuming the same last element. The new element's
-   index is `total - rightElements` where `rightElements` is the count already
-   placed from that side; until the total is known, indices and labels inside
-   it are symbolic. (Safe under those conditions.)
-5. **Close an elements hole.** Assert that no more elements remain: remove the
-   hole when the remaining count minimum is zero. The total
-   `leftElements + rightElements` must lie in the original count range. For an
-   open-ended array this is the "array ended here" branch. (Safe only when the
-   remaining maximum is zero; otherwise tentative.)
-6. **Resolve a symbol.** Force a size, count, or boundary position from the
-   binding store. A resolved count tightens an elements hole; a resolved size
-   enables a shrink; a resolved boundary positions it. (Safe: it only
-   propagates values the bindings already determine.)
-7. **Choose a switch case.** Select a case from an already-decoded key (or
-   from a candidate binding) and replace the unresolved switch body with that
-   case's fields. (Safe when a decoded key selects exactly one case;
-   otherwise tentative.)
-8. **Normalize.** Rewrite hole combinations without consuming input: drop
-   exhausted holes, fold `{0,0}` and `{1,1}` element holes, merge adjacent
-   fields holes, and tighten remaining count ranges after consumption. (Safe.)
+1. **Instantiate an element at the front.** Decode the next element of an
+   `ArrayElementsHole` and insert it immediately before the hole. The element
+   and its labels get concrete indices. (Tentative for an open-ended hole: it
+   assumes one more element.)
+2. **Instantiate an element at the back.** Decode one element ending at the
+   hole's right edge and insert it immediately after the hole, keeping source
+   order. Its index is `total - rightElements`, where `rightElements` is the
+   number already realized to its right; until the total is known, its index
+   and labels are symbolic. This iteration requires a fixed-size, align-free
+   element and an anchored array end (`CEnd`), so the element's start follows
+   from `CStartFromEnd`. Variable-size back decoding is out of scope.
+   (Tentative.)
+3. **Decide the count and instantiate everything.** Replace an
+   `ArrayElementsHole` with all remaining elements at once. This is the
+   preferred move when the count is known or has been bound. (Safe when the
+   bindings entail the count; tentative otherwise.)
+4. **Choose a switch branch.** Replace a `SwitchHole` with a sequence of the
+   selected case's fields. Selection uses the decoded key when available and is
+   verified by recompilation otherwise. (Safe when a decoded key selects
+   exactly one case; tentative otherwise.)
+5. **Resolve a symbol.** Force a size, count, or position from the binding
+   store. A resolved count enables move 3; a resolved size enables a front or
+   back move or makes the enclosing size known. (Safe: it only propagates
+   values the bindings already determine.)
+6. **Normalize.** Without consuming input: remove an array hole that the
+   bindings show has no remaining elements, remove a switch hole whose branch
+   is determined, and drop zero-size markers that are no longer needed. (Safe.)
 
-Two rules keep the count well-formed: a shrink never reduces the remaining
-minimum below zero, and right-shrink is forbidden while the remaining minimum
-is zero. Consequently both ends cannot consume the same final element, so a
-negative-count hole never exists and no general unification is needed. With a
-`[1,1]` element hole, for example, a left-shrink leaves `[0,0]`; that hole is
-removed and no right-shrink can occur. With `[0,∞]`, left-shrink and close are
-competing branches, and the search must verify the continuation.
+At most one array hole exists per array, and it stays between the realized left
+and right groups; front and back moves therefore never consume the same
+element. There is no remaining-count invariant to maintain because the count is
+not stored: an open-ended array is explored by trying front moves and the
+decide/close move as competing branches, verified by the final comparison.
 
 Each move is either **safe** or **tentative** in a given state. A safe move is
 entailed by the current bindings: the field, element, or case is known to
@@ -901,15 +907,16 @@ between two siblings, not either node.
 - Shrinking a hole preserves the `Label` nodes on the edge it moves. Labels in
   the undecoded interior are not nodes yet; they are created when that
   interior is decoded or split.
-- Right-shrinking an elements hole is the hard case: the element index is
-  `total - rightElements` and may be unknown. The `Label` nodes inside the
-  decoded element are placed normally, but their label-table keys are
+- Instantiating an element at the back of an array is the hard case: the
+  element index is `total - rightElements`, where `rightElements` is the number
+  already realized to its right, and may be unknown. The `Label` nodes inside
+  the decoded element are placed normally, but their label-table keys are
   **pending**: each key holds the symbolic value (`SymId`) of every unresolved
   path component. When the total count is resolved, the symbolic values are
   forced, the concrete path is formed, and the key is inserted (or checked for
   conflict). If the count is never resolved and the label is needed, the
-  decode cannot complete. Left-decoded elements have concrete indices and are
-  inserted immediately.
+  decode cannot complete. Elements instantiated at the front have concrete
+  indices and are inserted immediately.
 - Binding a key to two different positions fails the move; binding it twice to
   the same position is a no-op. Because table keys are concrete, label and
   `$$CountOf` lookups never need symbolic-index normalization.
