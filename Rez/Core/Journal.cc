@@ -48,6 +48,41 @@ IdList<NodeTag> Journal::addChildIds(std::span<const NodeId> ids)
     return inst.childIds.addRange(ids);
 }
 
+EquationId Journal::addEquation(EquationData data,
+                                std::initializer_list<SymId> operands,
+                                yy::location loc)
+{
+    return addEquation(std::move(data),
+                       std::span<const SymId>(operands.begin(),
+                                              operands.size()),
+                       std::move(loc));
+}
+
+EquationId Journal::addEquation(EquationData data, std::span<const SymId> operands,
+                                yy::location loc)
+{
+    entries.push_back(Allocation{Allocation::Kind::Operands,
+                                 inst.operands.size()});
+    IdList<SymTag> range = inst.operands.addRange(operands);
+
+    entries.push_back(Allocation{Allocation::Kind::Equations,
+                                 inst.equations.size()});
+    EquationId id = inst.equations.add(
+        Equation{range, std::move(data), std::move(loc)});
+
+    for(std::uint32_t i = 0; i < range.count; ++i)
+    {
+        SymId sym = inst.operands[range[i]];
+        entries.push_back(SymChange{sym, inst.syms[sym]});
+        entries.push_back(Allocation{Allocation::Kind::Incidences,
+                                     inst.incidences.size()});
+        IncidenceId incidence = inst.incidences.add(
+            Incidence{id, inst.syms[sym].incidences});
+        inst.syms[sym].incidences = incidence;
+    }
+    return id;
+}
+
 void Journal::addArrayConstraint(ResourceInstance::ArrayConstraint constraint)
 {
     entries.push_back(
@@ -115,6 +150,15 @@ void Journal::undo(const Entry& entry)
                         break;
                     case Allocation::Kind::ChildIds:
                         inst.childIds.truncate(e.size);
+                        break;
+                    case Allocation::Kind::Operands:
+                        inst.operands.truncate(e.size);
+                        break;
+                    case Allocation::Kind::Equations:
+                        inst.equations.truncate(e.size);
+                        break;
+                    case Allocation::Kind::Incidences:
+                        inst.incidences.truncate(e.size);
                         break;
                     case Allocation::Kind::ArrayConstraints:
                         inst.arrayConstraints.resize(e.size);

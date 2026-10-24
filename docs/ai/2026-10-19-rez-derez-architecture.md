@@ -452,7 +452,7 @@ using EquationData = std::variant<
     CSum,           // operands: [out, size(c0) ... size(cn-1)]
     CFillSize,      // operands: [out, count] + unitBits
     CAlignSize,     // operands: [out, start(node)] + boundaryBits
-    CStringSize,    // operands: [out, value, declared?] + field type
+    CStringSize,    // operands: [out, value, declared?]; [out] alone is unknown
     CDeclaredWidth  // operands: [out, width] — -1 when self-referential
 >;
 ```

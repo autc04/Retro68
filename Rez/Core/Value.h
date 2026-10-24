@@ -17,6 +17,8 @@ struct NodeTag;
 struct FieldTag;
 struct DataTag;
 struct ScopeTag;
+struct EquationTag;
+struct IncidenceTag;
 
 using ExprId = Id<ExprTag>;
 using SymId = Id<SymTag>;
@@ -24,6 +26,8 @@ using NodeId = Id<NodeTag>;
 using FieldId = Id<FieldTag>;
 using DataId = Id<DataTag>;
 using ScopeId = Id<ScopeTag>;
+using EquationId = Id<EquationTag>;
+using IncidenceId = Id<IncidenceTag>;
 
 inline constexpr ExprId noExpr{};
 inline constexpr SymId noSym{};
@@ -31,6 +35,8 @@ inline constexpr NodeId noNode{};
 inline constexpr FieldId noField{};
 inline constexpr DataId noData{};
 inline constexpr ScopeId noScope{};
+inline constexpr EquationId noEquation{};
+inline constexpr IncidenceId noIncidence{};
 
 // An integer (32-bit, as in Rez) or a byte string.
 using Value = std::variant<std::int32_t, std::string>;

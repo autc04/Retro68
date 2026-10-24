@@ -38,6 +38,13 @@ ExprId addExpr(Program& program, Expr e)
     return program.exprs.add(std::move(e));
 }
 
+const Equation& equationOf(const ResourceInstance& inst, SymId sym)
+{
+    IncidenceId incidence = inst.syms[sym].incidences;
+    BOOST_REQUIRE(incidence.valid());
+    return inst.equations[inst.incidences[incidence].equation];
+}
+
 ExprId intLit(Program& program, std::int32_t value)
 {
     Expr e;
@@ -104,10 +111,10 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     Expr count;
     count.kind = ExprKind::CountOf;
     count.text = "Items";
-    Computation comp = lowerExpr(inst, journal, addExpr(program, std::move(count)),
-                                 scope);
+    SymId sym = lowerExpr(inst, journal, addExpr(program, std::move(count)),
+                          scope);
 
-    const auto *constant = std::get_if<CConstant>(&comp);
+    const auto *constant = std::get_if<CConstant>(&equationOf(inst, sym).data);
     BOOST_REQUIRE(constant);
     BOOST_CHECK_EQUAL(asInt(constant->value), 3);
 
@@ -115,9 +122,9 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     Expr index;
     index.kind = ExprKind::ArrayIndex;
     index.text = "Items";
-    comp = lowerExpr(inst, journal, addExpr(program, std::move(index)), scope);
+    sym = lowerExpr(inst, journal, addExpr(program, std::move(index)), scope);
 
-    constant = std::get_if<CConstant>(&comp);
+    constant = std::get_if<CConstant>(&equationOf(inst, sym).data);
     BOOST_REQUIRE(constant);
     BOOST_CHECK_EQUAL(asInt(constant->value), 2);
 }
@@ -140,17 +147,21 @@ BOOST_AUTO_TEST_CASE(loweringPeek)
     Expr e;
     e.kind = ExprKind::Peek;
     e.args = {intLit(program, 10), intLit(program, 3), intLit(program, 8)};
-    Computation comp = lowerExpr(inst, journal, addExpr(program, std::move(e)),
-                                 scope);
+    SymId sym = lowerExpr(inst, journal, addExpr(program, std::move(e)), scope);
 
-    const auto *peek = std::get_if<CPeek>(&comp);
-    BOOST_REQUIRE(peek);
+    const Equation& equation = equationOf(inst, sym);
+    BOOST_REQUIRE(std::get_if<CPeek>(&equation.data));
+    BOOST_REQUIRE_EQUAL(equation.operands.count, 4u);
+
+    SymId address = inst.operands[equation.operands[1]];
+    SymId offset = inst.operands[equation.operands[2]];
+    SymId width = inst.operands[equation.operands[3]];
 
     StubBitSource bits;
     GraphEvaluator graph(inst, bits, journal);
-    BOOST_CHECK_EQUAL(graph.forceInt(peek->address), 10);
-    BOOST_CHECK_EQUAL(graph.forceInt(peek->offset), 3);
-    BOOST_CHECK_EQUAL(graph.forceInt(peek->width), 8);
+    BOOST_CHECK_EQUAL(graph.forceInt(address), 10);
+    BOOST_CHECK_EQUAL(graph.forceInt(offset), 3);
+    BOOST_CHECK_EQUAL(graph.forceInt(width), 8);
 }
 
 BOOST_AUTO_TEST_CASE(constExpr)
@@ -202,34 +213,34 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
     scope.field = program.fieldAt(type.fields, 0);
     ScopeId scopeId = inst.scopes.add(scope);
 
-    // `two` is a named value; the result must be an explicit CBinary over two
-    // constant symbols, not an opaque expression node.
+    // `two` is a named value; the result must be an explicit CBinary equation
+    // over two constant symbols, not an opaque expression node.
     Expr sum;
     sum.kind = ExprKind::Binary;
     sum.binOp = BinOp::Add;
     sum.args = {identifier(program, "two"), intLit(program, 40)};
     ExprId sumId = addExpr(program, std::move(sum));
 
-    Sym sym;
-    sym.comp = CConstant{Value{0}};
-    SymId target = inst.syms.add(sym);
+    SymId target = journal.addSym(Sym{});
 
     lowerExpressions(inst, journal, {PendingExpr{target, sumId, scopeId}});
 
-    const auto *bin = std::get_if<CBinary>(&inst.syms[target].comp);
+    const Equation& equation = equationOf(inst, target);
+    const auto *bin = std::get_if<CBinary>(&equation.data);
     BOOST_REQUIRE(bin);
     BOOST_CHECK(bin->op == BinOp::Add);
+    BOOST_REQUIRE_EQUAL(equation.operands.count, 3u);
+    SymId a = inst.operands[equation.operands[1]];
+    SymId b = inst.operands[equation.operands[2]];
 
     StubBitSource bits;
     GraphEvaluator graph(inst, bits, journal);
-    BOOST_CHECK_EQUAL(asInt(graph.force(bin->a)), 2);
-    BOOST_CHECK_EQUAL(asInt(graph.force(bin->b)), 40);
+    BOOST_CHECK_EQUAL(asInt(graph.force(a)), 2);
+    BOOST_CHECK_EQUAL(asInt(graph.force(b)), 40);
     BOOST_CHECK_EQUAL(graph.forceInt(target), 42);
 
     // An unknown label is a lowering error, not a deferred unknown.
-    Sym placeholder;
-    placeholder.comp = CConstant{Value{0}};
-    SymId missing = inst.syms.add(placeholder);
+    SymId missing = journal.addSym(Sym{});
     BOOST_CHECK_THROW(
         lowerExpressions(inst, journal,
                          {PendingExpr{missing, identifier(program, "Missing"),

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <variant>
 #include <vector>
@@ -33,6 +34,13 @@ public:
     ScopeId addScope(Scope scope);
     // Appends a completed child list; one allocation entry covers the run.
     IdList<NodeTag> addChildIds(std::span<const NodeId> ids);
+
+    // Equations are created whole: the operand run, the equation, and one
+    // incidence per operand.
+    EquationId addEquation(EquationData data, std::initializer_list<SymId> operands,
+                           yy::location loc);
+    EquationId addEquation(EquationData data, std::span<const SymId> operands,
+                           yy::location loc);
     void addArrayConstraint(ResourceInstance::ArrayConstraint constraint);
 
     // Single-shot changes to existing objects.
@@ -58,6 +66,9 @@ private:
             Nodes,
             Scopes,
             ChildIds,
+            Operands,
+            Equations,
+            Incidences,
             ArrayConstraints
         };
 

@@ -54,7 +54,7 @@ Status values:
 | Current plan Step 5: lower expressions into the symbol graph | Done | No AST evaluator; expressions lower into the graph |
 | Current plan Step 6: layout-first DeRez driver | Done | Fixed-size straight-line through the layout tree; no search |
 | Current plan Step 6b: id-list arenas | Done | `IdArena`/`IdList` replace `FieldRange` and raw child ranges |
-| Current plan Step 7: syms as values, equations as objects | Planned | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
+| Current plan Step 7: syms as values, equations as objects | Done | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1073,7 +1073,7 @@ allocation for a whole child list, so `addChildId` disappeared. `Node` stores
 and `ResourceInstance` hold `IdArena<FieldTag>` and `IdArena<NodeTag>`. The
 journal's `ChildIds` entry now undoes with `truncate`. All 11 host tests pass.
 
-### Step 7: syms as values, equations as objects (planned)
+### Step 7: syms as values, equations as objects (done)
 
 #### Goal
 
@@ -1122,6 +1122,30 @@ its first operand.
 
 - All 11 host tests pass, including `GraphSuite` and `SymbolicRegressions`.
 - Compiled and decoded output is byte-identical to the previous commit.
+
+#### As built
+
+`Sym` no longer holds a computation; equations live in their own arena and are
+linked through per-sym incidence lists. `Journal::addEquation` allocates the
+operand run, the equation, and one incidence per operand, so rollback truncates
+all three.
+
+Two deliberate details:
+
+- `force` catches an equation's `UnknownValue`, keeps the message, and tries
+the next incidence. When nothing succeeds it rethrows the last message, so a
+lone failing equation (a DeRez string with no value, for example) still
+reports its own reason instead of a generic one. `tryEvaluate` keeps the
+documented `optional` contract and maps unknown to `nullopt`.
+- `CStringSize` is created even when no value symbol exists, with `[out]` as
+its only operand. The equation reports that the string content is unavailable;
+without it the node's size would silently have no equation and the diagnostic
+would be lost.
+
+`buildStructuralEquations` (`Rez/Core/GraphBuild.cc`) creates `CStart`, `CEnd`,
+and `CSum` from the finished tree; leaf size equations stay with their
+instantiators. Step 7 also deleted `CHoleSize`: a hole's size symbol is simply
+allocated bare.
 
 ## Test strategy
 
@@ -1431,6 +1455,16 @@ is the conventional output, but nothing enforces direction. `CHoleSize`
 disappears because a hole's size sym simply has no equation. Rollback needs no
 new mechanism: operand runs, equations, and incidences are allocated and
 truncated, and prepending an incidence is a symbol change.
+
+### 2026-10-24: Step 7 implemented
+
+`Sym` is a value cell and equations are separate immutable objects, linked
+through per-sym incidence lists. `force` tries each incidence and keeps the
+last unknown message; `tryEvaluate` keeps the documented `optional` contract.
+Leaf size equations are created by the instantiators; `CStart`, `CEnd`, and
+`CSum` come from `buildStructuralEquations` after the tree is complete, because
+their operand lists need the final child lists. `CHoleSize` is gone: a hole's
+size symbol is allocated bare. All 11 host tests pass.
 
 ## Decisions and constraints
 

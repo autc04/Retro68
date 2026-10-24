@@ -39,7 +39,7 @@ ExprId resolveNamedValue(const Program& program, const Field* field,
 
 // An expression that must be lowered into the symbol graph after the
 // structure pass has registered every label and count. The target symbol
-// already exists; lowering fills in its computation.
+// already exists; lowering gives it an equation.
 struct PendingExpr
 {
     SymId target = noSym;
@@ -49,11 +49,11 @@ struct PendingExpr
 
 class Journal;
 
-// Lower one expression into a Computation. Child expressions get symbols of
-// their own; the returned Computation belongs to a symbol the caller owns.
-// Labels resolve to their node's position, counts to their recorded value.
-Computation lowerExpr(ResourceInstance& inst, Journal& journal, ExprId expr,
-                      const Scope& scope);
+// Lower one expression into the graph and return the symbol that holds its
+// value. Labels resolve to their node's position, counts to their recorded
+// value.
+SymId lowerExpr(ResourceInstance& inst, Journal& journal, ExprId expr,
+                const Scope& scope);
 
 // Fill every pending target symbol with the lowered form of its expression.
 void lowerExpressions(ResourceInstance& inst, Journal& journal,

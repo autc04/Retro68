@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <span>
 #include <utility>
 #include <vector>
@@ -68,6 +69,11 @@ public:
         items_.insert(items_.end(), values.begin(), values.end());
         return Range<IdType>{first,
                              static_cast<std::uint32_t>(values.size())};
+    }
+
+    Range<IdType> addRange(std::initializer_list<T> values)
+    {
+        return addRange(std::span<const T>(values.begin(), values.size()));
     }
 
     // Reserve a slot for two-phase construction (prefer building children

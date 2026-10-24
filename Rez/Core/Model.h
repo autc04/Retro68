@@ -161,99 +161,90 @@ struct CConstant
 struct CBinary
 {
     BinOp op = BinOp::Add;
-    SymId a = noSym;
-    SymId b = noSym;
 };
 
 struct CUnary
 {
     UnOp op = UnOp::Neg;
-    SymId a = noSym;
 };
 
-// start(node) = start(parent) + sum of sizes of preceding siblings.
-struct CStart
-{
-    NodeId node = noNode;
-};
+// out = start(parent) + sum of the sizes of preceding siblings.
+struct CStart {};
 
-// end(node) = end(parent) - sum of sizes of following siblings.
+// out = end(parent) - sum of the sizes of following siblings.
 // DeRez only: Rez has no RootEnd anchor.
-struct CEnd
-{
-    NodeId node = noNode;
-};
+struct CEnd {};
 
-// start(node) = end(node) - size(node), for back-anchored fixed-size nodes.
-struct CStartFromEnd
-{
-    NodeId node = noNode;
-};
+// out = end(node) - size(node), for back-anchored fixed-size nodes.
+struct CStartFromEnd {};
 
-// Position of a zero-size marker: start when available, otherwise end.
-struct CPosition
-{
-    NodeId node = noNode;
-};
+// out = start when available, otherwise end, for a zero-size marker.
+struct CPosition {};
 
-// Size of an unresolved hole. Always unknown; the hole is removed when its
-// elements or branch are instantiated.
-struct CHoleSize {};
+// out = read bits at address + offset.
+struct CPeek {};
 
-// peek(address, offset, width)
-struct CPeek
-{
-    SymId address = noSym;
-    SymId offset = noSym;
-    SymId width = noSym;
-};
-
-// Sum of the sizes of a node's children.
-struct CSum
-{
-    NodeId node = noNode;
-};
+// out = sum of the sizes of the remaining operands.
+struct CSum {};
 
 struct CFillSize
 {
     int unitBits = 8;
-    SymId count = noSym;
 };
 
 struct CAlignSize
 {
-    NodeId node = noNode;
     int boundaryBits = 8;
 };
 
+// out = size of the prepared string. Operands are [out, value, declared?];
+// [out] alone means the content is not available. The node supplies the field
+// type and the prefix width.
 struct CStringSize
 {
     NodeId node = noNode;
 };
 
-// Declared string width, or -1 when the width is self-referential and the
+// out = declared width, or -1 when the width is self-referential and the
 // content length is used instead. The value is memoized, so the fallback
 // decision is taken once per field occurrence.
-struct CDeclaredWidth
+struct CDeclaredWidth {};
+
+using EquationData = std::variant<CConstant, CBinary, CUnary,
+                                  CStart, CEnd, CStartFromEnd, CPosition,
+                                  CPeek, CSum,
+                                  CFillSize, CAlignSize, CStringSize,
+                                  CDeclaredWidth>;
+
+// A relation over syms. operands[0] is the conventional output; nothing in the
+// data structure enforces that, and a future equation may be solved for any
+// operand. Equations are immutable after creation.
+struct Equation
 {
-    SymId width = noSym;
+    IdList<SymTag> operands;
+    EquationData data;
+    yy::location loc;
 };
 
-using Computation = std::variant<CConstant, CBinary, CUnary,
-                                 CStart, CEnd, CStartFromEnd, CPosition,
-                                 CPeek, CSum,
-                                 CFillSize, CAlignSize, CStringSize,
-                                 CDeclaredWidth, CHoleSize>;
+// One entry in a sym's incidence list: an equation that mentions this sym.
+struct Incidence
+{
+    EquationId equation = noEquation;
+    IncidenceId next = noIncidence;
+};
 
+// A value cell. It is not a computation: the equations live in their own arena.
 struct Sym
 {
     SymState state = SymState::Unknown;
     Value value;
-    Computation comp;
+    IncidenceId incidences = noIncidence;
     yy::location loc;
 };
 
 using SymArena = Arena<SymTag, Sym>;
+using EquationArena = Arena<EquationTag, Equation>;
+using IncidenceArena = Arena<IncidenceTag, Incidence>;
 
 struct Scope
 {
@@ -416,6 +407,10 @@ struct ResourceInstance
     DataId body = noData;
 
     SymArena syms;
+    EquationArena equations;
+    IncidenceArena incidences;
+    IdArena<SymTag> operands;         // equation operand lists
+
     ScopeArena scopes;
     NodeArena nodes;
     IdArena<NodeTag> childIds;        // one run per parent

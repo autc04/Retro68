@@ -46,6 +46,33 @@ static const StringFieldData& stringData(const Node& node)
     fail("expected a string field node", node.loc);
 }
 
+// The nth operand of an equation, as a sym. Out-of-range operands mean the
+// equation was built incorrectly; report it as an evaluation failure rather
+// than reading past the operand run.
+static SymId operandAt(const ResourceInstance& inst, const Equation& equation,
+                       std::uint32_t i)
+{
+    if(i >= equation.operands.count)
+        fail("malformed equation", equation.loc);
+    return inst.operands[equation.operands[i]];
+}
+
+// The current equation set is forward-only: it produces operands[0].
+static bool solvesFor(const ResourceInstance& inst, const Equation& equation,
+                      SymId query)
+{
+    return !equation.operands.empty()
+           && inst.operands[equation.operands[0]] == query;
+}
+
+static std::int32_t int32Value(std::uint64_t value, yy::location loc)
+{
+    if(value > static_cast<std::uint64_t>(
+                   std::numeric_limits<std::int32_t>::max()))
+        fail("layout size overflow", std::move(loc));
+    return static_cast<std::int32_t>(value);
+}
+
 // ---------------------------------------------------------------------------
 // GraphEvaluator
 // ---------------------------------------------------------------------------
@@ -79,11 +106,37 @@ Value GraphEvaluator::force(SymId id)
             stack.push_back(id);
             try
             {
-                Value v = compute(id);
-                stack.pop_back();
-                sym.value = std::move(v);
-                sym.state = SymState::Known;
-                return sym.value;
+                // Try each equation that mentions this sym. An equation that
+                // cannot produce a value is skipped; the last reason is kept
+                // so a lone failing equation still explains itself.
+                std::string reason;
+                for(IncidenceId incidence = sym.incidences; incidence.valid();
+                    incidence = inst.incidences[incidence].next)
+                {
+                    EquationId equationId = inst.incidences[incidence].equation;
+                    if(!solvesFor(inst, inst.equations[equationId], id))
+                        continue;
+                    try
+                    {
+                        Value value = evaluate(inst.equations[equationId]);
+                        stack.pop_back();
+                        sym.value = std::move(value);
+                        sym.state = SymState::Known;
+                        return sym.value;
+                    }
+                    catch(CycleError&)
+                    {
+                        throw;
+                    }
+                    catch(UnknownValue& e)
+                    {
+                        reason = e.what();
+                    }
+                }
+
+                if(reason.empty())
+                    unknown("value is not determined", sym.loc);
+                throw UnknownValue(reason, sym.loc);
             }
             catch(CycleError&)
             {
@@ -113,96 +166,164 @@ std::int32_t GraphEvaluator::forceInt(SymId id)
     return toInt(force(id), inst.syms[id].loc);
 }
 
-Value GraphEvaluator::compute(SymId id)
+std::optional<Value> GraphEvaluator::tryEvaluate(EquationId id, SymId query)
 {
-    const Sym& sym = inst.syms[id];
+    const Equation& equation = inst.equations[id];
+    if(!solvesFor(inst, equation, query))
+        return std::nullopt;   // this equation only produces its first operand
+
+    try
+    {
+        return evaluate(equation);
+    }
+    catch(CycleError&)
+    {
+        throw;
+    }
+    catch(UnknownValue&)
+    {
+        return std::nullopt;
+    }
+}
+
+Value GraphEvaluator::evaluate(const Equation& equation)
+{
+    const yy::location& loc = equation.loc;
+    const auto op = [&](std::uint32_t i)
+    {
+        return force(operandAt(inst, equation, i));
+    };
+    const auto opInt = [&](std::uint32_t i)
+    {
+        return toInt(op(i), loc);
+    };
+
     return std::visit(
-        [&](const auto& c) -> Value
+        [&](const auto& data) -> Value
         {
-            using T = std::decay_t<decltype(c)>;
+            using T = std::decay_t<decltype(data)>;
 
             if constexpr(std::is_same_v<T, CConstant>)
-                return c.value;
+                return data.value;
 
             else if constexpr(std::is_same_v<T, CBinary>)
-                return applyBinary(c.op, force(c.a), force(c.b), sym.loc);
+                return applyBinary(data.op, op(1), op(2), loc);
 
             else if constexpr(std::is_same_v<T, CUnary>)
-                return applyUnary(c.op, force(c.a), sym.loc);
+                return applyUnary(data.op, op(1), loc);
 
             else if constexpr(std::is_same_v<T, CStart>)
-                return Value{static_cast<std::int32_t>(computeStart(c.node))};
+            {
+                std::uint64_t position =
+                    static_cast<std::uint32_t>(opInt(1));
+                for(std::uint32_t i = 2; i < equation.operands.count; ++i)
+                    position += static_cast<std::uint32_t>(opInt(i));
+                return Value{int32Value(position, loc)};
+            }
 
             else if constexpr(std::is_same_v<T, CEnd>)
-                return Value{static_cast<std::int32_t>(computeEnd(c.node))};
+            {
+                std::uint64_t end = static_cast<std::uint32_t>(opInt(1));
+                std::uint64_t suffix = 0;
+                for(std::uint32_t i = 2; i < equation.operands.count; ++i)
+                    suffix += static_cast<std::uint32_t>(opInt(i));
+                if(suffix > end)
+                    fail("layout position underflow", loc);
+                return Value{int32Value(end - suffix, loc)};
+            }
 
             else if constexpr(std::is_same_v<T, CStartFromEnd>)
-                return Value{static_cast<std::int32_t>(
-                    computeStartFromEnd(c.node))};
+            {
+                std::uint64_t end = static_cast<std::uint32_t>(opInt(1));
+                std::uint64_t size = static_cast<std::uint32_t>(opInt(2));
+                if(size > end)
+                    fail("negative start position", loc);
+                return Value{int32Value(end - size, loc)};
+            }
 
             else if constexpr(std::is_same_v<T, CPosition>)
-                return Value{static_cast<std::int32_t>(
-                    computePosition(c.node))};
-
-            else if constexpr(std::is_same_v<T, CHoleSize>)
-                unknown("hole size is not resolved", sym.loc);
+            {
+                try
+                {
+                    return Value{opInt(1)};
+                }
+                catch(CycleError&)
+                {
+                    throw;
+                }
+                catch(UnknownValue&)
+                {
+                    if(equation.operands.count < 3)
+                        throw;
+                }
+                return Value{opInt(2)};
+            }
 
             else if constexpr(std::is_same_v<T, CPeek>)
             {
-                std::int32_t address = forceInt(c.address);
-                std::int32_t offset = forceInt(c.offset);
-                std::int32_t width = forceInt(c.width);
+                std::int32_t address = opInt(1);
+                std::int32_t offset = opInt(2);
+                std::int32_t width = opInt(3);
                 return Value{bits.readBits(
-                    static_cast<std::int64_t>(address) + offset,
-                    width, sym.loc)};
+                    static_cast<std::int64_t>(address) + offset, width, loc)};
             }
 
             else if constexpr(std::is_same_v<T, CSum>)
             {
                 std::uint64_t total = 0;
-                std::uint32_t n = inst.childCount(c.node);
-                for(std::uint32_t i = 0; i < n; ++i)
-                    total += static_cast<std::uint32_t>(
-                        forceInt(inst.nodes[inst.child(c.node, i)].size));
-                if(total > static_cast<std::uint64_t>(
-                       std::numeric_limits<std::int32_t>::max()))
-                    fail("layout size overflow", sym.loc);
-                return Value{static_cast<std::int32_t>(total)};
+                for(std::uint32_t i = 1; i < equation.operands.count; ++i)
+                    total += static_cast<std::uint32_t>(opInt(i));
+                return Value{int32Value(total, loc)};
             }
 
             else if constexpr(std::is_same_v<T, CFillSize>)
             {
-                std::int32_t count = forceInt(c.count);
+                std::int32_t count = opInt(1);
                 if(count < 0)
-                    fail("negative fill count", sym.loc);
-                return Value{static_cast<std::int32_t>(
-                    static_cast<std::uint64_t>(count) * c.unitBits)};
+                    fail("negative fill count", loc);
+                return Value{int32Value(
+                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(count))
+                        * static_cast<std::uint32_t>(data.unitBits),
+                    loc)};
             }
 
             else if constexpr(std::is_same_v<T, CAlignSize>)
             {
-                if(c.boundaryBits <= 0)
-                    fail("invalid alignment", sym.loc);
-                std::uint64_t pos = startOf(c.node);
-                std::uint64_t pad = (c.boundaryBits - pos % c.boundaryBits)
-                                    % c.boundaryBits;
-                return Value{static_cast<std::int32_t>(pad)};
+                if(data.boundaryBits <= 0)
+                    fail("invalid alignment", loc);
+                std::uint64_t position = static_cast<std::uint32_t>(opInt(1));
+                std::uint64_t boundary =
+                    static_cast<std::uint32_t>(data.boundaryBits);
+                std::uint64_t pad = (boundary - position % boundary) % boundary;
+                return Value{int32Value(pad, loc)};
             }
 
             else if constexpr(std::is_same_v<T, CStringSize>)
             {
-                return Value{static_cast<std::int32_t>(
-                    static_cast<std::uint64_t>(prepareString(c.node).size()) * 8
-                    + stringPrefixBits(stringData(inst.nodes[c.node]).type))};
+                if(equation.operands.count < 2)
+                    unknown("string value is not available", loc);
+
+                const Node& node = inst.nodes[data.node];
+                const StringFieldData& field = stringData(node);
+                std::string content = toString(op(1), loc);
+                std::int32_t declared = equation.operands.count > 2
+                                            ? opInt(2)
+                                            : -1;
+                std::string prepared = normalizeString(
+                    field, std::move(content), declared, loc);
+                std::uint64_t bits =
+                    static_cast<std::uint64_t>(prepared.size()) * 8
+                    + stringPrefixBits(field.type);
+                return Value{int32Value(bits, loc)};
             }
 
             else if constexpr(std::is_same_v<T, CDeclaredWidth>)
             {
                 try
                 {
-                    std::int32_t width = forceInt(c.width);
+                    std::int32_t width = opInt(1);
                     if(width < 0)
-                        fail("negative string length", sym.loc);
+                        fail("negative string length", loc);
                     return Value{width};
                 }
                 catch(CycleError&)
@@ -214,13 +335,8 @@ Value GraphEvaluator::compute(SymId id)
                     return Value{std::int32_t{-1}};
                 }
             }
-
-            else
-            {
-                static_assert(sizeof(T) == 0, "unhandled computation");
-            }
         },
-        sym.comp);
+        equation.data);
 }
 
 std::uint64_t GraphEvaluator::startOf(NodeId node)
@@ -240,100 +356,6 @@ std::uint64_t GraphEvaluator::sizeOf(NodeId node)
     return static_cast<std::uint32_t>(forceInt(inst.nodes[node].size));
 }
 
-// start(node) = start(parent) + sum of sizes of preceding siblings.
-std::uint64_t GraphEvaluator::computeStart(NodeId node)
-{
-    if(node == inst.root)
-        return 0;
-
-    const Node& n = inst.nodes[node];
-    if(!n.parent.valid())
-        return 0;
-
-    std::uint64_t start = startOf(n.parent);
-    for(std::uint32_t i = 0; i < inst.childCount(n.parent); ++i)
-    {
-        NodeId sibling = inst.child(n.parent, i);
-        if(sibling == node)
-            return start;
-        start += sizeOf(sibling);
-    }
-
-    fail("node is not a child of its parent", n.loc);
-}
-
-// end(node) = end(parent) - sum of sizes of following siblings.
-std::uint64_t GraphEvaluator::computeEnd(NodeId node)
-{
-    const Node& n = inst.nodes[node];
-    if(node == inst.root)
-    {
-        if(!inst.rootEnd.valid())
-            unknown("resource end is not anchored", n.loc);
-        return static_cast<std::uint32_t>(forceInt(inst.rootEnd));
-    }
-
-    if(!n.parent.valid())
-        unknown("node has no parent", n.loc);
-
-    const Node& parent = inst.nodes[n.parent];
-    std::uint64_t suffix = 0;
-    bool found = false;
-    for(std::uint32_t i = parent.children.count; i > 0; --i)
-    {
-        NodeId sibling = inst.child(n.parent, i - 1);
-        if(sibling == node)
-        {
-            found = true;
-            break;
-        }
-        suffix += sizeOf(sibling);
-    }
-    if(!found)
-        fail("node is not a child of its parent", n.loc);
-
-    std::uint64_t end = endOf(n.parent);
-    if(suffix > end)
-        fail("layout position underflow", n.loc);
-    return end - suffix;
-}
-
-// start(node) = end(node) - size(node), for back-anchored fixed-size nodes.
-std::uint64_t GraphEvaluator::computeStartFromEnd(NodeId node)
-{
-    std::uint64_t end = endOf(node);
-    std::uint64_t size = sizeOf(node);
-    if(size > end)
-        fail("negative start position", inst.nodes[node].loc);
-    return end - size;
-}
-
-// A zero-size marker has one position; either derivation is valid.
-std::uint64_t GraphEvaluator::computePosition(NodeId node)
-{
-    const Node& n = inst.nodes[node];
-    if(n.start.valid())
-    {
-        try
-        {
-            return startOf(node);
-        }
-        catch(CycleError&)
-        {
-            throw;
-        }
-        catch(UnknownValue&)
-        {
-            if(!n.end.valid())
-                throw;
-        }
-    }
-    else if(!n.end.valid())
-        unknown("node has no position", n.loc);
-
-    return endOf(node);
-}
-
 unsigned GraphEvaluator::stringPrefixBits(SimpleType type)
 {
     switch(type)
@@ -344,21 +366,12 @@ unsigned GraphEvaluator::stringPrefixBits(SimpleType type)
     }
 }
 
-std::string GraphEvaluator::prepareString(NodeId nodeId)
+std::string GraphEvaluator::normalizeString(const StringFieldData& data,
+                                            std::string str, int declared,
+                                            yy::location loc) const
 {
-    const Node& node = inst.nodes[nodeId];
-    const StringFieldData& data = stringData(node);
-    if(!data.value.valid())
-        unknown("string value is not available", node.loc);
-    std::string str = toString(force(data.value), node.loc);
-
-    int declared = -1;
-    if(data.declared.valid())
-    {
-        declared = forceInt(data.declared);
-        if(declared < 0)
-            declared = -1;
-    }
+    if(declared < 0)
+        declared = -1;
 
     if(declared >= 0)
     {
@@ -373,7 +386,7 @@ std::string GraphEvaluator::prepareString(NodeId nodeId)
             (static_cast<std::uint64_t>(effective) + stringPrefixBits(data.type) / 8)
             * 8;
         if(totalBits > inst.maxBits)
-            fail("string length exceeds the resource size limit", node.loc);
+            fail("string length exceeds the resource size limit", std::move(loc));
 
         if(effective < str.size())
             str.erase(str.begin() + effective, str.end());
@@ -409,4 +422,19 @@ std::string GraphEvaluator::prepareString(NodeId nodeId)
     }
 
     return str;
+}
+
+std::string GraphEvaluator::prepareString(NodeId nodeId)
+{
+    const Node& node = inst.nodes[nodeId];
+    const StringFieldData& data = stringData(node);
+    if(!data.value.valid())
+        unknown("string value is not available", node.loc);
+    std::string str = toString(force(data.value), node.loc);
+
+    std::int32_t declared = -1;
+    if(data.declared.valid())
+        declared = forceInt(data.declared);
+
+    return normalizeString(data, std::move(str), declared, node.loc);
 }

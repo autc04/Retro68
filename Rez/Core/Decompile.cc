@@ -15,6 +15,7 @@
 #include "Core/Bits.h"
 #include "Core/Compile.h"
 #include "Core/Expr.h"
+#include "Core/GraphBuild.h"
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
 #include "Diagnostic.h"
@@ -70,7 +71,7 @@ public:
     NodeId build(const TypeDefinition& type);
 
 private:
-    SymId addSym(Computation comp, yy::location loc);
+    SymId bareSym(yy::location loc);
     SymId constantInt(std::int32_t value, yy::location loc);
     ScopeId makeScope(FieldId field, yy::location loc);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
@@ -102,21 +103,21 @@ NodeId LayoutInstantiator::build(const TypeDefinition& type)
     inst.rootSize = inst.nodes[root].size;
     inst.rootEnd = constantInt(static_cast<std::int32_t>(resourceBits),
                                yy::location());
+    buildStructuralEquations(inst, journal);
     lowerExpressions(inst, journal, pending);
     return root;
 }
 
-SymId LayoutInstantiator::addSym(Computation comp, yy::location loc)
+SymId LayoutInstantiator::bareSym(yy::location loc)
 {
     Sym sym;
-    sym.comp = std::move(comp);
     sym.loc = std::move(loc);
     return journal.addSym(std::move(sym));
 }
 
 SymId LayoutInstantiator::constantInt(std::int32_t value, yy::location loc)
 {
-    return addSym(CConstant{Value{value}}, std::move(loc));
+    return addConstantSym(journal, Value{value}, std::move(loc));
 }
 
 ScopeId LayoutInstantiator::makeScope(FieldId field, yy::location loc)
@@ -134,7 +135,7 @@ SymId LayoutInstantiator::pendingSym(ExprId expr, ScopeId scope,
     if(!expr.valid())
         return noSym;
 
-    SymId target = addSym(CConstant{Value{0}}, std::move(loc));
+    SymId target = bareSym(std::move(loc));
     pending.push_back(PendingExpr{target, expr, scope});
     return target;
 }
@@ -143,8 +144,8 @@ NodeId LayoutInstantiator::addNode(Node node)
 {
     NodeId id = journal.addNode(std::move(node));
     Node updated = inst.nodes[id];
-    updated.start = addSym(CStart{id}, updated.loc);
-    updated.end = addSym(CEnd{id}, updated.loc);
+    updated.start = bareSym(updated.loc);
+    updated.end = bareSym(updated.loc);
     journal.setNode(id, std::move(updated));
     return id;
 }
@@ -166,7 +167,7 @@ NodeId LayoutInstantiator::makeSequence(const std::vector<NodeId>& children,
     }
 
     Node updated = inst.nodes[id];
-    updated.size = addSym(CSum{id}, loc);
+    updated.size = bareSym(loc);
     journal.setNode(id, std::move(updated));
     return id;
 }
@@ -237,7 +238,8 @@ NodeId LayoutInstantiator::instantiateSimpleField(FieldId fieldId,
         if(widthSym.valid())
             declared = f.type == SimpleType::Char
                            ? widthSym
-                           : addSym(CDeclaredWidth{widthSym}, f.loc);
+                           : addEquationSym(journal, CDeclaredWidth{},
+                                            {widthSym}, f.loc);
 
         Node node{NodePayload{StringFieldData{f.type, f.attrs, value, declared}}};
         node.loc = f.loc;
@@ -266,7 +268,19 @@ NodeId LayoutInstantiator::instantiateSimpleField(FieldId fieldId,
         }
 
         if(!size.valid())
-            size = addSym(CStringSize{id}, f.loc);
+        {
+            // Without a value symbol the equation still exists, so it reports
+            // that the string content is not available.
+            std::vector<SymId> sizeOperands;
+            if(value.valid())
+            {
+                sizeOperands.push_back(value);
+                if(declared.valid())
+                    sizeOperands.push_back(declared);
+            }
+            size = addEquationSym(journal, CStringSize{id},
+                                  std::move(sizeOperands), f.loc);
+        }
 
         Node updated = inst.nodes[id];
         updated.size = size;
@@ -326,8 +340,11 @@ NodeId LayoutInstantiator::instantiateFillField(FieldId fieldId,
     NodeId id = addNode(std::move(node));
 
     Node updated = inst.nodes[id];
-    updated.size = f.align ? addSym(CAlignSize{id, unitBits}, f.loc)
-                           : addSym(CFillSize{unitBits, count}, f.loc);
+    updated.size =
+        f.align
+            ? addEquationSym(journal, CAlignSize{unitBits}, {updated.start},
+                             f.loc)
+            : addEquationSym(journal, CFillSize{unitBits}, {count}, f.loc);
     journal.setNode(id, std::move(updated));
     return id;
 }
@@ -340,7 +357,7 @@ NodeId LayoutInstantiator::instantiateHole(FieldId fieldId, bool isArray,
                               : NodePayload{SwitchHoleData{fieldId}};
     Node node{std::move(payload)};
     node.loc = loc;
-    node.size = addSym(CHoleSize{}, loc);
+    node.size = bareSym(loc);
     return addNode(std::move(node));
 }
 

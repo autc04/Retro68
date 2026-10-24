@@ -69,6 +69,7 @@ add_library(RezLib
         Core/Model.h
         Core/Bits.h Core/Bits.cc
         Core/Expr.h Core/Expr.cc
+        Core/GraphBuild.h Core/GraphBuild.cc
         Core/GraphEval.h Core/GraphEval.cc
         Core/Compile.h Core/Compile.cc
         Core/Journal.h Core/Journal.cc

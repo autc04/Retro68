@@ -2,13 +2,14 @@
 #define REZ_CORE_GRAPHEVAL_H
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Core/Model.h"
 
-// Driver-specific bit source for CPeek computations. Rez reads from the
-// symbolic layout tree; DeRez reads from the concrete resource buffer.
+// Driver-specific bit source for CPeek equations. Rez reads from the symbolic
+// layout tree; DeRez reads from the concrete resource buffer.
 class BitSource
 {
 public:
@@ -31,6 +32,12 @@ public:
     Value force(SymId id);
     std::int32_t forceInt(SymId id);
 
+    // Solve one equation for `query`. Returns nullopt when an operand is
+    // unknown or the equation cannot be solved in that direction; throws
+    // EvalError on a real failure. The current equation set solves only the
+    // conventional output, operands[0].
+    std::optional<Value> tryEvaluate(EquationId id, SymId query);
+
     std::uint64_t startOf(NodeId node);
     std::uint64_t endOf(NodeId node);
     std::uint64_t sizeOf(NodeId node);
@@ -39,11 +46,9 @@ public:
     static unsigned stringPrefixBits(SimpleType type);
 
 private:
-    Value compute(SymId id);
-    std::uint64_t computeStart(NodeId node);
-    std::uint64_t computeEnd(NodeId node);
-    std::uint64_t computeStartFromEnd(NodeId node);
-    std::uint64_t computePosition(NodeId node);
+    Value evaluate(const Equation& equation);
+    std::string normalizeString(const StringFieldData& data, std::string str,
+                                int declared, yy::location loc) const;
 
     ResourceInstance& inst;
     BitSource& bits;

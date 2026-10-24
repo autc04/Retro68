@@ -24,7 +24,7 @@ All core types are in the global namespace, like the older front-end types
 | **Expression AST** | `Program::exprs`, `Expr`, `ExprId` | The parsed expressions from **both** type definitions and resource bodies. Stored in one flat arena; `Expr::args` are `ExprId`s. |
 | **Data tree** | `Program::data`, `DataCompound`, `DataToken`, `DataItem`, `DataId` | The parsed resource body: nested `{...}` compounds, `Case` items, expressions, and the comma/semicolon tokens between them. This is the **input** data tree. It is not the layout tree. |
 | **Layout tree** (also called **instance tree**) | `ResourceInstance::nodes`, `Node`, `NodeId`, `ResourceInstance::childIds` | The instantiated output structure: sequences, fields, arrays, switches, labels, fill/align. Built from the schema AST × data tree. Each node has a symbolic size; positions are derived. This is what “layout” refers to. |
-| **Symbol graph** | `ResourceInstance::syms`, `Sym`, `Computation`, `SymId` | The lazy dependency graph of unknown values, sizes and positions. It is a graph, not a tree: a symbol may depend on several others and can be forced from either direction. |
+| **Symbol graph** | `ResourceInstance::syms`, `equations`, `incidences`, `operands`, `Sym`, `Equation`, `Incidence` | A bipartite graph of value cells (`Sym`) and immutable equations. Forcing a sym walks its incidence list and tries each equation. It is a graph, not a tree: an equation relates several syms, and `operands[0]` is only conventionally the output. |
 | **Scope table** | `ResourceInstance::scopes`, `Scope`, `ScopeId` | Per-field-occurrence evaluation context: field-local named values, array subscript path, and array-name→index map. |
 | **Resource instance** | `ResourceInstance` | One resource's synthesis state: a link to the shared `Program`, its body `DataId`, the layout tree, the symbol graph, the scopes, and the label/count tables. |
 | **Output resources** | `Resources`, `Resource` (`Rez/ResourceFork.h`) | The final resource bytes and metadata. |
@@ -90,9 +90,13 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 |---|---|---|
 | `program` | Pointer back to the shared `Program` | `Rez/Core/Model.h` |
 | `body` | `DataId` of this resource's parsed body | `Rez/Core/Model.h` |
-| `syms: SymArena` | Lazy dependency graph nodes | `Rez/Core/Model.h` |
-| `Sym` | `{state, value, Computation, loc}` | `Rez/Core/Model.h` |
-| `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CDeclaredWidth, CHoleSize>` | `Rez/Core/Model.h` |
+| `syms: SymArena` | Value cells: state, value, incidence-list head | `Rez/Core/Model.h` |
+| `Sym` | `{state, value, incidences, loc}` | `Rez/Core/Model.h` |
+| `equations: EquationArena` | Immutable relations over syms | `Rez/Core/Model.h` |
+| `Equation` | `{operands IdList<SymTag>, EquationData, loc}`; `operands[0]` is the conventional output | `Rez/Core/Model.h` |
+| `EquationData` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CDeclaredWidth>` | `Rez/Core/Model.h` |
+| `incidences: IncidenceArena` | Per-sym singly linked lists of equations | `Rez/Core/Model.h` |
+| `operands: IdArena<SymTag>` | The operand runs the equations index | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
 | `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
 | `Node` | `{size SymId, start SymId, end SymId, parent, children range, payload}` | `Rez/Core/Model.h` |
@@ -103,13 +107,13 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
 
-Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a chain of `Computation` nodes with explicit `SymId` dependencies. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved.
+Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Structural equations (start, end, sequence size) are created by `buildStructuralEquations` (`Rez/Core/GraphBuild.cc`), because their operand lists need the final child lists.
 
 ### Layout tree node kinds
 
 `Sequence`, `IntField`, `StringField`, `Label`, `Fill`, `Align`, `ArrayElementsHole`, `SwitchHole` — `Rez/Core/Model.h`.
 
-`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes. The two hole payloads are DeRez-only; each stores a `FieldId` and nothing else.
+`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes. The two hole payloads are DeRez-only; each stores a `FieldId` and nothing else, and a hole's size symbol has no equation until the hole is replaced.
 
 ### Algorithms
 
@@ -118,10 +122,11 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 | `LayoutBuilder` | Schema × data → layout; registers labels/counts; records expressions for lowering | `Rez/Core/Compile.cc` |
 | `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()` | `Rez/Core/Journal.{h,cc}` |
 | `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/Compile.cc` |
-| `GraphEvaluator` | Forces syms, computes positions/sizes, prepares strings; `CPeek` via `BitSource` | `Rez/Core/GraphEval.cc` |
+| `GraphEvaluator` | `force`, `tryEvaluate`, positions/sizes, string preparation; `CPeek` via `BitSource` | `Rez/Core/GraphEval.cc` |
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
 | `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Bits.cc` |
-| `lowerExpr` | Turns each `Expr` occurrence into a `Computation` chain | `Rez/Core/Expr.cc` |
+| `lowerExpr` | Turns each `Expr` occurrence into an equation | `Rez/Core/Expr.cc` |
+| `buildStructuralEquations` | Start/end/sequence-size equations for a finished tree | `Rez/Core/GraphBuild.cc` |
 | `compileResource` | Creates `ResourceInstance`, builds, lowers, checks, emits | `Rez/Core/Compile.{h,cc}` |
 | `RezWorld` | Owns `Program` + parser builder stacks; turns parsed resources into `Resource`s | `Rez/RezWorld.{h,cc}` |
 
@@ -129,8 +134,8 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
-3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds` and then lowers the recorded expressions into the symbol graph. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez will.
+3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez will.
 4. `Materializer` forces `rootSize`, checks array counts and the 16 MB limit, then emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 
-The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/Compile.cc` (`LayoutBuilder::instantiate*`, `Materializer::emitNode`) together with `Rez/Core/Expr.cc` (`lowerExpr`) and `Rez/Core/GraphEval.cc` (`GraphEvaluator::compute`).
+The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/Compile.cc` (`LayoutBuilder::instantiate*`, `Materializer::emitNode`) together with `Rez/Core/Expr.cc` (`lowerExpr`), `Rez/Core/GraphBuild.cc` (`buildStructuralEquations`) and `Rez/Core/GraphEval.cc` (`GraphEvaluator::tryEvaluate`).

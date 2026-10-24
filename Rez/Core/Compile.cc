@@ -2,6 +2,7 @@
 
 #include "Core/Bits.h"
 #include "Core/Expr.h"
+#include "Core/GraphBuild.h"
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
 #include "Core/Model.h"
@@ -115,7 +116,7 @@ public:
     NodeId build(const TypeDefinition& type, DataId body);
 
 private:
-    SymId addSym(Computation comp, yy::location loc);
+    SymId bareSym(yy::location loc);
     SymId constantInt(std::int32_t v, yy::location loc);
     ScopeId makeScope(FieldId field, yy::location loc);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
@@ -154,24 +155,26 @@ NodeId LayoutBuilder::build(const TypeDefinition& type, DataId body)
                                                    : tokens.front().item.loc);
     inst.root = root;
 
-    // Pass 2 (lowering): every label and count now exists, so each recorded
-    // expression can become a Computation chain with explicit dependencies.
+    // Pass 2 (equations): structural equations need the final child lists.
+    buildStructuralEquations(inst, journal);
+
+    // Pass 3 (lowering): every label and count now exists, so each recorded
+    // expression can become an equation with explicit operands.
     lowerExpressions(inst, journal, pending);
 
     return root;
 }
 
-SymId LayoutBuilder::addSym(Computation comp, yy::location loc)
+SymId LayoutBuilder::bareSym(yy::location loc)
 {
     Sym s;
-    s.comp = std::move(comp);
     s.loc = std::move(loc);
     return journal.addSym(std::move(s));
 }
 
 SymId LayoutBuilder::constantInt(std::int32_t v, yy::location loc)
 {
-    return addSym(CConstant{Value{v}}, std::move(loc));
+    return addConstantSym(journal, Value{v}, std::move(loc));
 }
 
 ScopeId LayoutBuilder::makeScope(FieldId field, yy::location loc)
@@ -188,9 +191,9 @@ SymId LayoutBuilder::pendingSym(ExprId expr, ScopeId scope, yy::location loc)
     if(!expr.valid())
         return noSym;
 
-    // The placeholder is replaced by the lowering pass before anything is
-    // forced, so its value is never observed.
-    SymId target = addSym(CConstant{Value{0}}, std::move(loc));
+    // The placeholder is filled by the lowering pass before anything is
+    // forced, so its value is never observed. It has no equation yet.
+    SymId target = bareSym(std::move(loc));
     pending.push_back(PendingExpr{target, expr, scope});
     return target;
 }
@@ -199,7 +202,7 @@ NodeId LayoutBuilder::addNode(Node node)
 {
     NodeId id = journal.addNode(std::move(node));
     Node updated = inst.nodes[id];
-    updated.start = addSym(CStart{id}, updated.loc);
+    updated.start = bareSym(updated.loc);
     journal.setNode(id, std::move(updated));
     return id;
 }
@@ -221,7 +224,7 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
     }
 
     Node updated = inst.nodes[id];
-    updated.size = addSym(CSum{id}, loc);
+    updated.size = bareSym(loc);
     journal.setNode(id, std::move(updated));
     return id;
 }
@@ -293,9 +296,11 @@ NodeId LayoutBuilder::instantiateField(FieldId fieldId, Cursor& cur, bool elemen
         NodeId id = addNode(std::move(node));
         Node updated = inst.nodes[id];
         if(f->align)
-            updated.size = addSym(CAlignSize{id, unitBits}, f->loc);
+            updated.size = addEquationSym(journal, CAlignSize{unitBits},
+                                          {updated.start}, f->loc);
         else
-            updated.size = addSym(CFillSize{unitBits, count}, f->loc);
+            updated.size = addEquationSym(journal, CFillSize{unitBits},
+                                          {count}, f->loc);
         journal.setNode(id, std::move(updated));
         return id;
     }
@@ -348,13 +353,22 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId, const SimpleField&
             if(width.valid())
                 declared = f.type == SimpleType::Char
                                ? width
-                               : addSym(CDeclaredWidth{width}, f.loc);
+                               : addEquationSym(journal, CDeclaredWidth{},
+                                                {width}, f.loc);
 
             Node node{StringFieldData{f.type, f.attrs, value, declared}};
             node.loc = f.loc;
             NodeId id = addNode(std::move(node));
             Node updated = inst.nodes[id];
-            updated.size = addSym(CStringSize{id}, f.loc);
+            std::vector<SymId> sizeOperands;
+            if(value.valid())
+            {
+                sizeOperands.push_back(value);
+                if(declared.valid())
+                    sizeOperands.push_back(declared);
+            }
+            updated.size = addEquationSym(journal, CStringSize{id},
+                                          std::move(sizeOperands), f.loc);
             journal.setNode(id, std::move(updated));
             return id;
         }
