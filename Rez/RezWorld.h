@@ -22,8 +22,8 @@ class RezWorld
     Resources resources;
 
     // Parser build state. Field lists and switch cases are collected into
-    // temporary vectors; on close, their direct child IDs are copied into
-    // Program::fieldChildren and represented by a FieldRange.
+    // temporary vectors; on close, their direct child IDs are appended to
+    // Program::fieldChildren as one IdList.
     std::vector<std::vector<FieldId>> fieldLists;
     std::vector<TypeSpec> typeSpecs;
 
@@ -80,7 +80,7 @@ public:
     void beginFieldList();
     void addFieldToCurrent(FieldId field);
     void addLabelToCurrent(const std::string& name, yy::location loc);
-    FieldRange endFieldList();
+    IdList<FieldTag> endFieldList();
 
     FieldId addSimpleField(std::shared_ptr<SimpleField> field,
                                 yy::location loc);

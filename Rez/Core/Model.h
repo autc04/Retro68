@@ -39,16 +39,6 @@ constexpr std::uint8_t AttrUnsigned = 1u << 2;
 constexpr std::uint8_t AttrLiteral  = 1u << 3;
 constexpr std::uint8_t AttrBinary   = 1u << 4;
 
-// A range into Program::fieldChildren. A range is not an ID, and it cannot be
-// indexed without the owning Program.
-struct FieldRange
-{
-    std::uint32_t first = 0;
-    std::uint32_t count = 0;
-
-    bool empty() const { return count == 0; }
-};
-
 struct SimpleField
 {
     SimpleType type = SimpleType::Integer;
@@ -74,14 +64,14 @@ struct ArrayField
     std::string name;                 // empty if anonymous
     ExprId count = noExpr;            // consistency constraint
     bool wide = false;
-    FieldRange fields;                // element schema
+    IdList<FieldTag> fields;          // element schema
     yy::location loc;
 };
 
 struct SwitchCase
 {
     std::string name;
-    FieldRange fields;
+    IdList<FieldTag> fields;
     yy::location loc;
 };
 
@@ -347,9 +337,8 @@ struct Node
 
     NodeId parent = noNode;           // noNode for the root
 
-    // Children are IDs stored contiguously in ResourceInstance::childIds.
-    std::uint32_t childFirst = 0;
-    std::uint32_t childCount = 0;
+    // This node's run in ResourceInstance::childIds.
+    IdList<NodeTag> children;
 
     yy::location loc;
     NodePayload payload;
@@ -397,7 +386,7 @@ using NodeArena = Arena<NodeTag, Node>;
 
 struct TypeDefinition
 {
-    FieldRange fields;
+    IdList<FieldTag> fields;
 };
 
 // Everything produced by parsing: type definitions and the AST for schema and
@@ -406,14 +395,14 @@ struct Program
 {
     ExprArena exprs;
     FieldArena fields;
-    std::vector<FieldId> fieldChildren;
+    IdArena<FieldTag> fieldChildren;  // one run per field list
     DataArena data;
     std::map<TypeSpec, TypeDefinition> types;
 
-    FieldId fieldAt(FieldRange range, std::uint32_t i) const
+    FieldId fieldAt(IdList<FieldTag> range, std::uint32_t i) const
     {
-        assert(range.first + i < fieldChildren.size());
-        return fieldChildren[range.first + i];
+        assert(i < range.count);
+        return fieldChildren[range[i]];
     }
 
     const Field& field(FieldId id) const { return fields[id]; }
@@ -429,7 +418,7 @@ struct ResourceInstance
     SymArena syms;
     ScopeArena scopes;
     NodeArena nodes;
-    std::vector<NodeId> childIds;
+    IdArena<NodeTag> childIds;        // one run per parent
 
     NodeId root = noNode;
     SymId rootSize = noSym;
@@ -452,20 +441,19 @@ struct ResourceInstance
     const Expr& expr(ExprId id) const { return program->exprs[id]; }
     const Field& field(FieldId id) const { return program->fields[id]; }
     const DataCompound& data(DataId id) const { return program->data[id]; }
-    FieldId fieldAt(FieldRange range, std::uint32_t i) const
+    FieldId fieldAt(IdList<FieldTag> range, std::uint32_t i) const
     {
         return program->fieldAt(range, i);
     }
 
     NodeId child(NodeId parent, std::uint32_t i) const
     {
-        const Node& p = nodes[parent];
-        return childIds[p.childFirst + i];
+        return childIds[nodes[parent].children[i]];
     }
 
     std::uint32_t childCount(NodeId parent) const
     {
-        return nodes[parent].childCount;
+        return nodes[parent].children.count;
     }
 };
 

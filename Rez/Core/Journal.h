@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <variant>
 #include <vector>
 
@@ -30,7 +31,8 @@ public:
     SymId addSym(Sym sym);
     NodeId addNode(Node node);
     ScopeId addScope(Scope scope);
-    void addChildId(NodeId id);
+    // Appends a completed child list; one allocation entry covers the run.
+    IdList<NodeTag> addChildIds(std::span<const NodeId> ids);
     void addArrayConstraint(ResourceInstance::ArrayConstraint constraint);
 
     // Single-shot changes to existing objects.

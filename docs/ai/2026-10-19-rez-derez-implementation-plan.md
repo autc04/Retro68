@@ -53,7 +53,7 @@ Status values:
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
 | Current plan Step 5: lower expressions into the symbol graph | Done | No AST evaluator; expressions lower into the graph |
 | Current plan Step 6: layout-first DeRez driver | Done | Fixed-size straight-line through the layout tree; no search |
-| Current plan Step 6b: id-list arenas | Planned | `IdArena`/`IdList` replace `FieldRange` and raw child ranges |
+| Current plan Step 6b: id-list arenas | Done | `IdArena`/`IdList` replace `FieldRange` and raw child ranges |
 | Current plan Step 7: syms as values, equations as objects | Planned | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
@@ -1025,7 +1025,7 @@ once search and symbolic indices arrive. Do not treat them as settled:
 - The "fixed-size, align-free" restriction on back moves is a Step 6 scope
   limit, not an architectural constraint.
 
-### Step 6b: id-list arenas (planned)
+### Step 6b: id-list arenas (done)
 
 #### Goal
 
@@ -1064,6 +1064,14 @@ template<class Tag> using IdList  = Range<Id<IdArenaTag<Tag>>>;
 
 - All 11 host tests pass.
 - Decoded and compiled bytes are unchanged by construction.
+
+#### As built
+
+`Arena::addRange` returns the run, and `Journal::addChildIds` records one
+allocation for a whole child list, so `addChildId` disappeared. `Node` stores
+`IdList<NodeTag> children` instead of `childFirst`/`childCount`, and `Program`
+and `ResourceInstance` hold `IdArena<FieldTag>` and `IdArena<NodeTag>`. The
+journal's `ChildIds` entry now undoes with `truncate`. All 11 host tests pass.
 
 ### Step 7: syms as values, equations as objects (planned)
 

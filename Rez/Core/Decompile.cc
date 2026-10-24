@@ -77,7 +77,7 @@ private:
     NodeId addNode(Node node);
     NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc);
     yy::location fieldLoc(FieldId field) const;
-    NodeId instantiateFields(const FieldRange& fields, yy::location loc);
+    NodeId instantiateFields(IdList<FieldTag> fields, yy::location loc);
     NodeId instantiateField(FieldId fieldId);
     NodeId instantiateSimpleField(FieldId fieldId, const SimpleField& f);
     NodeId instantiateCompoundField(FieldId fieldId, const SimpleField& f);
@@ -154,10 +154,7 @@ NodeId LayoutInstantiator::makeSequence(const std::vector<NodeId>& children,
 {
     Node node{SequenceData{}};
     node.loc = loc;
-    node.childFirst = static_cast<std::uint32_t>(inst.childIds.size());
-    node.childCount = static_cast<std::uint32_t>(children.size());
-    for(NodeId child : children)
-        journal.addChildId(child);
+    node.children = journal.addChildIds(children);
 
     NodeId id = addNode(std::move(node));
 
@@ -179,7 +176,7 @@ yy::location LayoutInstantiator::fieldLoc(FieldId field) const
     return std::visit([](const auto& f) { return f.loc; }, program.field(field));
 }
 
-NodeId LayoutInstantiator::instantiateFields(const FieldRange& fields,
+NodeId LayoutInstantiator::instantiateFields(IdList<FieldTag> fields,
                                              yy::location loc)
 {
     std::vector<NodeId> children;
@@ -404,7 +401,7 @@ private:
     void addValueItem(DataCompound& compound, ExprId expr, yy::location loc);
     void addCompoundItem(DataCompound& compound, DataId data,
                          yy::location loc);
-    bool decodeFields(const FieldRange& fields, NodeId parent,
+    bool decodeFields(IdList<FieldTag> fields, NodeId parent,
                       DataCompound& compound);
     bool decodeSimple(const SimpleField& field, NodeId node,
                       const Scope& scope, DataCompound& compound);
@@ -533,7 +530,7 @@ void LayoutDecoder::addCompoundItem(DataCompound& compound, DataId data,
     compound.tokens.push_back(std::move(token));
 }
 
-bool LayoutDecoder::decodeFields(const FieldRange& fields, NodeId parent,
+bool LayoutDecoder::decodeFields(IdList<FieldTag> fields, NodeId parent,
                                  DataCompound& compound)
 {
     if(inst.childCount(parent) != fields.count)

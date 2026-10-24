@@ -41,11 +41,11 @@ ScopeId Journal::addScope(Scope scope)
     return inst.scopes.add(std::move(scope));
 }
 
-void Journal::addChildId(NodeId id)
+IdList<NodeTag> Journal::addChildIds(std::span<const NodeId> ids)
 {
     entries.push_back(Allocation{Allocation::Kind::ChildIds,
-                                 static_cast<std::uint32_t>(inst.childIds.size())});
-    inst.childIds.push_back(id);
+                                 inst.childIds.size()});
+    return inst.childIds.addRange(ids);
 }
 
 void Journal::addArrayConstraint(ResourceInstance::ArrayConstraint constraint)
@@ -114,7 +114,7 @@ void Journal::undo(const Entry& entry)
                         inst.scopes.truncate(e.size);
                         break;
                     case Allocation::Kind::ChildIds:
-                        inst.childIds.resize(e.size);
+                        inst.childIds.truncate(e.size);
                         break;
                     case Allocation::Kind::ArrayConstraints:
                         inst.arrayConstraints.resize(e.size);

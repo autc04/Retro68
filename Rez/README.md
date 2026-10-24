@@ -20,7 +20,7 @@ All core types are in the global namespace, like the older front-end types
 | Conceptual name | Concrete representation | What it is |
 |---|---|---|
 | **Parsed program** | `Program` | Everything produced by parsing, shared by all resources: schema AST, expression AST, data tree and type map. Owned by `RezWorld`. |
-| **Schema AST** | `Program::fields`, `Program::fieldChildren`, `Program::types`, `TypeDefinition`, `FieldRange`, `FieldId` | The parsed `type` declarations. `Field` is a variant of `SimpleField`, `ArrayField`, `SwitchField`, `LabelField`, `FillField`. `FieldRange` selects one list's direct children from `fieldChildren`. Immutable after parsing. |
+| **Schema AST** | `Program::fields`, `Program::fieldChildren`, `Program::types`, `TypeDefinition`, `IdList<FieldTag>`, `FieldId` | The parsed `type` declarations. `Field` is a variant of `SimpleField`, `ArrayField`, `SwitchField`, `LabelField`, `FillField`. An `IdList<FieldTag>` is one field list, stored as a run in `Program::fieldChildren`. Immutable after parsing. |
 | **Expression AST** | `Program::exprs`, `Expr`, `ExprId` | The parsed expressions from **both** type definitions and resource bodies. Stored in one flat arena; `Expr::args` are `ExprId`s. |
 | **Data tree** | `Program::data`, `DataCompound`, `DataToken`, `DataItem`, `DataId` | The parsed resource body: nested `{...}` compounds, `Case` items, expressions, and the comma/semicolon tokens between them. This is the **input** data tree. It is not the layout tree. |
 | **Layout tree** (also called **instance tree**) | `ResourceInstance::nodes`, `Node`, `NodeId`, `ResourceInstance::childIds` | The instantiated output structure: sequences, fields, arrays, switches, labels, fill/align. Built from the schema AST × data tree. Each node has a symbolic size; positions are derived. This is what “layout” refers to. |
@@ -57,10 +57,11 @@ resource bytes
 | Type | Meaning | File |
 |---|---|---|
 | `Id<Tag>` | Typed, non-interconvertible handle (index) | `Rez/Core/Id.h` |
-| `Arena<Tag,T>` | Append-only storage; `add`/`reserve`/`set`/`truncate`/`operator[](Id)` | `Rez/Core/Id.h` |
+| `Arena<Tag,T>` | Append-only storage; `add`/`addRange`/`reserve`/`set`/`truncate`/`operator[](Id)` | `Rez/Core/Id.h` |
 | `ExprId`, `FieldId`, `DataId`, `SymId`, `NodeId`, `ScopeId` | Per-kind handles; `noExpr`, `noField`, … mean invalid | `Rez/Core/Value.h` |
-| `Range<IdT>` | Contiguous range of item IDs; **only used by a unit test now** — not for child lists | `Rez/Core/Id.h` |
-| `FieldRange` | `{first,count}` into `Program::fieldChildren` | `Rez/Core/Model.h` |
+| `Range<IdT>` | Contiguous range of IDs in one arena; never indexed without the arena | `Rez/Core/Id.h` |
+| `IdArena<Tag>` | `Arena<IdArenaTag<Tag>, Id<Tag>>` — an arena whose elements are IDs, i.e. storage for one kind of ID list | `Rez/Core/Id.h` |
+| `IdList<Tag>` | `Range<Id<IdArenaTag<Tag>>>` — one list in an `IdArena<Tag>`; a handle, not a container | `Rez/Core/Id.h` |
 
 ### Parsed input: `Program` (AST + data tree)
 
@@ -72,12 +73,12 @@ Owned by `RezWorld` (`Rez/RezWorld.h`), built by the parser (`Rez/RezParser.yy`)
 | `Expr` | Flat expression node: kind, args (`ExprId`), int/string payload, op | `Rez/Core/Value.h` |
 | `Program::fields: FieldArena` | Schema AST: all schema fields, any nesting | `Rez/Core/Model.h` |
 | `Field` | `variant<SimpleField, ArrayField, SwitchField, LabelField, FillField>` | `Rez/Core/Model.h` |
-| `Program::fieldChildren` | Direct field IDs, grouped per field list | `Rez/Core/Model.h` |
+| `Program::fieldChildren` | `IdArena<FieldTag>`: the field lists, one run per list | `Rez/Core/Model.h` |
 | `Program::data: DataArena` | Data tree: all parsed resource bodies | `Rez/Core/Model.h` |
 | `DataCompound` / `DataToken` | Token list (`Item`, `Comma`, `Semicolon`) preserving separators | `Rez/Core/Model.h` |
 | `DataItem` | `Expr`, `Compound`, or `Case` item in a body | `Rez/Core/Model.h` |
 | `Program::types` | Schema AST: `map<TypeSpec, TypeDefinition>` | `Rez/Core/Model.h` |
-| `TypeDefinition` | Just a `FieldRange` into `fieldChildren` | `Rez/Core/Model.h` |
+| `TypeDefinition` | Just an `IdList<FieldTag>` into `fieldChildren` | `Rez/Core/Model.h` |
 | `TypeSpec` | `(ResType, optional ID)` lookup key | `Rez/TypeSpec.h` |
 | `ResSpec` | Resource `(type, id, attrs, name)` | `Rez/ResSpec.h` |
 
@@ -94,8 +95,8 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `Computation` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CDeclaredWidth, CHoleSize>` | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
 | `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
-| `Node` | `{size SymId, start SymId, end SymId, parent, child range, payload}` | `Rez/Core/Model.h` |
-| `childIds` | Direct child `NodeId`s, grouped per parent | `Rez/Core/Model.h` |
+| `Node` | `{size SymId, start SymId, end SymId, parent, children range, payload}` | `Rez/Core/Model.h` |
+| `childIds` | `IdArena<NodeTag>`: direct child `NodeId`s, one run per parent | `Rez/Core/Model.h` |
 | `root`, `rootSize` | Root sequence and its size symbol | `Rez/Core/Model.h` |
 | `rootEnd` | `RootEnd` anchor symbol; set by the DeRez driver only | `Rez/Core/Model.h` |
 | `labels` | `(name, subscript path) → NodeId` position labels | `Rez/Core/Model.h` |

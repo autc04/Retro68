@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -57,6 +58,16 @@ public:
         IdType id{static_cast<typename IdType::Rep>(items_.size())};
         items_.push_back(std::move(value));
         return id;
+    }
+
+    // Append a whole list and return its run. The caller is responsible for
+    // journaling the returned range as one allocation.
+    Range<IdType> addRange(std::span<const T> values)
+    {
+        IdType first{static_cast<typename IdType::Rep>(items_.size())};
+        items_.insert(items_.end(), values.begin(), values.end());
+        return Range<IdType>{first,
+                             static_cast<std::uint32_t>(values.size())};
     }
 
     // Reserve a slot for two-phase construction (prefer building children
@@ -116,6 +127,13 @@ public:
 private:
     std::vector<T> items_;
 };
+
+// An arena whose elements are Ids, i.e. an id list. The tag names the list;
+// the element type names what the list holds. A list is appended in one
+// addRange call, so it is always one contiguous run, and IdList names that run.
+template<class Tag> struct IdArenaTag;
+template<class Tag> using IdArena = Arena<IdArenaTag<Tag>, Id<Tag>>;
+template<class Tag> using IdList  = Range<Id<IdArenaTag<Tag>>>;
 
 namespace std
 {

@@ -157,7 +157,7 @@ void RezWorld::beginType(TypeSpec spec)
 
 void RezWorld::endType(yy::location loc)
 {
-    FieldRange range = endFieldList();
+    IdList<FieldTag> range = endFieldList();
     TypeSpec spec = typeSpecs.back();
     typeSpecs.pop_back();
     program.types[spec] = TypeDefinition{range};
@@ -213,17 +213,11 @@ void RezWorld::addLabelToCurrent(const std::string& name, yy::location loc)
     addFieldToCurrent(addLabelField(name, std::move(loc)));
 }
 
-FieldRange RezWorld::endFieldList()
+IdList<FieldTag> RezWorld::endFieldList()
 {
     std::vector<FieldId> fields = std::move(fieldLists.back());
     fieldLists.pop_back();
-
-    FieldRange range;
-    range.first = static_cast<std::uint32_t>(program.fieldChildren.size());
-    range.count = static_cast<std::uint32_t>(fields.size());
-    program.fieldChildren.insert(program.fieldChildren.end(),
-                                 fields.begin(), fields.end());
-    return range;
+    return program.fieldChildren.addRange(fields);
 }
 
 FieldId RezWorld::addSimpleField(std::shared_ptr<SimpleField> field,
@@ -278,7 +272,7 @@ void RezWorld::beginArray(bool wide, std::string name, ExprId count,
 
 FieldId RezWorld::endArray(yy::location loc)
 {
-    FieldRange fields = endFieldList();
+    IdList<FieldTag> fields = endFieldList();
     ArrayBuilder builder = std::move(arrayBuilders.back());
     arrayBuilders.pop_back();
 
@@ -299,7 +293,7 @@ void RezWorld::beginCase()
 
 void RezWorld::endCase(const std::string& name, yy::location loc)
 {
-    FieldRange fields = endFieldList();
+    IdList<FieldTag> fields = endFieldList();
     switchBuilders.back().push_back(SwitchCase{name, fields, std::move(loc)});
 }
 

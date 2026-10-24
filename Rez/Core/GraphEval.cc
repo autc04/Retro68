@@ -160,7 +160,7 @@ Value GraphEvaluator::compute(SymId id)
             else if constexpr(std::is_same_v<T, CSum>)
             {
                 std::uint64_t total = 0;
-                std::uint32_t n = inst.nodes[c.node].childCount;
+                std::uint32_t n = inst.childCount(c.node);
                 for(std::uint32_t i = 0; i < n; ++i)
                     total += static_cast<std::uint32_t>(
                         forceInt(inst.nodes[inst.child(c.node, i)].size));
@@ -251,7 +251,7 @@ std::uint64_t GraphEvaluator::computeStart(NodeId node)
         return 0;
 
     std::uint64_t start = startOf(n.parent);
-    for(std::uint32_t i = 0; i < inst.nodes[n.parent].childCount; ++i)
+    for(std::uint32_t i = 0; i < inst.childCount(n.parent); ++i)
     {
         NodeId sibling = inst.child(n.parent, i);
         if(sibling == node)
@@ -279,7 +279,7 @@ std::uint64_t GraphEvaluator::computeEnd(NodeId node)
     const Node& parent = inst.nodes[n.parent];
     std::uint64_t suffix = 0;
     bool found = false;
-    for(std::uint32_t i = parent.childCount; i > 0; --i)
+    for(std::uint32_t i = parent.children.count; i > 0; --i)
     {
         NodeId sibling = inst.child(n.parent, i - 1);
         if(sibling == node)

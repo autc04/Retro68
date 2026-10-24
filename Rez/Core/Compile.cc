@@ -121,7 +121,7 @@ private:
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
     NodeId addNode(Node node);
     NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc);
-    NodeId instantiateFields(const FieldRange& fields, Cursor& cur,
+    NodeId instantiateFields(IdList<FieldTag> fields, Cursor& cur,
                              bool elementMode, bool checkExtra, yy::location loc);
     NodeId instantiateField(FieldId fieldId, Cursor& cur, bool elementMode);
     NodeId instantiateSimpleField(FieldId fieldId, const SimpleField& f,
@@ -130,7 +130,7 @@ private:
     std::vector<ExprId> compoundComponents(DataId compound, yy::location loc);
     NodeId instantiateCompoundField(FieldId fieldId, const SimpleField& f,
                                     ScopeId scope, const DataItem* item);
-    std::uint32_t countSlots(FieldRange fields) const;
+    std::uint32_t countSlots(IdList<FieldTag> fields) const;
     NodeId instantiateArray(FieldId fieldId, const ArrayField& f,
                             const DataItem& item);
     NodeId instantiateSwitch(FieldId, const SwitchField& f, const DataItem& item);
@@ -209,10 +209,7 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
 {
     Node node{SequenceData{}};
     node.loc = loc;
-    node.childFirst = static_cast<std::uint32_t>(inst.childIds.size());
-    node.childCount = static_cast<std::uint32_t>(children.size());
-    for(NodeId child : children)
-        journal.addChildId(child);
+    node.children = journal.addChildIds(children);
 
     NodeId id = addNode(std::move(node));
 
@@ -229,7 +226,7 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
     return id;
 }
 
-NodeId LayoutBuilder::instantiateFields(const FieldRange& fields, Cursor& cur,
+NodeId LayoutBuilder::instantiateFields(IdList<FieldTag> fields, Cursor& cur,
                                    bool elementMode, bool checkExtra,
                                    yy::location loc)
 {
@@ -457,7 +454,7 @@ NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId, const SimpleFiel
     return makeSequence(children, f.loc);
 }
 
-std::uint32_t LayoutBuilder::countSlots(FieldRange fields) const
+std::uint32_t LayoutBuilder::countSlots(IdList<FieldTag> fields) const
 {
     std::uint32_t n = 0;
     for(std::uint32_t i = 0; i < fields.count; ++i)
@@ -648,11 +645,11 @@ NodeId RezBitSource::findContaining(NodeId node, std::size_t pos,
                                     yy::location loc)
 {
     const Node& n = inst.nodes[node];
-    if(n.childCount == 0)
+    if(n.children.count == 0)
         return node;
 
     std::uint64_t start = eval->startOf(node);
-    for(std::uint32_t i = 0; i < n.childCount; ++i)
+    for(std::uint32_t i = 0; i < n.children.count; ++i)
     {
         NodeId child = inst.child(node, i);
         std::uint64_t cs = eval->startOf(child);
@@ -727,7 +724,7 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
         case NodeKind::Sequence:
         {
             std::size_t local = offset;
-            for(std::uint32_t i = 0; i < node.childCount; ++i)
+            for(std::uint32_t i = 0; i < node.children.count; ++i)
             {
                 NodeId child = inst.child(nodeId, i);
                 std::size_t childSize = eval->sizeOf(child);
@@ -847,7 +844,7 @@ void Materializer::emitNode(NodeId id)
     switch(nodeKind(node))
     {
         case NodeKind::Sequence:
-            for(std::uint32_t i = 0; i < node.childCount; ++i)
+            for(std::uint32_t i = 0; i < node.children.count; ++i)
                 emitNode(inst.child(id, i));
             break;
 
@@ -916,7 +913,7 @@ void Materializer::dumpNode(std::ostringstream& out, NodeId id, int depth)
         out << " start=? size=?";
     }
     out << "\n";
-    for(std::uint32_t i = 0; i < n.childCount; ++i)
+    for(std::uint32_t i = 0; i < n.children.count; ++i)
         dumpNode(out, inst.child(id, i), depth + 1);
 }
 

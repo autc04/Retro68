@@ -207,15 +207,9 @@ static NodeId testNode(ResourceInstance& inst, NodePayload payload)
 static void linkChildren(ResourceInstance& inst, NodeId parent,
                          const std::vector<NodeId>& children)
 {
-    inst.nodes[parent].childFirst =
-        static_cast<std::uint32_t>(inst.childIds.size());
-    inst.nodes[parent].childCount =
-        static_cast<std::uint32_t>(children.size());
+    inst.nodes[parent].children = inst.childIds.addRange(children);
     for(NodeId child : children)
-    {
         inst.nodes[child].parent = parent;
-        inst.childIds.push_back(child);
-    }
 }
 
 static void resolveSym(ResourceInstance& inst, SymId id, std::int32_t value)
@@ -425,7 +419,8 @@ BOOST_AUTO_TEST_CASE(rollbackTruncatesAllocations)
     journal.addNode(Node{SequenceData{}});
     Sym secondSym;
     journal.addSym(std::move(secondSym));
-    journal.addChildId(before);
+    std::vector<NodeId> children{before};
+    journal.addChildIds(children);
     BOOST_CHECK_EQUAL(inst.nodes.size(), 2u);
     BOOST_CHECK_EQUAL(inst.syms.size(), 2u);
     BOOST_CHECK_EQUAL(inst.childIds.size(), 1u);
@@ -455,7 +450,7 @@ BOOST_AUTO_TEST_CASE(rollbackRestoresObjectsAndTables)
     journal.setSym(sym, std::move(changed));
 
     Node changedNode = inst.nodes[node];
-    changedNode.childCount = 3;
+    changedNode.children.count = 3;
     journal.setNode(node, std::move(changedNode));
 
     journal.setLabel(key, node);
@@ -464,7 +459,7 @@ BOOST_AUTO_TEST_CASE(rollbackRestoresObjectsAndTables)
     journal.rollback();
 
     BOOST_CHECK(inst.syms[sym].state == SymState::Unknown);
-    BOOST_CHECK_EQUAL(inst.nodes[node].childCount, 0u);
+    BOOST_CHECK_EQUAL(inst.nodes[node].children.count, 0u);
     BOOST_CHECK(inst.labels.empty());
     BOOST_CHECK(inst.counts.empty());
 }
