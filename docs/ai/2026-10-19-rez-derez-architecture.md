@@ -804,9 +804,8 @@ A DeRez attempt owns:
 
 There is no separate decode position and no binding store: positions are
 symbols derived from the layout anchors, and decisions are recorded in the
-instance and the journal. The Step 3 direct decoder still uses its own
-`DeRezContext` (a bit reader plus a position); the layout-first driver replaces
-it.
+instance and the journal. The Step 3 direct decoder and its `DeRezContext` have
+been removed; the layout-first driver is the only DeRez path.
 
 ### General decode model
 
@@ -863,11 +862,12 @@ children and no count range. Its size is `CHoleSize`, which is unknown until
 the hole is removed.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
-appear only where an array or a switch has to be decided. An array with a known
-count needs no hole: all its elements are instantiated immediately, with
-symbolic sizes. The DeRez instantiator is separate from `LayoutBuilder`
-because there are no `DataToken`s; it reuses the lowering pass, `Scope`, and
-the label/count tables.
+appear only where an array or a switch has to be decided. Once element
+instantiation exists, an array with a known count needs no hole: all its
+elements can be instantiated immediately, with symbolic sizes. Step 6 always
+leaves a hole, because it has no moves and rejects arrays. The DeRez
+instantiator is separate from `LayoutBuilder` because there are no
+`DataToken`s; it reuses the lowering pass, `Scope`, and the label/count tables.
 
 Holes express uncertainty, not failure. When no holes remain, the layout is a
 complete, ordinary layout ready for sizing, emission, and printing. Nothing is
@@ -999,9 +999,8 @@ scheduled, adds immediate checks to prune the search tree:
 Those early checks are an optimization, not a second source of truth; the
 final render/compile comparison remains authoritative.
 
-The Step 3 decoder is a direct left-to-right path for fixed-size schemas; the
-layout-first Step 6 driver replaces it. The partial-layout machinery reuses
-the same lowering pass, `Sym` graph, and round-trip oracle.
+The layout-first Step 6 driver has replaced the direct Step 3 decoder. It
+reuses the same lowering pass, `Sym` graph, and round-trip oracle.
 
 ### Decode rules
 
@@ -1029,8 +1028,9 @@ cursor-based left-to-right decoder.
 - **`label`**: the label's position is its node's derived position; record it
   under the current subscript path.
 - **`array`**:
-  - declared count: if the count is evaluable at instantiation, instantiate all
-    elements; otherwise leave an `ArrayElementsHole`;
+  - declared count: once element instantiation exists, instantiate all elements
+    if the count is evaluable; otherwise leave an `ArrayElementsHole`. Step 6
+    always leaves the hole;
   - named count recovered from an equation: binds it (future solver);
   - open-ended: leave a hole and let the search instantiate elements from the
     front or the back, with a continuation check;
@@ -1463,8 +1463,9 @@ Shared core and tools:
 - `Rez/DeRez.cc` — DeRez CLI, typed output, and data fallback.
 - `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
   printer (shared with Rizz).
-- `Rez/Core/Decompile.{h,cc}` — `DeRezContext`, decoder infrastructure, and
-  the compile-based round-trip oracle.
+- `Rez/Core/Decompile.{h,cc}` — the layout-first DeRez driver
+  (`LayoutInstantiator`, `LayoutDecoder`) and the compile-based round-trip
+  oracle.
 - `Rez/CMakeLists.txt` — `RezLib`, `Rez`, `DeRez` (and, planned, `Rizz`).
 - `ResourceFiles/*` — resource file I/O.
 - `Rez/Test/*` — unit, round-trip, symbolic regression, and issue tests.

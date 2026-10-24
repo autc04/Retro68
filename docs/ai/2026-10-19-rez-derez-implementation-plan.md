@@ -52,7 +52,7 @@ Status values:
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
 | Current plan Step 5: lower expressions into the symbol graph | Done | No AST evaluator; expressions lower into the graph |
-| Current plan Step 6: layout-first DeRez driver | Next | Fixed-size straight-line through the layout tree; no search |
+| Current plan Step 6: layout-first DeRez driver | Done | Fixed-size straight-line through the layout tree; no search |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -923,7 +923,7 @@ cannot compile while half the removal is in place.
   `Samples/SharedLibrary/library.r`, and
   `LaunchAPPL/Server/LauncherIcon.r` still compile.
 
-### Step 6: layout-first DeRez driver (current phase)
+### Step 6: layout-first DeRez driver (done)
 
 #### Goal
 
@@ -972,11 +972,29 @@ resource is not accepted and falls back to `data`.
 #### Validation
 
 - The existing 11 host tests stay green.
-- `DeRezStep3`-style resources decode through the new driver.
-- A resource containing an array or switch creates holes and falls back to
-  `data`.
-- No per-kind gate: the only reason a construct is rejected is that the
-  data-tree attempt cannot complete.
+- `DeRezStep3` decodes `FIXD` through the layout driver and keeps `VARI` and
+  `ARRY` on the `data` fallback.
+- `RezDecompileTests` covers integer, char, constant, fill, alignment,
+  point/rect, named values, sign extension, bitstring, string rejection, array
+  rejection, trailing bytes, and the round-trip mismatch.
+- No per-kind gate: construct rejection comes from the data-tree attempt, not
+  from an allowlist.
+
+#### As built
+
+- `Rez/Core/Decompile.cc` contains `LayoutInstantiator` (schema-only tree walk,
+  reusing `lowerExpressions`, `Scope`, and the label table) and
+  `LayoutDecoder` (schema + layout walk reading at derived starts).
+- Every node gets `start` and `end` symbols; `rootEnd` is set. `CEnd` is still
+  not forced by the decoder.
+- Arrays and switches become `ArrayElementsHole`/`SwitchHole` nodes; the
+  data-tree attempt rejects them with a message naming the construct.
+- DeRez strings with no value symbol report `UnknownValue` from
+  `prepareString`; fixed-width `string[n]` and `char` are read directly from
+  the blob.
+- `Decompile.h` no longer exposes `DeRezContext`; the journal is used for every
+  instantiator and evaluator mutation, without checkpoints.
+- All 11 host tests pass.
 
 #### Assumptions to revisit
 
@@ -1278,6 +1296,20 @@ placeholder symbols.
 New `JournalSuite` tests cover allocation truncation, object and table
 restoration (including label overwrites), and nested checkpoints. All 11 host
 tests pass.
+
+### 2026-10-24: Step 6 implemented
+
+The direct Step 3 decoder was replaced by the layout-first driver in
+`Rez/Core/Decompile.cc`: `LayoutInstantiator` builds the schema-only layout
+(arrays/switches become holes, `rootEnd` is set, `CEnd` is created) and
+`LayoutDecoder` walks schema and layout in parallel, reading at derived starts
+and forcing on demand. `DeRezContext` was removed from `Decompile.h`.
+`GraphEvaluator::prepareString` now raises `UnknownValue` when a DeRez string
+has no value symbol.
+
+Divergences: arrays are always holed in this phase, even with a declared
+count, because there are no moves; constant-field verification remains deferred
+to the round-trip check; `CEnd` is not forced. All 11 host tests pass.
 
 ## Decisions and constraints
 

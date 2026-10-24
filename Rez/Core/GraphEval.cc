@@ -348,6 +348,8 @@ std::string GraphEvaluator::prepareString(NodeId nodeId)
 {
     const Node& node = inst.nodes[nodeId];
     const StringFieldData& data = stringData(node);
+    if(!data.value.valid())
+        unknown("string value is not available", node.loc);
     std::string str = toString(force(data.value), node.loc);
 
     int declared = -1;
