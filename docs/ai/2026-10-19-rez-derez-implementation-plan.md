@@ -52,7 +52,8 @@ Status values:
 | Current plan Step 3: special-case decoder | Done | Fixed-size typed decoding; `data` fallback |
 | Current plan Step 4: shared expression evaluator | Done | One evaluator for Rez and DeRez |
 | Current plan Step 5: lower expressions into the symbol graph | Done | No AST evaluator; expressions lower into the graph |
-| General typed DeRez beyond Step 3 | Unplanned | Needs a future general design |
+| Current plan Step 6: layout-first DeRez driver | Next | Fixed-size straight-line through the layout tree; no search |
+| General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
 ## Milestone 0: data-only DeRez (as built)
@@ -922,6 +923,88 @@ cannot compile while half the removal is in place.
   `Samples/SharedLibrary/library.r`, and
   `LaunchAPPL/Server/LauncherIcon.r` still compile.
 
+### Step 6: layout-first DeRez driver (current phase)
+
+#### Goal
+
+Replace the direct Step 3 decoder with the layout-first driver, and get the
+fixed-size straight-line subset working through it. The driver must be shaped
+for the later search phase, but this phase implements no search.
+
+#### Shape
+
+For each resource:
+
+1. **Instantiate** the type schema into a `ResourceInstance` layout tree.
+   Arrays and switches create `ArrayElementsHole`/`SwitchHole` children.
+   `rootEnd` is set and `end` symbols are created; end-derived positions are
+   not required by this phase.
+2. **Attempt to build the data tree** from the layout, the forced symbols, and
+   the resource bytes, forcing on demand.
+3. **Output and verify** by the round-trip recompile.
+
+There is no separate forcing stage and no search/backtracking yet. A hole, an
+`UnknownValue`, or an `EvalError` during the data-tree attempt means the
+resource is not accepted and falls back to `data`.
+
+#### In scope
+
+- A schema-only DeRez instantiator, separate from `LayoutBuilder`, reusing
+  `lowerExpressions`, `Scope`, and the label/count tables.
+- Holes for arrays and switches, created but never resolved in this phase.
+- No feature gates: every field gets a node and its size symbol. Constructs
+  that remain unknown simply fail at the data-tree attempt; there is no
+  per-kind allowlist.
+- Data-tree construction from the layout plus the blob, and the final
+  recompile/byte check.
+- The journal already records every mutation; this phase takes no checkpoints.
+
+#### Out of scope
+
+- Moves, search, backtracking, and the backtracking limit.
+- Equation solving beyond what is needed to compute start positions.
+- Symbolic `Scope` indices and array elements that are not instantiated.
+- A separate forcing/propagation stage.
+- The design of the data-tree/verification/forcing overlap.
+- Constant verification before the final check.
+- End-derived positions (`CEnd` exists but is not exercised).
+
+#### Validation
+
+- The existing 11 host tests stay green.
+- `DeRezStep3`-style resources decode through the new driver.
+- A resource containing an array or switch creates holes and falls back to
+  `data`.
+- No per-kind gate: the only reason a construct is rejected is that the
+  data-tree attempt cannot complete.
+
+#### Assumptions to revisit
+
+These are not contradictions, but they rest on assumptions that may not hold
+once search and symbolic indices arrive. Do not treat them as settled:
+
+- "Decoding is incremental" means values may be symbolic, not that structure is
+  discovered with a cursor.
+- "Both `RootStart` and `RootEnd` are known" is true, but end-derived positions
+  are not exercised in this phase; do not assume the two-anchor invariant has
+  been validated.
+- "The first implementation deliberately relies only on the final
+  render/compile comparison" was written before the data-tree attempt became
+  the acceptor. The future forcing/propagation split may move checks again.
+- `Scope` holds concrete `int32_t` subscripts. Back-decoded elements need
+  symbolic indices, and `$$ArrayIndex` currently lowers to a constant from the
+  scope; both need a generalization.
+- "Memoization on (schema node, bit position)" is not implemented and the
+  journal provides no memo table. Treat it as an open search-design question.
+- "Anchored reads" and "a label whose index is not yet known is kept pending"
+  have no implementation yet. Symbolic label keys need a home before
+  back-decoded elements can carry labels.
+- The data-tree/verification/forcing overlap, the move-safety classification,
+  and the `Normalize` move (detecting zero remaining elements without a stored
+  count) are explicitly undesigned.
+- The "fixed-size, align-free" restriction on back moves is a Step 6 scope
+  limit, not an architectural constraint.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -1235,9 +1318,10 @@ if they change.
     accepted.
 13. **Unsupported-feature summaries** are in the language notes. All are
     deferrable; none needs to be in the current plan.
-14. **DeRez equation-solving mechanism is postponed.** The intended starting
-    point is bounded trial/search, but the exact solver design waits until
-    typed DeRez beyond Step 3 is planned.
+14. **DeRez equation-solving mechanism is postponed.** Step 6 is planned but
+    only needs start-position derivation. The intended starting point is still
+    bounded trial/search, but the exact solver design waits until typed DeRez
+    beyond the fixed-size straight-line case is planned.
 15. **C++20** is the required standard. Done in `c4310bf8b4`.
 16. **Node representation**: a kind-specific payload `std::variant` inside
     the common `Node`, with the common layout header inlined into `Node`
@@ -1248,11 +1332,11 @@ if they change.
 
 ## Deferred and future work (unplanned)
 
-These are known gaps and future capabilities. They do not have detailed steps
-here. Each needs a design that fits the architecture; none should be added as
-a per-type workaround.
+### General typed DeRez beyond Step 6
 
-### General typed DeRez beyond Step 3
+Step 6 covers the fixed-size straight-line case through the layout-first
+driver. The items below remain unplanned and need a design that fits the
+architecture.
 
 - anchored reads and field positions derived from the resource end;
 - label-difference equation solving;

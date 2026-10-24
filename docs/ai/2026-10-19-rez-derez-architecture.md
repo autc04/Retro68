@@ -424,8 +424,8 @@ decode. Any other exception marks the symbol `Failed` permanently.
 
 Outcomes are therefore three-valued at the core boundary:
 
-- **unknown**: `UnknownValue` (including `CycleError`); the bindings do not
-  determine the value yet.
+- **unknown**: `UnknownValue` (including `CycleError`); the current state does
+  not determine the value yet.
 - **invalid**: `EvalError`; the value is definitely wrong.
 - **known**: a `Value`.
 
@@ -486,7 +486,7 @@ resolved at lowering time.
 Outcomes are three-valued:
 
 - **known**: a `Value`;
-- **unknown**: `UnknownValue`, meaning the current bindings do not determine
+- **unknown**: `UnknownValue`, meaning the current state does not determine
   the expression (including cycles);
 - **invalid**: `EvalError`, meaning the expression or its use is definitely
   wrong.
@@ -496,14 +496,14 @@ Consumers choose the unknown policy:
 - Rez: an unknown value in a required position is an error; `CycleError` is
   an `UnknownValue`.
 - DeRez: an unknown value means this decode attempt cannot proceed; the
-  decoder may try another binding or fall back to `data`.
+  decoder may try another decision or fall back to `data`.
 - Parse-time constant folding in `RezWorld` uses `literalInt` and treats
   any unknown as invalid.
 
 Search policy is separate. It decides which unknown structural quantities to
-bind (array counts, switch branches, `$$CountOf` equations), in what order, and
-when to backtrack or fall back. The graph only answers what a given set of
-bindings implies.
+decide (array counts, switch branches, `$$CountOf` equations), in what order,
+and when to backtrack or fall back. The graph only answers what the current
+state implies.
 
 `$$read` is lowered to a `CConstant` at instantiation time.
 `$$PackedSize` remains unsupported and reports `EvalError`.
@@ -606,7 +606,7 @@ child node standing where undecoded elements or a branch would go. It has no
 boundaries and no count range: its size is `CHoleSize`, so it makes its own
 size, its parent's size, and every following position unknown until it is
 removed. Its position, when needed, is derived like any other node's. The
-current fixed-size decoder never creates holes; the general decoder does.
+Step 6 DeRez instantiator creates holes; a Rez layout never contains any.
 
 Direct children are stored contiguously in `ResourceInstance::childIds`. A
 hole is a normal child node with a hole payload, not a missing child or a null
@@ -684,7 +684,9 @@ struct ResourceInstance {
 
 `Scope` holds the current field, the array subscript path, and array-name to
 index mappings. Labels and counts are keyed by name plus subscript path, so
-nested arrays with the same name do not collide.
+nested arrays with the same name do not collide. Subscripts are concrete
+`int32_t`; symbolic indices for back-decoded elements are a future
+generalization.
 
 In both a completed Rez layout and a partial DeRez layout the label map points
 at the zero-size `Label` node. Label keys always use concrete subscript paths;
@@ -696,7 +698,7 @@ until the index resolves (see "Labels during decoding").
 All mutations of a `ResourceInstance` go through `Journal`
 (`Rez/Core/Journal.h`): symbol allocation, symbol state and value changes, node
 allocation and field writes, scope allocation, child-list appends, label and
-count bindings, and array constraints. The journal is an undo log whose entries
+count entries, and array constraints. The journal is an undo log whose entries
 are a `std::variant`:
 
 - an **allocation** entry, recording the container and the size it had before
@@ -792,17 +794,19 @@ Unknown types or types that fail to parse fall back to `data`.
 
 ### Decode context
 
-```cpp
-struct DeRezContext {
-    BitReader reader;                 // whole resource
-    std::int64_t pos;                 // current bit position
-    Scopes scopes;                    // subscripts and array indices
-    std::map<LabelKey, std::int64_t> labels;
-    std::map<ArrayKey, std::optional<std::int64_t>> counts;
-    Diagnostics& diags;
-    Limits limits;
-};
-```
+A DeRez attempt owns:
+
+- the resource bytes, exposed through a `BitSource` for `CPeek`;
+- one `ResourceInstance` (layout tree, symbols, scopes, labels, counts);
+- one `Journal`, which records every mutation of that instance;
+- one `GraphEvaluator` over the instance;
+- driver limits and diagnostics.
+
+There is no separate decode position and no binding store: positions are
+symbols derived from the layout anchors, and decisions are recorded in the
+instance and the journal. The Step 3 direct decoder still uses its own
+`DeRezContext` (a bit reader plus a position); the layout-first driver replaces
+it.
 
 ### General decode model
 
@@ -810,16 +814,19 @@ Decoding is a constraint problem over the schema, the blob, and the anchors:
 
 - The blob provides observed field values and fixed content.
 - Schema constants and switch keys provide checks and case selection.
-- Labels are positions; a decoded field's position determines its label.
+- Labels are zero-size nodes placed at boundaries; their positions are derived
+  from the anchors.
 - `$$CountOf` and computed fields relate observed values to unknowns.
 - Both `RootStart` and `RootEnd` are known, so a region can be constrained
-  from either side.
+  from either side. The driver sets `rootEnd` and creates `end` symbols; the
+  current phase does not yet exercise end-derived positions.
 
 The architecture supports these general capabilities, whether or not they are
 implemented in a given milestone:
 
-1. **Left-to-right structural decoding** for schemas whose sizes and counts
-   are known from constants or earlier fields.
+1. **Straight-line decoding** for schemas whose sizes and counts are known
+   from constants or earlier fields. The layout is instantiated up front and
+   read sequentially.
 2. **Anchored reads** for fields whose position is determined by a known
    anchor even though the preceding region has unknown size.
 3. **Equation solving** over labels and array counts, including
@@ -827,8 +834,8 @@ implemented in a given milestone:
    by bounded search; multiple unknowns fall back to `data` unless a general
    solver handles them.
 4. **Bounded search** for open-ended arrays and ambiguous cuts, with
-   memoization on `(schema node, bit position)` and deterministic candidate
-   order.
+   deterministic candidate order. Memoization on `(schema node, bit position)`
+   is an open design question; the journal provides no memo table.
 5. **Verification**: every typed result is recompiled and compared with the
    input bytes.
 
@@ -838,10 +845,10 @@ part of the architecture.
 
 ### Partial layout and holes
 
-Decoding is incremental, but instantiation does not require knowing addresses:
-a field can be placed in the tree as soon as its schema position is known,
-with its size and position left symbolic. Only two structural unknowns remain,
-and therefore there are two hole payloads:
+Decoding is incremental in its values, not in its structure: instantiation
+does not require knowing addresses. A field can be placed in the tree as soon
+as its schema position is known, with its size and position left symbolic.
+Only two structural unknowns remain, and therefore there are two hole payloads:
 
 - **ArrayElementsHole** — an unknown number of repetitions of one element
   schema. It stores the `FieldId` of the `ArrayField`; the element schema, the
@@ -858,7 +865,9 @@ the hole is removed.
 Decoding starts by instantiating the type's field list as a sequence. Holes
 appear only where an array or a switch has to be decided. An array with a known
 count needs no hole: all its elements are instantiated immediately, with
-symbolic sizes.
+symbolic sizes. The DeRez instantiator is separate from `LayoutBuilder`
+because there are no `DataToken`s; it reuses the lowering pass, `Scope`, and
+the label/count tables.
 
 Holes express uncertainty, not failure. When no holes remain, the layout is a
 complete, ordinary layout ready for sizing, emission, and printing. Nothing is
@@ -867,37 +876,42 @@ every following position unknown.
 
 ### Moves
 
-A move is an atomic, pure rewrite of one hole. It either returns a new partial
-layout plus a binding delta, or fails and leaves the input unchanged. It never
-silently overwrites an existing binding; a conflicting bind fails the move.
+A move is an in-place, journaled edit of one hole. The caller takes a
+checkpoint, applies the move, and either continues the search or rolls back.
+Acceptance is decided by the data-tree attempt after the move sequence is
+complete; a move never silently overwrites existing information, and a conflict
+fails the move. There is no binding store and no binding delta: everything a
+move records is a journaled change to the layout, symbols, scopes, or
+label/count tables.
 
 1. **Instantiate an element at the front.** Decode the next element of an
    `ArrayElementsHole` and insert it immediately before the hole. The element
    and its labels get concrete indices. (Tentative for an open-ended hole: it
    assumes one more element.)
-2. **Instantiate an element at the back.** Decode one element ending at the
-   hole's right edge and insert it immediately after the hole, keeping source
-   order. Its index is `total - rightElements`, where `rightElements` is the
-   number already realized to its right; until the total is known, its index
-   and labels are symbolic. This iteration requires a fixed-size, align-free
-   element and an anchored array end (`CEnd`), so the element's start follows
-   from `CStartFromEnd`. Variable-size back decoding is out of scope.
-   (Tentative.)
+2. **Instantiate an element at the back.** Decode one element whose end is
+   anchored by the array's end and insert it immediately after the hole,
+   keeping source order. Its index is `total - rightElements`, where
+   `rightElements` is the number already realized to its right; until the total
+   is known, its index and labels are symbolic. This iteration requires a
+   fixed-size, align-free element and an anchored array end (`CEnd`), so the
+   element's start follows from `CStartFromEnd`. Variable-size back decoding is
+   out of scope. (Tentative.)
 3. **Decide the count and instantiate everything.** Replace an
    `ArrayElementsHole` with all remaining elements at once. This is the
-   preferred move when the count is known or has been bound. (Safe when the
-   bindings entail the count; tentative otherwise.)
+   preferred move when the count is known or has been decided. (Safe when the
+   state entails the count; tentative otherwise.)
 4. **Choose a switch branch.** Replace a `SwitchHole` with a sequence of the
    selected case's fields. Selection uses the decoded key when available and is
    verified by recompilation otherwise. (Safe when a decoded key selects
    exactly one case; tentative otherwise.)
-5. **Resolve a symbol.** Force a size, count, or position from the binding
-   store. A resolved count enables move 3; a resolved size enables a front or
-   back move or makes the enclosing size known. (Safe: it only propagates
-   values the bindings already determine.)
+5. **Resolve a symbol.** Force a size, count, or position. A resolved count
+   enables move 3; a resolved size enables a front or back move or makes the
+   enclosing size known. (Safe: it only propagates values the recorded state
+   already determines.)
 6. **Normalize.** Without consuming input: remove an array hole that the
-   bindings show has no remaining elements, remove a switch hole whose branch
-   is determined, and drop zero-size markers that are no longer needed. (Safe.)
+   recorded state shows has no remaining elements, remove a switch hole whose
+   branch is determined, and drop zero-size markers that are no longer needed.
+   (Safe.)
 
 At most one array hole exists per array, and it stays between the realized left
 and right groups; front and back moves therefore never consume the same
@@ -906,10 +920,10 @@ not stored: an open-ended array is explored by trying front moves and the
 decide/close move as competing branches, verified by the final comparison.
 
 Each move is either **safe** or **tentative** in a given state. A safe move is
-entailed by the current bindings: the field, element, or case is known to
-exist, or the rewrite is equivalence-preserving. It does not guess a size,
-count, case, or boundary. A tentative move selects one of several possible
-completions and must be verifiable and undoable.
+entailed by the current state: the field, element, or case is known to exist,
+or the rewrite is equivalence-preserving. It does not guess a size, count, or
+case. A tentative move selects one of several possible completions and must be
+verifiable and undoable through the journal.
 
 A search strategy should apply safe moves to a fixpoint before trying any
 tentative move, then apply the safe closure again after each tentative step.
@@ -920,11 +934,11 @@ nearest tentative branch. When two safe moves are symmetric alternatives (for
 example, peeling the last element from the left or the right), a deterministic
 priority picks one and the other is only revisited if that path fails.
 
-The search policy prefers the left/forward branch and uses right-shrink when a
-right anchor makes it necessary; it backtracks when a branch fails. The
-whole-resource `data` fallback is considered only after safe and tentative
-moves are exhausted. The evaluator answers only what a given set of bindings
-implies.
+The search policy prefers the left/forward branch and instantiates at the
+back when a right anchor makes it necessary; it backtracks when a branch
+fails. The whole-resource `data` fallback is considered only after safe and
+tentative moves are exhausted. The evaluator answers only what the current
+state implies.
 
 ### Labels during decoding
 
@@ -935,12 +949,13 @@ between two siblings, not either node.
   neighbours. Its position is the node's derived `start`, produced by the same
   `CStart`/`CSum` machinery as every other position; labels need no separate
   position identity.
-- A label adjacent to a hole can be placed immediately. The hole's edge is
-  `start(hole)` or `start(hole) + size(hole)`, so a zero-size `Label` sibling
-  at that edge has the same derived position.
-- Shrinking a hole preserves the `Label` nodes on the edge it moves. Labels in
-  the undecoded interior are not nodes yet; they are created when that
-  interior is decoded or split.
+- A label can be represented as a zero-size `Label` node immediately, including
+  at a hole edge. Whether its position is known depends on the anchors: the
+  hole's size is `CHoleSize`, so a right-edge position is known only when it is
+  derived from an end anchor.
+- Instantiating an element preserves the `Label` nodes on the edge it moves.
+  Labels in the undecoded interior are not nodes yet; they are created when
+  that interior is instantiated.
 - Instantiating an element at the back of an array is the hard case: the
   element index is `total - rightElements`, where `rightElements` is the number
   already realized to its right, and may be unknown. The `Label` nodes inside
@@ -959,11 +974,12 @@ between two siblings, not either node.
 
 ### Bindings and verification
 
-A decode state is a partial layout plus a binding store. Bindings include
-label positions, array counts, switch-case choices, and split points. A move
-may add bindings but must be consistent with existing ones; the non-negative
-remaining count is an invariant of every state. Backtracking restores an
-earlier state through the journal.
+A decode state is the journaled state of a `ResourceInstance`: the layout
+tree, symbols, scopes, and label/count tables. A move may add information but
+must be consistent with what is already recorded; a conflict fails the move and
+the caller rolls back. There is no binding store, no split-point table, and no
+remaining-count invariant, because element counts and boundaries are not
+stored. Backtracking restores an earlier state through the journal.
 
 Completeness is not success by itself. The authoritative check is rendering
 the completed tree and comparing the result with the input bytes. A mismatch
@@ -983,18 +999,22 @@ scheduled, adds immediate checks to prune the search tree:
 Those early checks are an optimization, not a second source of truth; the
 final render/compile comparison remains authoritative.
 
-The current Step 3/4 decoder is a direct left-to-right path for fixed-size
-schemas; it does not use holes. The partial-layout machinery is the target for
-general typed DeRez and reuses the same lowering pass, `Sym` graph, and
-round-trip oracle.
+The Step 3 decoder is a direct left-to-right path for fixed-size schemas; the
+layout-first Step 6 driver replaces it. The partial-layout machinery reuses
+the same lowering pass, `Sym` graph, and round-trip oracle.
 
 ### Decode rules
 
-- **Value-consuming simple field**: resolve width, read bits. Interpret
-  signed/unsigned according to the schema; match a named value or emit a
-  numeric literal in the declared radix. Advance.
-- **Constant/default field**: skip its width; optionally verify against the
-  observed bits. Emit nothing.
+These rules describe what each field contributes. They apply while the layout
+is instantiated and again when the data tree is attempted; they are not a
+cursor-based left-to-right decoder.
+
+- **Value-consuming simple field**: resolve width, read the bits at the
+  field's derived position. Interpret signed/unsigned according to the schema;
+  match a named value or emit a numeric literal in the declared radix. The next
+  field is its sibling in the layout.
+- **Constant/default field**: its width contributes to the layout; it emits
+  nothing. Verification against the observed bits is deferred.
 - **`key` field**: constant; used for switch selection.
 - **`char`**: read 8 bits; emit a one-character string or named string value.
 - **`pstring`/`wstring`**: read the length header and content; respect a
@@ -1006,26 +1026,36 @@ round-trip oracle.
 - **`hex string`**: emit `$"..."`.
 - **`point`/`rect`**: read 2/4 integers and emit a compound.
 - **`fill`/`align`**: skip the bits; emit nothing.
-- **`label`**: record the current position under the current subscript path.
+- **`label`**: the label's position is its node's derived position; record it
+  under the current subscript path.
 - **`array`**:
-  - declared count: evaluate/decode the count;
-  - named count recovered from an equation: bind it;
-  - open-ended: decode while a complete element fits, with bounded
-    backtracking and a continuation check;
-  - push/pop subscripts and set the current array index per element.
-- **`switch`**: locate the case's `key` field, read its bits, compare against
-  each case's constant, select the matching case. Nested switches recurse.
+  - declared count: if the count is evaluable at instantiation, instantiate all
+    elements; otherwise leave an `ArrayElementsHole`;
+  - named count recovered from an equation: binds it (future solver);
+  - open-ended: leave a hole and let the search instantiate elements from the
+    front or the back, with a continuation check;
+  - each instantiated element gets its scope with its index.
+- **`switch`**: the key is read at the case's derived position; selecting a
+  branch is a move that replaces the `SwitchHole` with that case's fields.
+  Nested switches recurse.
 
 ### Data tree and output
 
-The decoder builds a data tree using the same `DataItem`/`DataCompound` shapes
-as the parser. The tree can be:
+The final stage attempts to build a data tree from the layout, the forced
+symbols, and the resource bytes, using the same
+`DataItem`/`DataCompound` shapes as the parser. The tree can be:
 
 - rendered by the shared document/layout backend (Step 2a-i), and
 - passed to `compileResource` for byte comparison.
 
-If decoding fails, consumes the wrong number of bits, fails a constant/key
-check, or fails recompilation, DeRez emits a `data` statement instead.
+The attempt succeeds only if no holes remain and every position and value it
+needs is known; otherwise the resource falls back to `data`. How much of this
+walk becomes a separate forcing/propagation stage is still open; for now the
+attempt forces on demand.
+
+If the attempt fails for any reason — a hole, an unknown position or value, a
+constant/key mismatch, or a failed recompilation — DeRez emits a `data`
+statement instead.
 
 A `data` statement is the only representation for an arbitrary bit sequence
 that does not correspond to the schema. `$"..."` is a string/hex-string
