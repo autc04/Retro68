@@ -144,8 +144,8 @@ NodeId LayoutInstantiator::addNode(Node node)
 {
     NodeId id = journal.addNode(std::move(node));
     Node updated = inst.nodes[id];
-    updated.start = bareSym(updated.loc);
-    updated.end = bareSym(updated.loc);
+    if(!updated.start.valid())
+        updated.start = bareSym(updated.loc);
     journal.setNode(id, std::move(updated));
     return id;
 }
@@ -155,6 +155,10 @@ NodeId LayoutInstantiator::makeSequence(const std::vector<NodeId>& children,
 {
     Node node{SequenceData{}};
     node.loc = loc;
+    // A sequence shares its first child's start; addNode only allocates one
+    // for an empty sequence.
+    if(!children.empty())
+        node.start = inst.nodes[children.front()].start;
     node.children = journal.addChildIds(children);
 
     NodeId id = addNode(std::move(node));

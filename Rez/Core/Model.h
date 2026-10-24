@@ -168,24 +168,8 @@ struct CUnary
     UnOp op = UnOp::Neg;
 };
 
-// out = start(parent) + sum of the sizes of preceding siblings.
-struct CStart {};
-
-// out = end(parent) - sum of the sizes of following siblings.
-// DeRez only: Rez has no RootEnd anchor.
-struct CEnd {};
-
-// out = end(node) - size(node), for back-anchored fixed-size nodes.
-struct CStartFromEnd {};
-
-// out = start when available, otherwise end, for a zero-size marker.
-struct CPosition {};
-
 // out = read bits at address + offset.
 struct CPeek {};
-
-// out = sum of the sizes of the remaining operands.
-struct CSum {};
 
 struct CFillSize
 {
@@ -210,9 +194,7 @@ struct CStringSize
 // decision is taken once per field occurrence.
 struct CDeclaredWidth {};
 
-using EquationData = std::variant<CConstant, CBinary, CUnary,
-                                  CStart, CEnd, CStartFromEnd, CPosition,
-                                  CPeek, CSum,
+using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
                                   CDeclaredWidth>;
 

@@ -6,6 +6,58 @@
 #include <cstdint>
 #include <utility>
 
+namespace
+{
+
+SymId bareSym(Journal& journal, yy::location loc)
+{
+    Sym sym;
+    sym.loc = std::move(loc);
+    return journal.addSym(std::move(sym));
+}
+
+// Assign end positions top-down, sharing every boundary with the following
+// sibling's start, and emit one relation per node.
+void placeNode(ResourceInstance& inst, Journal& journal, NodeId id, SymId endSym)
+{
+    Node& node = inst.nodes[id];
+    node.end = endSym;
+
+    if(nodeKind(node) == NodeKind::Sequence)
+    {
+        if(node.children.count == 0)
+        {
+            // An empty sequence has no extent: its two boundaries are the same
+            // position. The copy links the incoming boundary to the outgoing
+            // one, which the parent uses as the next sibling's start.
+            SymId zero = addConstantSym(journal, Value{std::int32_t{0}},
+                                        node.loc);
+            addEquationTo(journal, node.end, CBinary{BinOp::Add},
+                          {node.start, zero}, node.loc);
+            addEquationTo(journal, node.size,
+                          CConstant{Value{std::int32_t{0}}}, {}, node.loc);
+            return;
+        }
+
+        for(std::uint32_t i = 0; i + 1 < node.children.count; ++i)
+            placeNode(inst, journal, inst.child(id, i),
+                      inst.nodes[inst.child(id, i + 1)].start);
+        placeNode(inst, journal, inst.child(id, node.children.count - 1),
+                  endSym);
+
+        // A sequence's size is the distance between its two boundaries.
+        addEquationTo(journal, node.size, CBinary{BinOp::Sub},
+                      {node.end, node.start}, node.loc);
+        return;
+    }
+
+    // A field's end is its start plus its size.
+    addEquationTo(journal, node.end, CBinary{BinOp::Add},
+                  {node.start, node.size}, node.loc);
+}
+
+} // namespace
+
 SymId addEquationSym(Journal& journal, EquationData data,
                      std::vector<SymId> operands, yy::location loc)
 {
@@ -38,66 +90,18 @@ void buildStructuralEquations(ResourceInstance& inst, Journal& journal)
     if(!inst.root.valid())
         return;
 
-    // RootStart is 0; in DeRez, RootEnd anchors the other side.
+    // RootStart is 0. The anchor goes on the root's start symbol, which is the
+    // first child's start, so no node's start is overwritten.
     addEquationTo(journal, inst.nodes[inst.root].start,
                   CConstant{Value{std::int32_t{0}}}, {},
                   inst.nodes[inst.root].loc);
-    if(inst.nodes[inst.root].end.valid() && inst.rootEnd.valid())
-        addEquationTo(journal, inst.nodes[inst.root].end, CEnd{},
-                      {inst.rootEnd}, inst.nodes[inst.root].loc);
 
-    inst.nodes.forEach(
-        [&](NodeId id, Node& node)
-        {
-            if(id == inst.root || !node.parent.valid())
-                return;
+    // RootEnd anchors the other side in DeRez. In Rez the terminal boundary is
+    // simply where the last field ends.
+    SymId endSym =
+        inst.rootEnd.valid()
+            ? inst.rootEnd
+            : bareSym(journal, inst.nodes[inst.root].loc);
 
-            const NodeId parentId = node.parent;
-            const Node& parent = inst.nodes[parentId];
-
-            std::uint32_t index = parent.children.count;
-            for(std::uint32_t i = 0; i < parent.children.count; ++i)
-                if(inst.child(parentId, i) == id)
-                {
-                    index = i;
-                    break;
-                }
-            assert(index < parent.children.count);
-            if(index >= parent.children.count)
-                return;
-
-            // start(id) = start(parent) + sum of preceding sibling sizes.
-            if(node.start.valid())
-            {
-                std::vector<SymId> ops{parent.start};
-                for(std::uint32_t i = 0; i < index; ++i)
-                    ops.push_back(inst.nodes[inst.child(parentId, i)].size);
-                addEquationTo(journal, node.start, CStart{}, std::move(ops),
-                              node.loc);
-            }
-
-            // end(id) = end(parent) - sum of following sibling sizes.
-            if(node.end.valid() && parent.end.valid())
-            {
-                std::vector<SymId> ops{parent.end};
-                for(std::uint32_t i = index + 1; i < parent.children.count; ++i)
-                    ops.push_back(inst.nodes[inst.child(parentId, i)].size);
-                addEquationTo(journal, node.end, CEnd{}, std::move(ops),
-                              node.loc);
-            }
-        });
-
-    // A sequence's size is the sum of its children.
-    inst.nodes.forEach(
-        [&](NodeId id, Node& node)
-        {
-            if(nodeKind(node) != NodeKind::Sequence || !node.size.valid())
-                return;
-
-            std::vector<SymId> ops;
-            ops.reserve(node.children.count);
-            for(std::uint32_t i = 0; i < node.children.count; ++i)
-                ops.push_back(inst.nodes[inst.child(id, i)].size);
-            addEquationTo(journal, node.size, CSum{}, std::move(ops), node.loc);
-        });
+    placeNode(inst, journal, inst.root, endSym);
 }

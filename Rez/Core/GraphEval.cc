@@ -212,53 +212,6 @@ Value GraphEvaluator::evaluate(const Equation& equation)
             else if constexpr(std::is_same_v<T, CUnary>)
                 return applyUnary(data.op, op(1), loc);
 
-            else if constexpr(std::is_same_v<T, CStart>)
-            {
-                std::uint64_t position =
-                    static_cast<std::uint32_t>(opInt(1));
-                for(std::uint32_t i = 2; i < equation.operands.count; ++i)
-                    position += static_cast<std::uint32_t>(opInt(i));
-                return Value{int32Value(position, loc)};
-            }
-
-            else if constexpr(std::is_same_v<T, CEnd>)
-            {
-                std::uint64_t end = static_cast<std::uint32_t>(opInt(1));
-                std::uint64_t suffix = 0;
-                for(std::uint32_t i = 2; i < equation.operands.count; ++i)
-                    suffix += static_cast<std::uint32_t>(opInt(i));
-                if(suffix > end)
-                    fail("layout position underflow", loc);
-                return Value{int32Value(end - suffix, loc)};
-            }
-
-            else if constexpr(std::is_same_v<T, CStartFromEnd>)
-            {
-                std::uint64_t end = static_cast<std::uint32_t>(opInt(1));
-                std::uint64_t size = static_cast<std::uint32_t>(opInt(2));
-                if(size > end)
-                    fail("negative start position", loc);
-                return Value{int32Value(end - size, loc)};
-            }
-
-            else if constexpr(std::is_same_v<T, CPosition>)
-            {
-                try
-                {
-                    return Value{opInt(1)};
-                }
-                catch(CycleError&)
-                {
-                    throw;
-                }
-                catch(UnknownValue&)
-                {
-                    if(equation.operands.count < 3)
-                        throw;
-                }
-                return Value{opInt(2)};
-            }
-
             else if constexpr(std::is_same_v<T, CPeek>)
             {
                 std::int32_t address = opInt(1);
@@ -266,14 +219,6 @@ Value GraphEvaluator::evaluate(const Equation& equation)
                 std::int32_t width = opInt(3);
                 return Value{bits.readBits(
                     static_cast<std::int64_t>(address) + offset, width, loc)};
-            }
-
-            else if constexpr(std::is_same_v<T, CSum>)
-            {
-                std::uint64_t total = 0;
-                for(std::uint32_t i = 1; i < equation.operands.count; ++i)
-                    total += static_cast<std::uint32_t>(opInt(i));
-                return Value{int32Value(total, loc)};
             }
 
             else if constexpr(std::is_same_v<T, CFillSize>)

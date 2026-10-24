@@ -55,6 +55,7 @@ Status values:
 | Current plan Step 6: layout-first DeRez driver | Done | Fixed-size straight-line through the layout tree; no search |
 | Current plan Step 6b: id-list arenas | Done | `IdArena`/`IdList` replace `FieldRange` and raw child ranges |
 | Current plan Step 7: syms as values, equations as objects | Done | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
+| Current plan Step 8: shared boundaries, arithmetic positions | Done | Five position-specific kinds deleted; one equation per field |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1147,6 +1148,56 @@ and `CSum` from the finished tree; leaf size equations stay with their
 instantiators. Step 7 also deleted `CHoleSize`: a hole's size symbol is simply
 allocated bare.
 
+### Step 8: shared boundaries, arithmetic positions (done)
+
+#### Goal
+
+Delete `CStart`, `CEnd`, `CStartFromEnd`, `CPosition`, and `CSum`. Positions
+become one chain of shared boundary symbols, and every field contributes
+exactly one structural equation: `end = start + size`.
+
+#### Shape
+
+- `buildStructuralEquations` assigns `end` top-down:
+  `end(c_i) = start(c_{i+1})` (the same symbol), the last child's end is the
+  parent's end, and the root's end is `rootEnd` in DeRez or a fresh terminal
+  symbol in Rez. `start` symbols stay where instantiation allocated them.
+- `makeSequence` gives a sequence its first child's `start`, so `addNode` only
+  allocates a start for a node that has none (leaves and empty sequences).
+- Per field: `end = start + size` (`CBinary` Add). Per non-empty sequence:
+  `size = end - start` (`CBinary` Sub). An empty sequence has no extent, so a
+  copy (`CBinary` Add with zero) links its two boundaries and its size is the
+  constant zero.
+- `RootStart` is a `CConstant 0` equation on the root's start symbol. A label
+  reference lowers to a copy of the label node's `start`; `CPosition` is gone.
+- `CPeek` stays: it is the only I/O equation and is not structural.
+
+#### Consequences
+
+- Right-anchored derivation is gone. Recovering it means solving the same Add
+  equation for a non-first operand, which the current evaluator cannot do.
+  Nothing forced an end before this step, so no behaviour is lost, but back
+  moves now depend on operand solving.
+- `size(root)` is `RootEnd - RootStart` in DeRez, so the "layout covers the
+  resource" size comparison no longer rejects anything. Contradiction
+  detection in the equation system will replace it; until then the round-trip
+  comparison is the authoritative check.
+
+#### Validation
+
+- All 11 host tests pass.
+- `GraphSuite` checks boundary identity (`end(a) == start(b)`) and the forward
+  chain instead of right-anchored derivations.
+
+#### As built
+
+`Rez/Core/GraphBuild.cc` now assigns ends and emits the per-node relations;
+`LayoutInstantiator::addNode` no longer allocates an `end` symbol. The five
+kinds are gone from `EquationData`, `GraphEvaluator::evaluate`, and the
+documentation. `GraphSuite` replaced the right-anchor tests with
+`boundariesAreSharedBetweenSiblings` and `rootEndAnchorsTheLastBoundary`. All
+11 host tests pass.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -1465,6 +1516,20 @@ Leaf size equations are created by the instantiators; `CStart`, `CEnd`, and
 `CSum` come from `buildStructuralEquations` after the tree is complete, because
 their operand lists need the final child lists. `CHoleSize` is gone: a hole's
 size symbol is allocated bare. All 11 host tests pass.
+
+### 2026-10-24: Step 8 implemented
+
+The five position-specific equation kinds (`CStart`, `CEnd`, `CStartFromEnd`,
+`CPosition`, `CSum`) were deleted. A field now contributes one relation,
+`end = start + size`, and a sequence contributes `size = end - start`. Sibling
+boundaries are one symbol: `end(c_i)` *is* `start(c_{i+1})`, assigned top-down
+by `buildStructuralEquations`, so no boundary equation exists at all.
+
+Two consequences are recorded in the step: right-anchored derivation now needs
+operand solving, and DeRez's layout-covers-resource size comparison is vacuous
+until contradiction detection exists. The round-trip check remains the
+authority. Empty sequences need a copy equation because their two boundaries
+are distinct symbols with zero distance. All 11 host tests pass.
 
 ## Decisions and constraints
 

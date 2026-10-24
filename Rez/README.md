@@ -94,12 +94,12 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `Sym` | `{state, value, incidences, loc}` | `Rez/Core/Model.h` |
 | `equations: EquationArena` | Immutable relations over syms | `Rez/Core/Model.h` |
 | `Equation` | `{operands IdList<SymTag>, EquationData, loc}`; `operands[0]` is the conventional output | `Rez/Core/Model.h` |
-| `EquationData` | `variant<CConstant, CBinary, CUnary, CStart, CEnd, CStartFromEnd, CPosition, CPeek, CSum, CFillSize, CAlignSize, CStringSize, CDeclaredWidth>` | `Rez/Core/Model.h` |
+| `EquationData` | `variant<CConstant, CBinary, CUnary, CPeek, CFillSize, CAlignSize, CStringSize, CDeclaredWidth>` | `Rez/Core/Model.h` |
 | `incidences: IncidenceArena` | Per-sym singly linked lists of equations | `Rez/Core/Model.h` |
 | `operands: IdArena<SymTag>` | The operand runs the equations index | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |
 | `nodes: NodeArena` | Layout tree (instance tree) | `Rez/Core/Model.h` |
-| `Node` | `{size SymId, start SymId, end SymId, parent, children range, payload}` | `Rez/Core/Model.h` |
+| `Node` | `{size SymId, start SymId, end SymId, parent, children range, payload}`; sibling boundaries share one symbol | `Rez/Core/Model.h` |
 | `childIds` | `IdArena<NodeTag>`: direct child `NodeId`s, one run per parent | `Rez/Core/Model.h` |
 | `root`, `rootSize` | Root sequence and its size symbol | `Rez/Core/Model.h` |
 | `rootEnd` | `RootEnd` anchor symbol; set by the DeRez driver only | `Rez/Core/Model.h` |
@@ -107,7 +107,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
 
-Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Structural equations (start, end, sequence size) are created by `buildStructuralEquations` (`Rez/Core/GraphBuild.cc`), because their operand lists need the final child lists.
+Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Positions and the per-node structural relations are built by `buildStructuralEquations` (`Rez/Core/GraphBuild.cc`): it assigns each node's `end` to the next sibling's `start` and emits `end = start + size` per field (`size = end - start` per sequence).
 
 ### Layout tree node kinds
 
@@ -126,7 +126,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
 | `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Bits.cc` |
 | `lowerExpr` | Turns each `Expr` occurrence into an equation | `Rez/Core/Expr.cc` |
-| `buildStructuralEquations` | Start/end/sequence-size equations for a finished tree | `Rez/Core/GraphBuild.cc` |
+| `buildStructuralEquations` | Shares sibling boundaries and emits `end = start + size` per node | `Rez/Core/GraphBuild.cc` |
 | `compileResource` | Creates `ResourceInstance`, builds, lowers, checks, emits | `Rez/Core/Compile.{h,cc}` |
 | `RezWorld` | Owns `Program` + parser builder stacks; turns parsed resources into `Resource`s | `Rez/RezWorld.{h,cc}` |
 

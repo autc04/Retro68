@@ -315,12 +315,12 @@ SymId lowerRec(ResourceInstance& inst, Journal& journal, ExprId expr,
                 auto it = inst.labels.find(std::make_pair(e.text, key));
                 if(it != inst.labels.end())
                 {
-                    const Node& label = inst.nodes[it->second];
-                    std::vector<SymId> operands{label.start};
-                    if(label.end.valid())
-                        operands.push_back(label.end);
-                    return emitEquation(journal, target, CPosition{},
-                                        std::move(operands), e.loc);
+                    // A label is a boundary; a reference copies its start.
+                    SymId zero =
+                        addConstantSym(journal, Value{std::int32_t{0}}, e.loc);
+                    return emitEquation(journal, target, CBinary{BinOp::Add},
+                                        {inst.nodes[it->second].start, zero},
+                                        e.loc);
                 }
 
                 if(e.args.empty() && !key.empty())

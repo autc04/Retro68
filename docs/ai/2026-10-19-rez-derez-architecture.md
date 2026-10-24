@@ -62,8 +62,9 @@ interface visible without scrolling through implementations.
 
 - Every layout node has exactly one independent layout quantity: its symbolic
   **size** in bits.
-- Positions are **derived**: a start is an anchor plus the prefix sum of
-  earlier sibling sizes; an end is an anchor minus the suffix sum.
+- Positions form a **chain of shared boundaries**: each sibling boundary is one
+  symbol, `start(c_i) == end(c_{i-1})` identically, and `end = start + size` is
+  the only relation a field contributes.
 - The two implicit anchors are `RootStart = 0` and `RootEnd = resourceBits`.
   `RootEnd` is known in DeRez and solved in Rez.
 - Positions may be memoized as a cache, but are never a second source of
@@ -444,12 +445,7 @@ using EquationData = std::variant<
     CConstant,      // operands: [out]
     CBinary,        // operands: [out, a, b] + op
     CUnary,         // operands: [out, a] + op
-    CStart,         // operands: [out, start(parent), size(c0) ... size(ci-1)]
-    CEnd,           // operands: [out, end(parent), size(ci+1) ...]
-    CStartFromEnd,  // operands: [out, end(node), size(node)]
-    CPosition,      // operands: [out, start, end?] — a zero-size marker
     CPeek,          // operands: [out, address, offset, width]
-    CSum,           // operands: [out, size(c0) ... size(cn-1)]
     CFillSize,      // operands: [out, count] + unitBits
     CAlignSize,     // operands: [out, start(node)] + boundaryBits
     CStringSize,    // operands: [out, value, declared?]; [out] alone is unknown
@@ -460,6 +456,9 @@ using EquationData = std::variant<
 - `operands[0]` is the conventional output. Nothing in the data structure
   enforces that: an equation is a relation, and a future solver may solve for
   any operand. The current equation set solves only `operands[0]`.
+- Structural relations are plain arithmetic. A field's end is its start plus
+  its size (`CBinary` Add); a sequence's size is the distance between its
+  boundaries (`CBinary` Sub). There are no position-specific equation kinds.
 - Equations are immutable after creation. Operand lists live in
   `ResourceInstance::operands`, incidences in an incidence arena. Prepending an
   incidence rewrites the sym's head, which is journaled as a symbol change.
@@ -543,7 +542,7 @@ Lowering rules:
 | `IntLit`, `StringLit` | a `CConstant` equation |
 | `Binary(op, a, b)` | a `CBinary` equation with operands `[out, lower(a), lower(b)]` |
 | `Unary(op, a)` | a `CUnary` equation with operands `[out, lower(a)]` |
-| `Identifier(name)` (label) | no equation: the symbol is the label node's `start` |
+| `Identifier(name)` (label) | a `CBinary` Add copy of the label node's `start` |
 | `Identifier(name)` (named value) | lower the named value's expression |
 | `CountOf(name)` | the count symbol for the named array |
 | `ArrayIndex(name)` | a `CConstant` equation from `scope.indices[name]` |
@@ -648,9 +647,9 @@ using NodePayload = std::variant<
 >;
 
 struct Node {
-    SymId size;              // the only independent layout quantity
-    SymId start;             // memoized derived start, not source of truth
-    SymId end;               // memoized derived end (DeRez only)
+    SymId size;              // extent; leaves carry it, sequences derive it
+    SymId start;             // boundary shared with the previous sibling's end
+    SymId end;               // boundary shared with the next sibling's start
     NodeId parent;           // sibling rank is derived from the parent's child list
 
     IdList<NodeTag> children;  // this node's run in ResourceInstance::childIds
@@ -716,35 +715,46 @@ Partial-layout invariants:
 
 ### Positions and anchors
 
-Positions are terms derived from two anchors:
+Positions form one chain of boundary symbols:
 
 ```text
-start(root)   = RootStart (0)
-end(root)     = RootEnd   (resourceBits; DeRez only)
-start(c_i)    = start(parent) + sum_{j<i} size(c_j)
-end(c_i)      = end(parent)   - sum_{j>i} size(c_j)
-start(n)      = end(n) - size(n)          (back-anchored fixed-size nodes)
+start(root)  = RootStart (0)
+boundary_i   = end(node_i) = start(node_{i+1})
+end(node)    = start(node) + size(node)
+size(seq)    = end(seq) - start(seq)
 ```
 
-- `CStart` derives `start` from the left anchor; `CEnd` derives `end` from the
-  right anchor. `CStartFromEnd` is the explicit "`end - size`" derivation used
-  for fixed-size nodes instantiated from the back. It is a choice made by the
-  move, not an automatic fallback: `CAlignSize` depends on `start`, so a
-  fallback would make an align's size depend on its own start. Each of these is
-  an equation whose conventional output is the derived symbol; a sym may later
-  carry more than one, and `force` takes whichever one can be solved.
-- `RootEnd` is known in DeRez and solved in Rez. `ResourceInstance::rootEnd` is
-  set only by the DeRez driver; end symbols are not created in Rez.
-- A label is zero-size, so `start == end`. `CPosition` accepts either
-  derivation, which is why a label can be known from whichever side is
-  anchored.
+- A boundary is a single symbol. Siblings share it: `end(c_i)` and
+  `start(c_{i+1})` are the same `SymId`, not two symbols linked by an equation.
+  A sequence's start is its first child's start; its end is its last child's
+  end. The positional pass in `Rez/Core/GraphBuild.cc` assigns `end` top-down
+  and leaves the `start` symbols allocated during instantiation untouched.
+- A field contributes exactly one structural equation, `end = start + size`, a
+  `CBinary` Add. A sequence contributes `size = end - start`, the same relation
+  solved for its size. There are no position-specific equation kinds.
+- `RootStart` is a `CConstant 0` equation on the root's start symbol.
+  `RootEnd` is the resource size in DeRez and IS the last boundary symbol;
+  in Rez the terminal boundary is a free symbol whose value follows from the
+  chain.
+- An empty sequence has no extent: one copy equation (`CBinary` Add with zero)
+  links its incoming boundary to its outgoing one, and its size is the constant
+  zero.
+- The chain is directional. Left-to-right evaluation needs no solving.
+  Deriving a position from `RootEnd` is the same Add equation solved backwards
+  and is not available until equations can be solved for an operand other than
+  `operands[0]`.
+- A label is zero-size, so its two boundaries coincide in value. Lowering a
+  label reference emits a copy of the label's start symbol; there is no
+  separate position kind.
 - `align` depends on the absolute start; if the start is unknown, the padding
-  is unknown.
-- When `start`, `end`, and `size` are all known they must satisfy
-  `end - start == size`. This is the consistency invariant between the two
-  derivations.
+  is unknown. Align works on leaves, whose start symbols are never reassigned.
 - `startOf`, `endOf`, and `sizeOf` force the necessary symbols and memoize the
   result. An unanchored or hole-dependent position raises `UnknownValue`.
+- Because the root's end is `RootEnd`, `size(root)` is the resource size by
+  construction, so a layout that does not cover the resource is no longer
+  rejected by comparing sizes. It surfaces as a contradiction once the
+  equation system checks consistency; until then the round-trip comparison
+  catches it.
 
 ### ResourceInstance
 
@@ -986,10 +996,10 @@ label/count tables.
    anchored by the array's end and insert it immediately after the hole,
    keeping source order. Its index is `total - rightElements`, where
    `rightElements` is the number already realized to its right; until the total
-   is known, its index and labels are symbolic. This iteration requires a
-   fixed-size, align-free element and an anchored array end (`CEnd`), so the
-   element's start follows from `CStartFromEnd`. Variable-size back decoding is
-   out of scope. (Tentative.)
+   is known, its index and labels are symbolic. This requires solving the
+   chain's `end = start + size` equation for `start`, which the current
+   forward-only evaluator cannot do; back decoding waits for operand solving.
+   Variable-size back decoding is out of scope. (Tentative.)
 3. **Decide the count and instantiate everything.** Replace an
    `ArrayElementsHole` with all remaining elements at once. This is the
    preferred move when the count is known or has been decided. (Safe when the
@@ -1040,9 +1050,8 @@ A label is identified by `(name, subscript path)` and marks the position
 between two siblings, not either node.
 
 - A label is represented by a zero-size `Label` node placed between its
-  neighbours. Its position is the node's derived `start`, produced by the same
-  `CStart`/`CSum` machinery as every other position; labels need no separate
-  position identity.
+  neighbours. Its position is the node's `start` boundary, the same symbol the
+  previous sibling ends on; labels need no separate position identity.
 - A label can be represented as a zero-size `Label` node immediately, including
   at a hole edge. Whether its position is known depends on the anchors: a
   hole's size has no equation, so a right-edge position is known only when it

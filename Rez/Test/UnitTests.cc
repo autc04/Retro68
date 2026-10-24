@@ -8,6 +8,7 @@
 #include "RezWorld.h"
 #include "Core/Id.h"
 #include "Core/Expr.h"
+#include "Core/GraphBuild.h"
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
 
@@ -211,12 +212,31 @@ static const Equation& equationOf(const ResourceInstance& inst, SymId sym)
 static NodeId testNode(ResourceInstance& inst, NodePayload payload)
 {
     Node node{std::move(payload)};
+    node.start = inst.syms.add(Sym{});
     return inst.nodes.add(std::move(node));
+}
+
+static NodeId testField(ResourceInstance& inst, Journal& journal,
+                        std::int32_t bits)
+{
+    NodeId node =
+        testNode(inst, IntFieldData{SimpleType::Integer, 0, noSym, noSym});
+    inst.nodes[node].size = constantSym(journal, bits);
+    return node;
+}
+
+static NodeId testSequence(ResourceInstance& inst, Journal& journal)
+{
+    NodeId node = testNode(inst, SequenceData{});
+    inst.nodes[node].size = journal.addSym(Sym{});
+    return node;
 }
 
 static void linkChildren(ResourceInstance& inst, NodeId parent,
                          const std::vector<NodeId>& children)
 {
+    if(!children.empty())
+        inst.nodes[parent].start = inst.nodes[children.front()].start;
     inst.nodes[parent].children = inst.childIds.addRange(children);
     for(NodeId child : children)
         inst.nodes[child].parent = parent;
@@ -251,7 +271,7 @@ BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
     BOOST_CHECK_EQUAL(graph.forceInt(holeSize), 16);
 }
 
-BOOST_AUTO_TEST_CASE(unknownPropagatesThroughSum)
+BOOST_AUTO_TEST_CASE(unknownPropagatesThroughAdd)
 {
     ResourceInstance inst;
     Journal journal(inst);
@@ -270,7 +290,8 @@ BOOST_AUTO_TEST_CASE(unknownPropagatesThroughSum)
     inst.nodes[hole].size = holeSize;
 
     linkChildren(inst, root, {field, hole});
-    SymId rootSize = compSym(journal, CSum{}, {fieldSize, holeSize});
+    SymId rootSize = compSym(journal, CBinary{BinOp::Add},
+                             {fieldSize, holeSize});
     inst.nodes[root].size = rootSize;
     inst.rootSize = rootSize;
 
@@ -281,114 +302,58 @@ BOOST_AUTO_TEST_CASE(unknownPropagatesThroughSum)
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
 }
 
-BOOST_AUTO_TEST_CASE(endPositionsDeriveFromRightAnchor)
+BOOST_AUTO_TEST_CASE(boundariesAreSharedBetweenSiblings)
 {
     ResourceInstance inst;
     Journal journal(inst);
     NoBits bits;
     GraphEvaluator graph(inst, bits, journal);
 
-    NodeId root = testNode(inst, SequenceData{});
+    NodeId root = testSequence(inst, journal);
     inst.root = root;
 
-    NodeId a = testNode(inst, SequenceData{});
-    NodeId b = testNode(inst, SequenceData{});
-    NodeId c = testNode(inst, SequenceData{});
-    SymId aSize = constantSym(journal, 8);
-    SymId bSize = constantSym(journal, 16);
-    SymId cSize = constantSym(journal, 8);
-    inst.nodes[a].size = aSize;
-    inst.nodes[b].size = bSize;
-    inst.nodes[c].size = cSize;
+    NodeId a = testField(inst, journal, 8);
+    NodeId b = testField(inst, journal, 16);
+    NodeId c = testField(inst, journal, 8);
     linkChildren(inst, root, {a, b, c});
 
-    inst.nodes[root].size = compSym(journal, CSum{}, {aSize, bSize, cSize});
-    inst.rootSize = inst.nodes[root].size;
-    inst.rootEnd = constantSym(journal, 32);
+    buildStructuralEquations(inst, journal);
 
-    SymId rootStart = constantSym(journal, 0);
-    inst.nodes[root].start = rootStart;
-    inst.nodes[a].start = compSym(journal, CStart{}, {rootStart});
-    inst.nodes[b].start = compSym(journal, CStart{}, {rootStart, aSize});
-    inst.nodes[c].start = compSym(journal, CStart{}, {rootStart, aSize, bSize});
-
-    SymId rootEnd = compSym(journal, CEnd{}, {inst.rootEnd});
-    inst.nodes[root].end = rootEnd;
-    inst.nodes[a].end = compSym(journal, CEnd{}, {rootEnd, bSize, cSize});
-    inst.nodes[b].end = compSym(journal, CEnd{}, {rootEnd, cSize});
-    inst.nodes[c].end = compSym(journal, CEnd{}, {rootEnd});
-
-    BOOST_CHECK_EQUAL(graph.startOf(root), 0u);
-    BOOST_CHECK_EQUAL(graph.endOf(root), 32u);
     BOOST_CHECK_EQUAL(graph.startOf(a), 0u);
-    BOOST_CHECK_EQUAL(graph.endOf(a), 8u);
+    BOOST_CHECK_EQUAL(graph.sizeOf(a), 8u);
     BOOST_CHECK_EQUAL(graph.startOf(b), 8u);
     BOOST_CHECK_EQUAL(graph.endOf(b), 24u);
     BOOST_CHECK_EQUAL(graph.startOf(c), 24u);
     BOOST_CHECK_EQUAL(graph.endOf(c), 32u);
+    BOOST_CHECK_EQUAL(graph.sizeOf(root), 32u);
 
-    for(NodeId node : {a, b, c})
-        BOOST_CHECK_EQUAL(graph.endOf(node) - graph.startOf(node),
-                          graph.sizeOf(node));
-
-    SymId startFromEnd = compSym(journal, CStartFromEnd{},
-                                 {inst.nodes[c].end, cSize});
-    BOOST_CHECK_EQUAL(graph.forceInt(startFromEnd), std::int32_t{24});
+    // One boundary, one symbol.
+    BOOST_CHECK(inst.nodes[root].start == inst.nodes[a].start);
+    BOOST_CHECK(inst.nodes[a].end == inst.nodes[b].start);
+    BOOST_CHECK(inst.nodes[b].end == inst.nodes[c].start);
+    BOOST_CHECK(inst.nodes[root].end == inst.nodes[c].end);
 }
 
-BOOST_AUTO_TEST_CASE(positionFallsBackToEnd)
+BOOST_AUTO_TEST_CASE(rootEndAnchorsTheLastBoundary)
 {
     ResourceInstance inst;
     Journal journal(inst);
     NoBits bits;
     GraphEvaluator graph(inst, bits, journal);
 
-    NodeId root = testNode(inst, SequenceData{});
+    NodeId root = testSequence(inst, journal);
     inst.root = root;
 
-    SymId holeSize = journal.addSym(Sym{});
-    NodeId hole = testNode(inst, ArrayElementsHoleData{});
-    inst.nodes[hole].size = holeSize;
+    NodeId a = testField(inst, journal, 8);
+    NodeId b = testField(inst, journal, 16);
+    linkChildren(inst, root, {a, b});
 
-    NodeId label = testNode(inst, LabelData{});
-    SymId labelSize = constantSym(journal, 0);
-    inst.nodes[label].size = labelSize;
+    inst.rootEnd = constantSym(journal, 24);
+    buildStructuralEquations(inst, journal);
 
-    NodeId tail = testNode(inst, SequenceData{});
-    SymId tailSize = constantSym(journal, 8);
-    inst.nodes[tail].size = tailSize;
-
-    linkChildren(inst, root, {hole, label, tail});
-    inst.nodes[root].size = compSym(journal, CSum{}, {holeSize, labelSize, tailSize});
-    inst.rootSize = inst.nodes[root].size;
-    inst.rootEnd = constantSym(journal, 12);
-
-    SymId rootStart = constantSym(journal, 0);
-    inst.nodes[root].start = rootStart;
-    inst.nodes[hole].start = compSym(journal, CStart{}, {rootStart});
-    inst.nodes[label].start = compSym(journal, CStart{}, {rootStart, holeSize});
-    inst.nodes[tail].start = compSym(journal, CStart{},
-                                    {rootStart, holeSize, labelSize});
-
-    SymId rootEnd = compSym(journal, CEnd{}, {inst.rootEnd});
-    inst.nodes[root].end = rootEnd;
-    inst.nodes[hole].end = compSym(journal, CEnd{}, {rootEnd, labelSize, tailSize});
-    inst.nodes[label].end = compSym(journal, CEnd{}, {rootEnd, tailSize});
-    inst.nodes[tail].end = compSym(journal, CEnd{}, {rootEnd});
-
-    SymId labelPosition = compSym(journal, CPosition{},
-                                 {inst.nodes[label].start, inst.nodes[label].end});
-
-    // start(label) crosses the unresolved hole; end(label) is anchored.
-    BOOST_CHECK_THROW(graph.startOf(label), UnknownValue);
-    BOOST_CHECK_EQUAL(graph.endOf(label), 4u);
-    BOOST_CHECK_EQUAL(graph.forceInt(labelPosition), std::int32_t{4});
-
-    // Resolving the hole makes both derivations agree.
-    resolveSym(inst, journal, holeSize, 4);
-    BOOST_CHECK_EQUAL(graph.startOf(label), 4u);
-    BOOST_CHECK_EQUAL(graph.endOf(label), 4u);
-    BOOST_CHECK_EQUAL(graph.sizeOf(root), 12u);
+    BOOST_CHECK(inst.nodes[b].end == inst.rootEnd);
+    BOOST_CHECK_EQUAL(graph.endOf(b), 24u);
+    BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
 }
 
 BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)

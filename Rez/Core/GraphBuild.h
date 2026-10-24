@@ -19,10 +19,11 @@ void addEquationTo(Journal& journal, SymId out, EquationData data,
 // Allocate a sym known to be a constant.
 SymId addConstantSym(Journal& journal, Value value, yy::location loc);
 
-// Create the structural equations for a finished tree: every node's start and
-// end from its anchor and its siblings' sizes, and every sequence's size from
-// its children. Leaf sizes (constant, fill, align, string) belong to their
-// instantiators, not here. Requires inst.root to be set; the DeRez driver must
+// Assign positions for a finished tree and emit its structural relations.
+// Every boundary position is one symbol: a node's end is the next sibling's
+// start, a sequence's start is its first child's start, and its end is its last
+// child's end. Each field gets `end = start + size`; each sequence gets
+// `size = end - start`. Requires inst.root to be set; the DeRez driver must
 // also have set inst.rootEnd.
 void buildStructuralEquations(ResourceInstance& inst, Journal& journal);
 
