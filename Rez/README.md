@@ -44,7 +44,7 @@ Rez source
     | RezLexer + RezParser
     v
 Program { schema AST, expression AST, data tree }
-    | LayoutBuilder::instantiateFields (schema AST x data tree)
+    | DataCompoundLayoutBuilder::build (schema AST x data tree)
     v
 ResourceInstance { layout tree, symbol graph, scopes }
     | Materializer::forceRootSize / emitNode
@@ -119,9 +119,10 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 | Component | Responsibility | File |
 |---|---|---|
-| `LayoutBuilder` | Schema × data → layout; registers labels/counts; records expressions for lowering | `Rez/Core/Compile.cc` |
+| `LayoutBuilder` | Schema → layout; nodes, symbols, scopes, structural pass, lowering | `Rez/Core/LayoutBuilder.{h,cc}` |
+| `DataCompoundLayoutBuilder` | Rez hooks: values, arrays, switches, counts | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
 | `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()` | `Rez/Core/Journal.{h,cc}` |
-| `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/Compile.cc` |
+| `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
 | `GraphEvaluator` | `force`, `tryEvaluate`, positions/sizes, string preparation; `CPeek` via `BitSource` | `Rez/Core/GraphEval.cc` |
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
 | `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Bits.cc` |
@@ -134,8 +135,8 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
-3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez will.
+3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Rez's `DataCompoundLayoutBuilder` supplies values, array elements and switch cases; DeRez's plain `LayoutBuilder` leaves arrays and switches as holes. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez will.
 4. `Materializer` forces `rootSize`, checks array counts and the 16 MB limit, then emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 
-The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/Compile.cc` (`LayoutBuilder::instantiate*`, `Materializer::emitNode`) together with `Rez/Core/Expr.cc` (`lowerExpr`), `Rez/Core/GraphBuild.cc` (`buildStructuralEquations`) and `Rez/Core/GraphEval.cc` (`GraphEvaluator::tryEvaluate`).
+The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/LayoutBuilder.cc` (instantiation and the structural pass) together with `Rez/Core/DataCompoundLayoutBuilder.cc` (Rez's data hooks), `Rez/Core/Expr.cc` (`lowerExpr`), and `Rez/Core/GraphEval.cc` (`GraphEvaluator::tryEvaluate`).

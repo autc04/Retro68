@@ -56,6 +56,7 @@ Status values:
 | Current plan Step 6b: id-list arenas | Done | `IdArena`/`IdList` replace `FieldRange` and raw child ranges |
 | Current plan Step 7: syms as values, equations as objects | Done | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
 | Current plan Step 8: shared boundaries, arithmetic positions | Done | Five position-specific kinds deleted; one equation per field |
+| Current plan Step 9: one layout builder with data hooks | Done | `LayoutBuilder` + `DataCompoundLayoutBuilder` |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1198,6 +1199,69 @@ documentation. `GraphSuite` replaced the right-anchor tests with
 `boundariesAreSharedBetweenSiblings` and `rootEndAnchorsTheLastBoundary`. All
 11 host tests pass.
 
+### Step 9: one layout builder with data hooks (done)
+
+#### Goal
+
+Converge `LayoutBuilder` (Rez) and `LayoutInstantiator` (DeRez). They differ
+only in where field values and container structure come from, not in how a
+layout is built.
+
+#### Shape
+
+`LayoutBuilder` (`Rez/Core/LayoutBuilder.{h,cc}`) owns all shared machinery:
+node and symbol creation, `makeSequence`, scope creation, the field-list loop,
+simple/compound/fill/label instantiation, the structural pass, and lowering.
+Its data hooks have schema-only defaults:
+
+| Hook | Default | Rez override |
+|---|---|---|
+| `rootLocation` | first field's location | first data token's location |
+| `takeValue` | `field.value` | consume an item when the schema has no value |
+| `takeCompound` | empty | consume the item, accept a compound item or compound expression, resolve named values |
+| `instantiateArray` | hole | instantiate elements, register counts and constraints |
+| `instantiateSwitch` | hole | select the case by tag and instantiate it |
+| `checkListEnd` | no-op | reject unconsumed items |
+
+`DataCompoundLayoutBuilder` (`Rez/Core/DataCompoundLayoutBuilder.{h,cc}`) is
+the Rez subclass. It owns the token cursor, `countSlots`, named-value
+resolution, and the array path bookkeeping. `LayoutInstantiator` is deleted;
+the DeRez driver uses `LayoutBuilder` directly with `resourceBits`.
+
+`build(type)` also sets `rootSize` and (when `resourceBits` is given) `rootEnd`,
+so the drivers no longer duplicate that. `LayoutBuilder`'s unused
+`Context&` parameter is gone.
+
+#### Behaviour changes
+
+- `char` and constant-width strings now share one rule in the base: a constant
+declared width produces a constant bit size (with the `pstring`/`wstring`
+caps and prefix), otherwise `CStringSize`. This drops DeRez's
+`SimpleType::String`-only branch and Rez's `CStringSize` use for constant
+widths; both compute the same size.
+- Because `pstring`/`wstring`/`cstring` can now have a known size in DeRez,
+`LayoutDecoder::decodeSimple` rejects those types explicitly instead of relying
+on "size unknown".
+
+#### Out of scope
+
+- Sharing the cursor itself with the base: the cursor is Rez-only, and nested
+  bodies (array elements, switch cases) save and restore it inside the
+  subclass.
+- Any change to the structural pass or the equation model.
+
+#### Validation
+
+- All 11 host tests pass.
+- Decoded and compiled output is byte-identical.
+
+#### As built
+
+`Rez/Core/LayoutBuilder.{h,cc}` holds the base and
+`Rez/Core/DataCompoundLayoutBuilder.{h,cc}` the Rez subclass. `Compile.cc`
+keeps `Materializer`, `RezBitSource`, and `compileResource`; `Decompile.cc`
+keeps only `LayoutDecoder` and `decodeResource`. All 11 host tests pass.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -1530,6 +1594,19 @@ operand solving, and DeRez's layout-covers-resource size comparison is vacuous
 until contradiction detection exists. The round-trip check remains the
 authority. Empty sequences need a copy equation because their two boundaries
 are distinct symbols with zero distance. All 11 host tests pass.
+
+### 2026-10-24: Step 9 implemented
+
+`LayoutBuilder` is now one class with six data hooks whose defaults are the
+schema-only behaviour; `DataCompoundLayoutBuilder` overrides them for Rez. The
+Rez-only cursor, array bookkeeping, and named-value resolution moved to the
+subclass, and `LayoutInstantiator` is gone.
+
+`build(type)` sets `rootSize` and optional `rootEnd` for both drivers. Constant
+string widths now produce constant sizes in both drivers, so DeRez's
+`SimpleType::String`-only branch disappeared; `decodeSimple` rejects
+`pstring`/`wstring`/`cstring` explicitly, since their sizes can now be known
+before the decoder checks them. All 11 host tests pass.
 
 ## Decisions and constraints
 

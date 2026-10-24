@@ -969,9 +969,10 @@ Decoding starts by instantiating the type's field list as a sequence. Holes
 appear only where an array or a switch has to be decided. Once element
 instantiation exists, an array with a known count needs no hole: all its
 elements can be instantiated immediately, with symbolic sizes. Step 6 always
-leaves a hole, because it has no moves and rejects arrays. The DeRez
-instantiator is separate from `LayoutBuilder` because there are no
-`DataToken`s; it reuses the lowering pass, `Scope`, and the label/count tables.
+leaves a hole, because it has no moves and rejects arrays. The DeRez driver
+uses `LayoutBuilder` directly: its data hooks default to the schema-only
+behaviour, so arrays and switches become holes; the lowering pass, `Scope`, and
+the label/count tables are the same ones Rez uses.
 
 Holes express uncertainty, not failure. When no holes remain, the layout is a
 complete, ordinary layout ready for sizing, emission, and printing. Nothing is
@@ -1561,16 +1562,19 @@ Shared core and tools:
   positions and sizes, string preparation) and the `BitSource` interface for
   `CPeek`.
 - `Rez/Core/Journal.{h,cc}` — the undo journal and its checkpoint stack.
-- `Rez/Core/Compile.{h,cc}` — the Compiler module: `LayoutBuilder`
-  (structure pass, lowering pass), `Materializer` (size checks, emission,
-  verification), `RezBitSource`, and `compileResource`.
+- `Rez/Core/LayoutBuilder.{h,cc}` — the shared layout builder: node and
+  symbol creation, field dispatch, the structural pass, lowering, and the
+  data hooks whose defaults build a schema-only layout.
+- `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` — the Rez subclass: token
+  cursor, value consumption, array elements, switch cases, counts.
+- `Rez/Core/Compile.{h,cc}` — the Compiler module: `Materializer` (size
+  checks, emission, verification), `RezBitSource`, and `compileResource`.
 - `Rez/Rez.cc` — Rez CLI.
 - `Rez/DeRez.cc` — DeRez CLI, typed output, and data fallback.
 - `Rez/Format.{h,cc}` — document/layout primitives and the DeRez output
   printer (shared with Rizz).
 - `Rez/Core/Decompile.{h,cc}` — the layout-first DeRez driver
-  (`LayoutInstantiator`, `LayoutDecoder`) and the compile-based round-trip
-  oracle.
+  (`LayoutDecoder`) and the compile-based round-trip oracle.
 - `Rez/CMakeLists.txt` — `RezLib`, `Rez`, `DeRez` (and, planned, `Rizz`).
 - `ResourceFiles/*` — resource file I/O.
 - `Rez/Test/*` — unit, round-trip, symbolic regression, and issue tests.

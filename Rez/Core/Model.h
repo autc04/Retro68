@@ -39,6 +39,13 @@ constexpr std::uint8_t AttrUnsigned = 1u << 2;
 constexpr std::uint8_t AttrLiteral  = 1u << 3;
 constexpr std::uint8_t AttrBinary   = 1u << 4;
 
+inline bool isStringType(SimpleType type)
+{
+    return type == SimpleType::Char || type == SimpleType::String
+           || type == SimpleType::PString || type == SimpleType::WString
+           || type == SimpleType::CString;
+}
+
 struct SimpleField
 {
     SimpleType type = SimpleType::Integer;

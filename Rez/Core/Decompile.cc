@@ -15,9 +15,9 @@
 #include "Core/Bits.h"
 #include "Core/Compile.h"
 #include "Core/Expr.h"
-#include "Core/GraphBuild.h"
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
+#include "Core/LayoutBuilder.h"
 #include "Diagnostic.h"
 
 namespace
@@ -41,12 +41,6 @@ std::int32_t signExtend(std::uint64_t value, unsigned width)
     return static_cast<std::int32_t>(result);
 }
 
-bool isStringType(SimpleType type)
-{
-    return type == SimpleType::Char || type == SimpleType::String
-           || type == SimpleType::PString || type == SimpleType::WString
-           || type == SimpleType::CString;
-}
 
 const IntFieldData& intData(const Node& node)
 {
@@ -55,317 +49,6 @@ const IntFieldData& intData(const Node& node)
     throw EvalError("expected an integer field node", node.loc);
 }
 
-// ---------------------------------------------------------------------------
-// LayoutInstantiator: schema -> layout tree
-// ---------------------------------------------------------------------------
-
-class LayoutInstantiator
-{
-public:
-    LayoutInstantiator(Program& program, ResourceInstance& inst,
-                       Journal& journal, std::uint64_t resourceBits)
-        : program(program), inst(inst), journal(journal),
-          resourceBits(resourceBits)
-    {}
-
-    NodeId build(const TypeDefinition& type);
-
-private:
-    SymId bareSym(yy::location loc);
-    SymId constantInt(std::int32_t value, yy::location loc);
-    ScopeId makeScope(FieldId field, yy::location loc);
-    SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
-    NodeId addNode(Node node);
-    NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc);
-    yy::location fieldLoc(FieldId field) const;
-    NodeId instantiateFields(IdList<FieldTag> fields, yy::location loc);
-    NodeId instantiateField(FieldId fieldId);
-    NodeId instantiateSimpleField(FieldId fieldId, const SimpleField& f);
-    NodeId instantiateCompoundField(FieldId fieldId, const SimpleField& f);
-    NodeId instantiateFillField(FieldId fieldId, const FillField& f);
-    NodeId instantiateHole(FieldId fieldId, bool isArray, yy::location loc);
-
-    Program& program;
-    ResourceInstance& inst;
-    Journal& journal;
-    std::uint64_t resourceBits;
-    std::vector<std::int32_t> path;
-    std::map<std::string, std::int32_t> indices;
-    std::vector<PendingExpr> pending;
-};
-
-NodeId LayoutInstantiator::build(const TypeDefinition& type)
-{
-    yy::location loc = type.fields.count ? fieldLoc(program.fieldAt(type.fields, 0))
-                                         : yy::location();
-    NodeId root = instantiateFields(type.fields, loc);
-    inst.root = root;
-    inst.rootSize = inst.nodes[root].size;
-    inst.rootEnd = constantInt(static_cast<std::int32_t>(resourceBits),
-                               yy::location());
-    buildStructuralEquations(inst, journal);
-    lowerExpressions(inst, journal, pending);
-    return root;
-}
-
-SymId LayoutInstantiator::bareSym(yy::location loc)
-{
-    Sym sym;
-    sym.loc = std::move(loc);
-    return journal.addSym(std::move(sym));
-}
-
-SymId LayoutInstantiator::constantInt(std::int32_t value, yy::location loc)
-{
-    return addConstantSym(journal, Value{value}, std::move(loc));
-}
-
-ScopeId LayoutInstantiator::makeScope(FieldId field, yy::location loc)
-{
-    Scope scope;
-    scope.field = field;
-    scope.path = path;
-    scope.indices = indices;
-    return journal.addScope(std::move(scope));
-}
-
-SymId LayoutInstantiator::pendingSym(ExprId expr, ScopeId scope,
-                                     yy::location loc)
-{
-    if(!expr.valid())
-        return noSym;
-
-    SymId target = bareSym(std::move(loc));
-    pending.push_back(PendingExpr{target, expr, scope});
-    return target;
-}
-
-NodeId LayoutInstantiator::addNode(Node node)
-{
-    NodeId id = journal.addNode(std::move(node));
-    Node updated = inst.nodes[id];
-    if(!updated.start.valid())
-        updated.start = bareSym(updated.loc);
-    journal.setNode(id, std::move(updated));
-    return id;
-}
-
-NodeId LayoutInstantiator::makeSequence(const std::vector<NodeId>& children,
-                                        yy::location loc)
-{
-    Node node{SequenceData{}};
-    node.loc = loc;
-    // A sequence shares its first child's start; addNode only allocates one
-    // for an empty sequence.
-    if(!children.empty())
-        node.start = inst.nodes[children.front()].start;
-    node.children = journal.addChildIds(children);
-
-    NodeId id = addNode(std::move(node));
-
-    for(NodeId child : children)
-    {
-        Node updated = inst.nodes[child];
-        updated.parent = id;
-        journal.setNode(child, std::move(updated));
-    }
-
-    Node updated = inst.nodes[id];
-    updated.size = bareSym(loc);
-    journal.setNode(id, std::move(updated));
-    return id;
-}
-
-yy::location LayoutInstantiator::fieldLoc(FieldId field) const
-{
-    return std::visit([](const auto& f) { return f.loc; }, program.field(field));
-}
-
-NodeId LayoutInstantiator::instantiateFields(IdList<FieldTag> fields,
-                                             yy::location loc)
-{
-    std::vector<NodeId> children;
-    children.reserve(fields.count);
-    for(std::uint32_t i = 0; i < fields.count; ++i)
-        children.push_back(instantiateField(program.fieldAt(fields, i)));
-    return makeSequence(children, std::move(loc));
-}
-
-NodeId LayoutInstantiator::instantiateField(FieldId fieldId)
-{
-    const Field& field = program.field(fieldId);
-
-    if(auto f = std::get_if<SimpleField>(&field))
-        return instantiateSimpleField(fieldId, *f);
-    if(auto f = std::get_if<ArrayField>(&field))
-        return instantiateHole(fieldId, true, f->loc);
-    if(auto f = std::get_if<SwitchField>(&field))
-        return instantiateHole(fieldId, false, f->loc);
-    if(auto f = std::get_if<LabelField>(&field))
-    {
-        Node node{LabelData{}};
-        node.loc = f->loc;
-        node.size = constantInt(0, f->loc);
-        NodeId id = addNode(std::move(node));
-        journal.setLabel(LabelKey{f->name, path}, id);
-        return id;
-    }
-    if(auto f = std::get_if<FillField>(&field))
-        return instantiateFillField(fieldId, *f);
-
-    throw EvalError("unsupported field", yy::location());
-}
-
-NodeId LayoutInstantiator::instantiateSimpleField(FieldId fieldId,
-                                                  const SimpleField& f)
-{
-    ScopeId scope = makeScope(fieldId, f.loc);
-
-    if(f.type == SimpleType::Point || f.type == SimpleType::Rect)
-        return instantiateCompoundField(fieldId, f);
-
-    SymId value = f.value.valid() ? pendingSym(f.value, scope, f.loc) : noSym;
-
-    if(f.type == SimpleType::Char)
-    {
-        Node node{NodePayload{StringFieldData{f.type, f.attrs, value, noSym}}};
-        node.loc = f.loc;
-        node.size = constantInt(8, f.loc);
-        return addNode(std::move(node));
-    }
-
-    if(isStringType(f.type))
-    {
-        SymId widthSym = f.width.valid() ? pendingSym(f.width, scope, f.loc)
-                                         : noSym;
-        SymId declared = noSym;
-        if(widthSym.valid())
-            declared = f.type == SimpleType::Char
-                           ? widthSym
-                           : addEquationSym(journal, CDeclaredWidth{},
-                                            {widthSym}, f.loc);
-
-        Node node{NodePayload{StringFieldData{f.type, f.attrs, value, declared}}};
-        node.loc = f.loc;
-        NodeId id = addNode(std::move(node));
-
-        SymId size = noSym;
-        if(f.type == SimpleType::String && f.width.valid())
-        {
-            try
-            {
-                Value width = evalConstExpr(program, f.width, inst.scopes[scope]);
-                if(isInt(width))
-                {
-                    std::int32_t bytes = asInt(width);
-                    if(bytes < 0
-                       || bytes > std::numeric_limits<std::int32_t>::max() / 8)
-                        throw EvalError("string length out of range", f.loc);
-                    size = constantInt(bytes * 8, f.loc);
-                }
-            }
-            catch(const EvalError&)
-            {
-                // A non-constant width leaves the size symbolic; the data-tree
-                // attempt then reports that the string is not readable.
-            }
-        }
-
-        if(!size.valid())
-        {
-            // Without a value symbol the equation still exists, so it reports
-            // that the string content is not available.
-            std::vector<SymId> sizeOperands;
-            if(value.valid())
-            {
-                sizeOperands.push_back(value);
-                if(declared.valid())
-                    sizeOperands.push_back(declared);
-            }
-            size = addEquationSym(journal, CStringSize{id},
-                                  std::move(sizeOperands), f.loc);
-        }
-
-        Node updated = inst.nodes[id];
-        updated.size = size;
-        journal.setNode(id, std::move(updated));
-        return id;
-    }
-
-    SymId width = noSym;
-    if(f.type == SimpleType::BitString)
-    {
-        if(!f.width.valid())
-            throw EvalError("bitstring without a length", f.loc);
-        width = pendingSym(f.width, scope, f.loc);
-    }
-    else if(auto bits = staticWidth(f.type))
-        width = constantInt(static_cast<std::int32_t>(*bits), f.loc);
-    else
-        throw EvalError("unsupported simple field type", f.loc);
-
-    Node node{NodePayload{IntFieldData{f.type, f.attrs, width, value}}};
-    node.loc = f.loc;
-    node.size = width;
-    return addNode(std::move(node));
-}
-
-NodeId LayoutInstantiator::instantiateCompoundField(FieldId,
-                                                    const SimpleField& f)
-{
-    unsigned count = f.type == SimpleType::Rect ? 4 : 2;
-    std::vector<NodeId> children;
-    children.reserve(count);
-    for(unsigned i = 0; i < count; ++i)
-    {
-        SymId width = constantInt(16, f.loc);
-        Node node{NodePayload{
-            IntFieldData{SimpleType::Integer, 0, width, noSym}}};
-        node.loc = f.loc;
-        node.size = width;
-        children.push_back(addNode(std::move(node)));
-    }
-    return makeSequence(children, f.loc);
-}
-
-NodeId LayoutInstantiator::instantiateFillField(FieldId fieldId,
-                                                const FillField& f)
-{
-    int unitBits = static_cast<int>(f.unit);
-    ScopeId scope = makeScope(fieldId, f.loc);
-    SymId count = f.count.valid() ? pendingSym(f.count, scope, f.loc)
-                                  : constantInt(1, f.loc);
-
-    NodePayload payload = f.align
-                              ? NodePayload{AlignData{f.unit}}
-                              : NodePayload{FillData{f.unit, count}};
-    Node node{std::move(payload)};
-    node.loc = f.loc;
-    NodeId id = addNode(std::move(node));
-
-    Node updated = inst.nodes[id];
-    updated.size =
-        f.align
-            ? addEquationSym(journal, CAlignSize{unitBits}, {updated.start},
-                             f.loc)
-            : addEquationSym(journal, CFillSize{unitBits}, {count}, f.loc);
-    journal.setNode(id, std::move(updated));
-    return id;
-}
-
-NodeId LayoutInstantiator::instantiateHole(FieldId fieldId, bool isArray,
-                                           yy::location loc)
-{
-    NodePayload payload = isArray
-                              ? NodePayload{ArrayElementsHoleData{fieldId}}
-                              : NodePayload{SwitchHoleData{fieldId}};
-    Node node{std::move(payload)};
-    node.loc = loc;
-    node.size = bareSym(loc);
-    return addNode(std::move(node));
-}
-
-// ---------------------------------------------------------------------------
 // BlobBitSource: CPeek over the resource bytes
 // ---------------------------------------------------------------------------
 
@@ -611,9 +294,13 @@ bool LayoutDecoder::decodeSimple(const SimpleField& field, NodeId node,
 
     if(isStringType(field.type))
     {
-        // A supported fixed-width string has a known size; everything else
-        // raises UnknownValue from CStringSize because the value is not
-        // present in a DeRez layout.
+        // Only a fixed-width string without a prefix is decoded from a known
+        // size. The length-prefixed types are rejected explicitly rather than
+        // by leaving their size unknown.
+        if(field.type != SimpleType::String)
+            return fail("string type is not supported by the layout decoder",
+                        field.loc);
+
         std::uint64_t bits = graph.sizeOf(node);
         if(bits % 8 != 0)
             return fail("string field is not byte-aligned", field.loc);
@@ -710,7 +397,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
     DataCompound compound;
     try
     {
-        LayoutInstantiator builder(program, inst, journal, resourceBits);
+        LayoutBuilder builder(inst, journal, resourceBits);
         builder.build(type);
 
         BitReader reader(data);

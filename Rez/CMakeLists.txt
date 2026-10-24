@@ -71,6 +71,8 @@ add_library(RezLib
         Core/Expr.h Core/Expr.cc
         Core/GraphBuild.h Core/GraphBuild.cc
         Core/GraphEval.h Core/GraphEval.cc
+        Core/LayoutBuilder.h Core/LayoutBuilder.cc
+        Core/DataCompoundLayoutBuilder.h Core/DataCompoundLayoutBuilder.cc
         Core/Compile.h Core/Compile.cc
         Core/Journal.h Core/Journal.cc
         Core/Decompile.h Core/Decompile.cc
