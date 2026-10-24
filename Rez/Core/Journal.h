@@ -36,12 +36,18 @@ public:
     IdList<NodeTag> addChildIds(std::span<const NodeId> ids);
 
     // Equations are created whole: the operand run, the equation, and one
-    // incidence per operand.
+    // incidence per operand. The still-unknown operands become pending
+    // evaluation work.
     EquationId addEquation(EquationData data, std::initializer_list<SymId> operands,
                            yy::location loc);
     EquationId addEquation(EquationData data, std::span<const SymId> operands,
                            yy::location loc);
     void addArrayConstraint(ResourceInstance::ArrayConstraint constraint);
+
+    // Syms that may have become computable since the last takePending().
+    // GraphEvaluator::apply drains them; force() asserts the list is empty.
+    std::vector<SymId> takePending();
+    const std::vector<SymId>& pending() const { return pendingSyms; }
 
     // Single-shot changes to existing objects.
     void setSym(SymId id, Sym sym);
@@ -107,9 +113,16 @@ private:
 
     void undo(const Entry& entry);
 
+    struct Checkpoint
+    {
+        std::size_t entries;
+        std::size_t pending;
+    };
+
     ResourceInstance& inst;
     std::vector<Entry> entries;
-    std::vector<std::size_t> checkpoints;
+    std::vector<Checkpoint> checkpoints;
+    std::vector<SymId> pendingSyms;
 };
 
 #endif // REZ_CORE_JOURNAL_H

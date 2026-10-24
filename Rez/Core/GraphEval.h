@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -20,14 +21,19 @@ public:
 
 class Journal;
 
-// Graph evaluator: forces symbols, computes positions and sizes, prepares
-// strings. Shared between Rez and DeRez.
+// Graph evaluator: propagates values through the equation graph and answers
+// queries about them. Evaluation is a worklist fixpoint started by apply();
+// force() is a plain read once the graph is settled.
 class GraphEvaluator
 {
 public:
     GraphEvaluator(ResourceInstance& inst, BitSource& bits, Journal& journal)
         : inst(inst), bits(bits), journal(journal)
     {}
+
+    // Enqueue the given syms and propagate to a fixpoint. The journal's pending
+    // list is the usual input.
+    void apply(std::span<const SymId> pending);
 
     Value force(SymId id);
     std::int32_t forceInt(SymId id);
@@ -46,6 +52,16 @@ public:
     static unsigned stringPrefixBits(SimpleType type);
 
 private:
+    void enqueue(SymId id);
+    void evaluateSym(SymId id);
+    void enqueueOperands(const Equation& equation);
+    void enqueueNeighbors(SymId id);
+    [[noreturn]] void explainUnknown(SymId id);
+
+    // Operand read used during evaluation: reports missing information as an
+    // exception instead of running the diagnostic path in explainUnknown().
+    Value read(SymId id) const;
+
     Value evaluate(const Equation& equation);
     std::string normalizeString(const StringFieldData& data, std::string str,
                                 int declared, yy::location loc) const;
@@ -53,7 +69,7 @@ private:
     ResourceInstance& inst;
     BitSource& bits;
     Journal& journal;
-    std::vector<SymId> stack;
+    std::vector<SymId> worklist;
 };
 
 #endif // REZ_CORE_GRAPHEVAL_H

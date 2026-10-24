@@ -159,6 +159,7 @@ BOOST_AUTO_TEST_CASE(loweringPeek)
 
     StubBitSource bits;
     GraphEvaluator graph(inst, bits, journal);
+    graph.apply(journal.takePending());
     BOOST_CHECK_EQUAL(graph.forceInt(address), 10);
     BOOST_CHECK_EQUAL(graph.forceInt(offset), 3);
     BOOST_CHECK_EQUAL(graph.forceInt(width), 8);
@@ -235,6 +236,7 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
 
     StubBitSource bits;
     GraphEvaluator graph(inst, bits, journal);
+    graph.apply(journal.takePending());
     BOOST_CHECK_EQUAL(asInt(graph.force(a)), 2);
     BOOST_CHECK_EQUAL(asInt(graph.force(b)), 40);
     BOOST_CHECK_EQUAL(graph.forceInt(target), 42);

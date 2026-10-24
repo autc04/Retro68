@@ -3,27 +3,11 @@
 #include "Core/Expr.h"
 #include "Core/Journal.h"
 
-#include <algorithm>
+#include <cassert>
 #include <limits>
-#include <sstream>
 #include <type_traits>
 #include <utility>
 #include <variant>
-
-// ---------------------------------------------------------------------------
-// CycleError
-// ---------------------------------------------------------------------------
-
-struct CycleError : UnknownValue
-{
-    CycleError(std::string message, yy::location loc,
-               std::vector<SymId> cycleSyms)
-        : UnknownValue(std::move(message), std::move(loc)),
-          cycle(std::move(cycleSyms))
-    {}
-
-    std::vector<SymId> cycle;
-};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -77,9 +61,95 @@ static std::int32_t int32Value(std::uint64_t value, yy::location loc)
 // GraphEvaluator
 // ---------------------------------------------------------------------------
 
+void GraphEvaluator::apply(std::span<const SymId> pending)
+{
+    for(SymId id : pending)
+    {
+        if(!id.valid() || id.value >= inst.syms.size())
+            continue;
+
+        if(inst.syms[id].state == SymState::Unknown)
+            worklist.push_back(id);
+        else
+            enqueueNeighbors(id);   // changed outside the evaluator
+    }
+
+    while(!worklist.empty())
+    {
+        SymId id = worklist.back();
+        worklist.pop_back();
+        evaluateSym(id);
+    }
+}
+
+void GraphEvaluator::enqueue(SymId id)
+{
+    if(!id.valid() || id.value >= inst.syms.size())
+        return;
+    if(inst.syms[id].state != SymState::Unknown)
+        return;
+    worklist.push_back(id);
+}
+
+// A sym changed state: every other operand of every incident equation may now
+// be computable. Today that only matters for the equations that produce those
+// operands; once inversion exists it covers them too.
+void GraphEvaluator::enqueueOperands(const Equation& equation)
+{
+    for(std::uint32_t i = 0; i < equation.operands.count; ++i)
+        enqueue(inst.operands[equation.operands[i]]);
+}
+
+void GraphEvaluator::enqueueNeighbors(SymId id)
+{
+    for(IncidenceId incidence = inst.syms[id].incidences; incidence.valid();
+        incidence = inst.incidences[incidence].next)
+        enqueueOperands(inst.equations[inst.incidences[incidence].equation]);
+}
+
+void GraphEvaluator::evaluateSym(SymId id)
+{
+    if(inst.syms[id].state != SymState::Unknown)
+        return;
+
+    for(IncidenceId incidence = inst.syms[id].incidences; incidence.valid();
+        incidence = inst.incidences[incidence].next)
+    {
+        EquationId equationId = inst.incidences[incidence].equation;
+        const Equation& equation = inst.equations[equationId];
+        if(!solvesFor(inst, equation, id))
+            continue;
+
+        try
+        {
+            Value value = evaluate(equation);
+            Sym& sym = inst.syms[id];
+            journal.recordSym(id, sym);
+            sym.value = std::move(value);
+            sym.state = SymState::Known;
+            enqueueNeighbors(id);
+            return;
+        }
+        catch(UnknownValue&)
+        {
+            // Not enough information from this equation; try the next one.
+        }
+        catch(EvalError&)
+        {
+            Sym& sym = inst.syms[id];
+            journal.recordSym(id, sym);
+            sym.state = SymState::Failed;
+            enqueueNeighbors(id);
+            return;
+        }
+    }
+}
+
 Value GraphEvaluator::force(SymId id)
 {
-    Sym& sym = inst.syms[id];
+    assert(journal.pending().empty());
+
+    const Sym& sym = inst.syms[id];
     switch(sym.state)
     {
         case SymState::Known:
@@ -88,77 +158,63 @@ Value GraphEvaluator::force(SymId id)
         case SymState::Failed:
             throw EvalError("value could not be computed", sym.loc);
 
-        case SymState::Evaluating:
-        {
-            auto it = std::find(stack.begin(), stack.end(), id);
-            std::vector<SymId> cycle(it, stack.end());
-            std::ostringstream msg;
-            msg << "cyclic dependency";
-            for(SymId s : cycle)
-                msg << " -> sym#" << s.value;
-            throw CycleError(msg.str(), sym.loc, std::move(cycle));
-        }
-
         case SymState::Unknown:
-        {
-            journal.recordSym(id, sym);
-            sym.state = SymState::Evaluating;
-            stack.push_back(id);
-            try
-            {
-                // Try each equation that mentions this sym. An equation that
-                // cannot produce a value is skipped; the last reason is kept
-                // so a lone failing equation still explains itself.
-                std::string reason;
-                for(IncidenceId incidence = sym.incidences; incidence.valid();
-                    incidence = inst.incidences[incidence].next)
-                {
-                    EquationId equationId = inst.incidences[incidence].equation;
-                    if(!solvesFor(inst, inst.equations[equationId], id))
-                        continue;
-                    try
-                    {
-                        Value value = evaluate(inst.equations[equationId]);
-                        stack.pop_back();
-                        sym.value = std::move(value);
-                        sym.state = SymState::Known;
-                        return sym.value;
-                    }
-                    catch(CycleError&)
-                    {
-                        throw;
-                    }
-                    catch(UnknownValue& e)
-                    {
-                        reason = e.what();
-                    }
-                }
-
-                if(reason.empty())
-                    unknown("value is not determined", sym.loc);
-                throw UnknownValue(reason, sym.loc);
-            }
-            catch(CycleError&)
-            {
-                stack.pop_back();
-                sym.state = SymState::Unknown;
-                throw;
-            }
-            catch(UnknownValue&)
-            {
-                stack.pop_back();
-                sym.state = SymState::Unknown;
-                throw;
-            }
-            catch(...)
-            {
-                stack.pop_back();
-                sym.state = SymState::Failed;
-                throw;
-            }
-        }
+            explainUnknown(id);
     }
     throw std::logic_error("unreachable");
+}
+
+Value GraphEvaluator::read(SymId id) const
+{
+    const Sym& sym = inst.syms[id];
+    switch(sym.state)
+    {
+        case SymState::Known:
+            return sym.value;
+
+        case SymState::Failed:
+            throw EvalError("value could not be computed", sym.loc);
+
+        case SymState::Unknown:
+            throw UnknownValue("value is not determined", sym.loc);
+    }
+    throw std::logic_error("unreachable");
+}
+
+// The graph is settled, so an unknown sym cannot be produced. Re-evaluating its
+// equations without mutating anything recovers the reason for the diagnostic.
+[[noreturn]] void GraphEvaluator::explainUnknown(SymId id)
+{
+    const Sym& sym = inst.syms[id];
+    std::string reason;
+
+    for(IncidenceId incidence = sym.incidences; incidence.valid();
+        incidence = inst.incidences[incidence].next)
+    {
+        EquationId equationId = inst.incidences[incidence].equation;
+        const Equation& equation = inst.equations[equationId];
+        if(!solvesFor(inst, equation, id))
+            continue;
+
+        try
+        {
+            (void)evaluate(equation);
+        }
+        catch(UnknownValue& e)
+        {
+            reason = e.what();
+        }
+        catch(EvalError&)
+        {
+            // A settled graph cannot turn a failure into a value; the sym
+            // would be Failed, not Unknown.
+            throw;
+        }
+    }
+
+    if(reason.empty())
+        unknown("value is not determined", sym.loc);
+    throw UnknownValue(reason, sym.loc);
 }
 
 std::int32_t GraphEvaluator::forceInt(SymId id)
@@ -176,10 +232,6 @@ std::optional<Value> GraphEvaluator::tryEvaluate(EquationId id, SymId query)
     {
         return evaluate(equation);
     }
-    catch(CycleError&)
-    {
-        throw;
-    }
     catch(UnknownValue&)
     {
         return std::nullopt;
@@ -191,7 +243,7 @@ Value GraphEvaluator::evaluate(const Equation& equation)
     const yy::location& loc = equation.loc;
     const auto op = [&](std::uint32_t i)
     {
-        return force(operandAt(inst, equation, i));
+        return read(operandAt(inst, equation, i));
     };
     const auto opInt = [&](std::uint32_t i)
     {
@@ -264,21 +316,13 @@ Value GraphEvaluator::evaluate(const Equation& equation)
 
             else if constexpr(std::is_same_v<T, CDeclaredWidth>)
             {
-                try
-                {
-                    std::int32_t width = opInt(1);
-                    if(width < 0)
-                        fail("negative string length", loc);
-                    return Value{width};
-                }
-                catch(CycleError&)
-                {
-                    // A self-referential declared length (ppat idiom) has no
-                    // unique solution. The supplied content is the sensible
-                    // base, matching Apple Rez. The -1 is memoized, so the
-                    // fallback is chosen once per field occurrence.
-                    return Value{std::int32_t{-1}};
-                }
+                // Self-referential widths (the ppat idiom) currently stall as
+                // Unknown; the content-length fallback awaits a cycle-aware
+                // design.
+                std::int32_t width = opInt(1);
+                if(width < 0)
+                    fail("negative string length", loc);
+                return Value{width};
             }
         },
         equation.data);

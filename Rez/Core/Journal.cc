@@ -6,7 +6,7 @@
 
 void Journal::checkpoint()
 {
-    checkpoints.push_back(entries.size());
+    checkpoints.push_back(Checkpoint{entries.size(), pendingSyms.size()});
 }
 
 void Journal::rollback()
@@ -14,13 +14,14 @@ void Journal::rollback()
     if(checkpoints.empty())
         throw std::logic_error("journal rollback without a checkpoint");
 
-    std::size_t target = checkpoints.back();
+    Checkpoint target = checkpoints.back();
     checkpoints.pop_back();
-    while(entries.size() > target)
+    while(entries.size() > target.entries)
     {
         undo(entries.back());
         entries.pop_back();
     }
+    pendingSyms.resize(target.pending);
 }
 
 SymId Journal::addSym(Sym sym)
@@ -79,8 +80,17 @@ EquationId Journal::addEquation(EquationData data, std::span<const SymId> operan
         IncidenceId incidence = inst.incidences.add(
             Incidence{id, inst.syms[sym].incidences});
         inst.syms[sym].incidences = incidence;
+        if(inst.syms[sym].state == SymState::Unknown)
+            pendingSyms.push_back(sym);
     }
     return id;
+}
+
+std::vector<SymId> Journal::takePending()
+{
+    std::vector<SymId> pending = std::move(pendingSyms);
+    pendingSyms.clear();
+    return pending;
 }
 
 void Journal::addArrayConstraint(ResourceInstance::ArrayConstraint constraint)
@@ -95,6 +105,7 @@ void Journal::setSym(SymId id, Sym sym)
 {
     entries.push_back(SymChange{id, inst.syms[id]});
     inst.syms[id] = std::move(sym);
+    pendingSyms.push_back(id);
 }
 
 void Journal::setNode(NodeId id, Node node)

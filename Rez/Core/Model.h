@@ -155,7 +155,6 @@ using DataArena = Arena<DataTag, DataCompound>;
 enum class SymState
 {
     Unknown,
-    Evaluating,
     Known,
     Failed
 };

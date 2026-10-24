@@ -79,7 +79,7 @@ interface visible without scrolling through implementations.
   syms and equations, linked by per-sym incidence lists.
 - Source-level expressions are **lowered** into equations at instantiation
   time: each occurrence of an `Expr` becomes a chain of equations with an
-  explicit operand list. There is no AST interpreter at force time.
+  explicit operand list. There is no AST interpreter at evaluation time.
 - Forcing a symbol is lazy and memoized.
 - Dependencies are explicit; cycles are diagnosed with a dependency chain.
 - Unknown must never be coerced to zero.
@@ -421,7 +421,7 @@ bipartite graph: each sym links to the equations that mention it, and each
 equation links to its operands.
 
 ```cpp
-enum class SymState { Unknown, Evaluating, Known, Failed };
+enum class SymState { Unknown, Known, Failed };
 
 struct Sym {
     SymState state = SymState::Unknown;
@@ -449,7 +449,7 @@ using EquationData = std::variant<
     CFillSize,      // operands: [out, count] + unitBits
     CAlignSize,     // operands: [out, start(node)] + boundaryBits
     CStringSize,    // operands: [out, value, declared?]; [out] alone is unknown
-    CDeclaredWidth  // operands: [out, width] — -1 when self-referential
+    CDeclaredWidth  // operands: [out, width]
 >;
 ```
 
@@ -462,11 +462,10 @@ using EquationData = std::variant<
 - Equations are immutable after creation. Operand lists live in
   `ResourceInstance::operands`, incidences in an incidence arena. Prepending an
   incidence rewrites the sym's head, which is journaled as a symbol change.
-- Incidence lists are singly linked, so forcing a sym walks only the equations
-  that mention it; there is no scan over all equations.
-- A hole's size symbol has **no equation**. Nothing determines it, so forcing
-  it reports unknown; it becomes known only when the hole is replaced by a real
-  subtree.
+- Incidence lists are singly linked, so propagating a sym walks only the
+  equations that mention it; there is no scan over all equations.
+- A hole's size symbol has **no equation**. Nothing determines it, so it stays
+  unknown until the hole is replaced by a real subtree.
 
 The abstract operation on an equation is:
 
@@ -479,22 +478,51 @@ tryEvaluate(equation, query) -> optional<Value> | throws
   cannot be inverted for `query`;
 - `EvalError`: a real failure (contradiction, invalid value).
 
-`force(sym)` walks the sym's incidences and calls `tryEvaluate` on each: the
-first value wins, `nullopt` moves to the next equation, and an `EvalError`
-fails. Because an unknown input yields `nullopt` rather than an exception, one
-unusable equation does not stop another from producing the value.
+`tryEvaluate` is the public form of that operation. The worklist uses
+`evaluate` directly and maps the exceptions to state transitions.
 
-Forcing rules:
+Evaluation is propagation over a worklist, not on-demand recursion. The journal
+collects the syms that may have become computable: `addEquation` appends every
+still-unknown operand, and `setSym` appends the sym. `GraphEvaluator::apply()`
+drains that list and propagates to a fixpoint:
 
-- `Known`: return memoized value.
-- `Failed`: propagate failure.
-- `Evaluating`: report a cycle with the dependency stack.
-- `Unknown`: mark evaluating, push, try each incidence, memoize, pop.
+- a pending sym that is still `Unknown` enters the worklist;
+- one that is already `Known` or `Failed` — it changed outside the evaluator,
+  e.g. through a hole decision — enqueues the operands of all its incident
+  equations.
 
-An equation that needs an unresolved hole, or a position that is not anchored,
-throws `UnknownValue`. The symbol returns to `Unknown` and is tried again on
-the next force, so it can become known later in the same decode. Any other
-exception marks the symbol `Failed` permanently.
+For each popped sym, the evaluator walks its incidences. Equations that do not
+solve for the sym are skipped. A value marks the sym `Known` and enqueues the
+operands of all its incident equations; `UnknownValue` moves on to the next
+equation and leaves the sym `Unknown`; `EvalError` marks it `Failed` and
+enqueues the neighbours. The worklist order does not affect the result, because
+values are only ever added.
+
+An equation reads its operands with a three-valued read that throws
+`UnknownValue` for a missing operand. It deliberately does not go through the
+diagnostic path in `force`: that path re-evaluates, which would turn a missing
+operand into recursive evaluation instead of leaving the work to the worklist.
+
+`force(sym)` is then a plain query, valid once the pending list is empty:
+
+- `Known`: return the value.
+- `Failed`: throw `EvalError`.
+- `Unknown`: `explainUnknown` re-evaluates the equations that produce the sym,
+  without mutating anything, to recover the diagnostic reason.
+
+The `Evaluating` state and the dependency stack are gone, and with them cycle
+reporting. A cycle never becomes known, so it simply stalls as `Unknown`. Two
+consequences are accepted for now:
+
+- A self-referential declared string width (the ppat idiom) no longer falls
+  back to the content length; the field stays unknown and Rez rejects the
+  resource (`SelfReferentialWidth.r`).
+- `CPeek` reads layout positions through the `BitSource`; those positions are
+  not operands of the peek equation, so a peek that becomes computable later is
+  not re-enqueued and can stay unknown (`Issue250.r`).
+
+Both are pinned by `KnownFailure` tests. Fixing them needs cycle-aware
+evaluation and a way for a peek to declare the positions it depends on.
 
 Unknown results never invalidate known ones. A known sym was derived from
 operands that were already known, so nothing decided later can contradict it.
@@ -503,8 +531,8 @@ changes the tree and adds syms and equations; it never retracts a value.
 
 Outcomes are therefore three-valued at the core boundary:
 
-- **unknown**: `UnknownValue` (including `CycleError`); the current state does
-  not determine the value yet.
+- **unknown**: `UnknownValue`; the current state does not determine the value
+  yet.
 - **invalid**: `EvalError`; the value is definitely wrong.
 - **known**: a `Value`.
 
@@ -514,7 +542,8 @@ move, or falls back to `data`.
 
 ### Expression lowering
 
-Source-level expressions (`Expr` trees) are never interpreted at force time.
+Source-level expressions (`Expr` trees) are never interpreted at evaluation
+time.
 Instead, instantiation runs in two passes:
 
 1. **Structure pass.** Walk the schema and data tree. Create all layout
@@ -557,8 +586,8 @@ a label reference.
 After lowering, the graph contains equations and the syms they mention.
 `Rez/Core/Expr.{h,cc}` holds the lowering pass, constant-only evaluation
 (`evalConstExpr`), and the shared arithmetic primitives (`applyBinary`,
-`applyUnary`, `toInt`, `toString`, `literalInt`); the graph itself is forced by
-`Rez/Core/GraphEval.{h,cc}`. The AST walker (`ExprEvaluator`) and the provider
+`applyUnary`, `toInt`, `toString`, `literalInt`); the graph itself is
+propagated by `Rez/Core/GraphEval.{h,cc}`. The AST walker (`ExprEvaluator`) and the provider
 interface (`EvalServices`) no longer exist.
 
 The only driver-specific hook that remains is the bit source for `CPeek`.
@@ -577,8 +606,7 @@ Outcomes are three-valued:
 
 Consumers choose the unknown policy:
 
-- Rez: an unknown value in a required position is an error; `CycleError` is
-  an `UnknownValue`.
+- Rez: an unknown value in a required position is an error.
 - DeRez: an unknown value means this decode attempt cannot proceed; the
   decoder may try another decision or fall back to `data`.
 - Parse-time constant folding in `RezWorld` uses `literalInt` and treats
@@ -748,8 +776,8 @@ size(seq)    = end(seq) - start(seq)
   separate position kind.
 - `align` depends on the absolute start; if the start is unknown, the padding
   is unknown. Align works on leaves, whose start symbols are never reassigned.
-- `startOf`, `endOf`, and `sizeOf` force the necessary symbols and memoize the
-  result. An unanchored or hole-dependent position raises `UnknownValue`.
+- `startOf`, `endOf`, and `sizeOf` query already-propagated symbols. An
+  unanchored or hole-dependent position raises `UnknownValue`.
 - Because the root's end is `RootEnd`, `size(root)` is the resource size by
   construction, so a layout that does not cover the resource is no longer
   rejected by comparing sizes. It surfaces as a contradiction once the
@@ -857,10 +885,10 @@ references.
 - Fixed ints/booleans/bitstrings: width.
 - `point`/`rect`: 2/4 times 16 bits.
 - Strings: declared length when resolvable; otherwise content length.
-  Self-referential/tautological length expressions fall back to content
-  length, matching observed Apple behavior. The decision is the value of the
-  field's `CDeclaredWidth` symbol (`-1` for the fallback), so it is memoized
-  once per occurrence and is covered by symbol rollback.
+  A declared length that depends on the string's own size (the ppat idiom) has
+  no unique solution; it currently stalls as unknown instead of falling back to
+  the content length. See `SelfReferentialWidth.r`. The decision is otherwise
+  the value of the field's `CDeclaredWidth` symbol, covered by symbol rollback.
 - `pstring`/`wstring`: length header plus content.
 - Arrays: sum of element sizes.
 - `Align`: `(boundary - start % boundary) % boundary`.
@@ -868,19 +896,21 @@ references.
 ### Content and peeks
 
 `$$Word`/`$$Long`/`$$BitField` lower to `CPeek` nodes in the symbol graph.
-When forced, a `CPeek` reads from the symbolic content provider, not only
+When evaluated, a `CPeek` reads from the symbolic content provider, not only
 from an already-materialized buffer. This handles forward references and
 values needed before materialization. The provider walks the layout tree,
-forces the relevant nodes, and extracts bits; cycles are detected by the
-graph's dependency tracking.
+computes the relevant positions, and extracts bits. The positions a peek reads
+are not operands of its equation, so they are not part of the dependency graph:
+a peek that cannot be evaluated yet is not retried when those positions become
+known. This is the `Issue250` regression.
 
 ### Materialization
 
-1. Force `sizeOf(root)`.
+1. Read `sizeOf(root)`.
 2. Reject negative sizes and sizes over the configured limit.
 3. Allocate a `BitWriter` with the resolved size.
 4. Emit recursively in source order.
-5. Verify the final write position equals the forced size.
+5. Verify the final write position equals the resolved size.
 
 The default maximum resource size is 16 MB (the classic resource-file limit),
 overridable for experimentation.
@@ -1009,7 +1039,7 @@ label/count tables.
    selected case's fields. Selection uses the decoded key when available and is
    verified by recompilation otherwise. (Safe when a decoded key selects
    exactly one case; tentative otherwise.)
-5. **Resolve a symbol.** Force a size, count, or position. A resolved count
+5. **Resolve a symbol.** Query a size, count, or position. A resolved count
    enables move 3; a resolved size enables a front or back move or makes the
    enclosing size known. (Safe: it only propagates values the recorded state
    already determines.)
@@ -1032,7 +1062,7 @@ verifiable and undoable through the journal.
 
 A search strategy should apply safe moves to a fixpoint before trying any
 tentative move, then apply the safe closure again after each tentative step.
-This is the usual propagation phase of a constraint search: forced work is
+This is the usual propagation phase of a constraint search: resolved work is
 shared by all branches. Safe does not mean infallible; a safe move can fail on
 contradictory input, which kills the current state and backtracks to the
 nearest tentative branch. When two safe moves are symmetric alternatives (for
@@ -1066,7 +1096,7 @@ between two siblings, not either node.
   the decoded element are placed normally, but their label-table keys are
   **pending**: each key holds the symbolic value (`SymId`) of every unresolved
   path component. When the total count is resolved, the symbolic values are
-  forced, the concrete path is formed, and the key is inserted (or checked for
+  queried, the concrete path is formed, and the key is inserted (or checked for
   conflict). If the count is never resolved and the label is needed, the
   decode cannot complete. Elements instantiated at the front have concrete
   indices and are inserted immediately.
@@ -1145,7 +1175,7 @@ cursor-based left-to-right decoder.
 
 ### Data tree and output
 
-The final stage attempts to build a data tree from the layout, the forced
+The final stage attempts to build a data tree from the layout, the evaluated
 symbols, and the resource bytes, using the same
 `DataItem`/`DataCompound` shapes as the parser. The tree can be:
 
@@ -1155,7 +1185,8 @@ symbols, and the resource bytes, using the same
 The attempt succeeds only if no holes remain and every position and value it
 needs is known; otherwise the resource falls back to `data`. How much of this
 walk becomes a separate forcing/propagation stage is still open; for now the
-attempt forces on demand.
+attempt queries symbols on demand (the journal's pending list is applied
+before any query).
 
 If the attempt fails for any reason — a hole, an unknown position or value, a
 constant/key mismatch, or a failed recompilation — DeRez emits a `data`
@@ -1443,7 +1474,9 @@ file-format handling.
 
 - Core evaluation uses exceptions for failure; drivers convert them to
   diagnostics.
-- Cycle reports include the chain (`A depends on B depends on A`).
+- Cycle reports include the chain (`A depends on B depends on A`) once cycle
+  detection exists; at present a cycle stalls as unknown and surfaces as an
+  ordinary "value is not determined" diagnostic.
 - Structural failures abort the current resource; array-count mismatches are
   reported and compilation may continue where meaningful.
 - Every diagnostic carries a source location where one exists.
@@ -1460,7 +1493,8 @@ file-format handling.
 
 ### Performance
 
-- Lazy forcing with memoization is O(nodes + edges) for acyclic layouts.
+- Worklist propagation visits each sym until it becomes known, O(nodes +
+  edges) for acyclic layouts.
 - Peeks are local; a tree walk is acceptable at resource sizes.
 - DeRez search is memoized on `(schema node, bit position)` and bounded by
   explicit limits.
@@ -1493,7 +1527,8 @@ references, convergence, latent hangs/crashes, or the inverse direction.
 ### Chosen: lower expressions into the symbol graph
 
 Source-level expressions are lowered to equations at instantiation time rather
-than interpreted by an AST walker at force time. This makes every dependency
+than interpreted by an AST walker at evaluation time. This makes every
+dependency
 an explicit operand edge in the graph, which is required for DeRez equation
 solving (e.g., `x = Label2 - Label1` must be visible as a `CBinary` equation
 over `start2` and `start1`, not hidden inside an opaque evaluation). Lowering
@@ -1521,9 +1556,11 @@ decoder, and formatter live in the global namespace alongside the front end.
 
 ### Cycles
 
-- Rez: a hard cycle in a size/value used for layout is an error with a
-  dependency chain.
-- Tautological/self-dependent string length: fall back to content length.
+- Rez: a cycle in a size or value used for layout currently stalls as unknown,
+  which surfaces as "value is not determined". Cycle detection with a dependency
+  chain is not implemented.
+- Tautological/self-dependent string length: used to fall back to the content
+  length; that fallback is pending cycle-aware evaluation.
 - DeRez: an unresolved dependency needed to decode means fallback to `data`.
 - Never silently use zero.
 
@@ -1558,9 +1595,9 @@ Shared core and tools:
   (`evalConstExpr`), shared arithmetic primitives (`applyBinary`,
   `applyUnary`, `toInt`, `toString`), constant folding (`literalInt`),
   `UnknownValue`, and width helpers.
-- `Rez/Core/GraphEval.{h,cc}` — `GraphEvaluator` (force, `tryEvaluate`,
-  positions and sizes, string preparation) and the `BitSource` interface for
-  `CPeek`.
+- `Rez/Core/GraphEval.{h,cc}` — `GraphEvaluator` (worklist propagation via
+  `apply`, `force` as a query, `tryEvaluate`, positions and sizes, string
+  preparation) and the `BitSource` interface for `CPeek`.
 - `Rez/Core/Journal.{h,cc}` — the undo journal and its checkpoint stack.
 - `Rez/Core/LayoutBuilder.{h,cc}` — the shared layout builder: node and
   symbol creation, field dispatch, the structural pass, lowering, and the

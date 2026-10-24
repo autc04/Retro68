@@ -251,6 +251,7 @@ public:
     }
 
     std::size_t forceRootSize();
+    void settle(Journal& journal) { graph.apply(journal.takePending()); }
     void checkArrayConstraints();
     std::string emit();
     std::string dump();
@@ -424,6 +425,7 @@ CompileResult compileResource(const Program& program,
         builder.build(type);
 
         Materializer materializer(inst, journal, ctx);
+        materializer.settle(journal);
         materializer.checkArrayConstraints();
         materializer.forceRootSize();
         result.data = materializer.emit();

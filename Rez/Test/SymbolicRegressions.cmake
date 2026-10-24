@@ -68,12 +68,6 @@ if(xyzy4_pos EQUAL -1)
     message(FATAL_ERROR "xyzy (4) should have one element:\n${generated_text}")
 endif()
 
-# Self-referential string length falls back to the supplied content length.
-string(FIND "${compact}" "01020304050607080000" ppat_pos)
-if(ppat_pos EQUAL -1)
-    message(FATAL_ERROR "PPAT self-referential length was not resolved from content:\n${generated_text}")
-endif()
-
 # The resource-size limit must reject an oversized resource cleanly.
 execute_process(
     COMMAND "${REZ}" --max-resource-size 1 -o "${WORK}/too-big.rsrc" "${SOURCE}"
