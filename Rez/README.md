@@ -107,7 +107,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
 
-Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Positions and the per-node structural relations are built by `buildStructuralEquations` (`Rez/Core/GraphBuild.cc`): it assigns each node's `end` to the next sibling's `start` and emits `end = start + size` per field (`size = end - start` per sequence).
+Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Position boundaries are assigned during instantiation, top-down: every instantiate function receives its node's `start` and `end`, a field emits `end = start + size`, and a sequence emits `size = end - start`.
 
 ### Layout tree node kinds
 
@@ -119,7 +119,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 | Component | Responsibility | File |
 |---|---|---|
-| `LayoutBuilder` | Schema → layout; nodes, symbols, scopes, structural pass, lowering | `Rez/Core/LayoutBuilder.{h,cc}` |
+| `LayoutBuilder` | Schema → layout; nodes, symbols, scopes, boundary assignment, lowering | `Rez/Core/LayoutBuilder.{h,cc}` |
 | `DataCompoundLayoutBuilder` | Rez hooks: values, arrays, switches, counts | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
 | `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()`; collects syms that need evaluation and runtime dependencies | `Rez/Core/Journal.{h,cc}` |
 | `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
@@ -127,7 +127,6 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
 | `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Bits.cc` |
 | `lowerExpr` | Turns each `Expr` occurrence into an equation | `Rez/Core/Expr.cc` |
-| `buildStructuralEquations` | Shares sibling boundaries and emits `end = start + size` per node | `Rez/Core/GraphBuild.cc` |
 | `compileResource` | Creates `ResourceInstance`, builds, lowers, checks, emits | `Rez/Core/Compile.{h,cc}` |
 | `RezWorld` | Owns `Program` + parser builder stacks; turns parsed resources into `Resource`s | `Rez/RezWorld.{h,cc}` |
 
@@ -139,4 +138,4 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 4. The driver calls `GraphEvaluator::apply(journal.takePending())` to propagate values to a fixpoint; `Materializer` then reads `rootSize`, checks array counts and the 16 MB limit, and emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 
-The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/LayoutBuilder.cc` (instantiation and the structural pass) together with `Rez/Core/DataCompoundLayoutBuilder.cc` (Rez's data hooks), `Rez/Core/Expr.cc` (`lowerExpr`), and `Rez/Core/GraphEval.cc` (`GraphEvaluator::tryEvaluate`).
+The one place to start reading is `Rez/Core/Model.h`; the one place to follow behavior is `Rez/Core/LayoutBuilder.cc` (instantiation and boundary assignment) together with `Rez/Core/DataCompoundLayoutBuilder.cc` (Rez's data hooks), `Rez/Core/Expr.cc` (`lowerExpr`), and `Rez/Core/GraphEval.cc` (`GraphEvaluator::tryEvaluate`).

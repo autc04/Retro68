@@ -8,9 +8,11 @@
 #include "RezWorld.h"
 #include "Core/Id.h"
 #include "Core/Expr.h"
-#include "Core/GraphBuild.h"
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
+#include "Core/LayoutBuilder.h"
+#include "ResType.h"
+#include "TypeSpec.h"
 
 #include <iostream>
 #include <string>
@@ -185,6 +187,21 @@ struct NoBits : BitSource
     }
 };
 
+static void parseType(RezWorld& world, const std::string& source)
+{
+    RezLexer lexer(world, "test", source);
+    RezParser parser(lexer, world);
+    parser.parse();
+    BOOST_REQUIRE(!world.hadErrors);
+}
+
+static const TypeDefinition& typeNamed(RezWorld& world, const char *name)
+{
+    auto it = world.getProgram().types.find(TypeSpec(ResType(name)));
+    BOOST_REQUIRE(it != world.getProgram().types.end());
+    return it->second;
+}
+
 // A bit source with one hidden dependency: it reports `dep` until it is known,
 // the way RezBitSource reports an unresolved layout position.
 struct DependentBits : BitSource
@@ -220,34 +237,11 @@ static SymId compSym(Journal& journal, EquationData data,
     return out;
 }
 
-static const Equation& equationOf(const ResourceInstance& inst, SymId sym)
-{
-    IncidenceId incidence = inst.syms[sym].incidences;
-    BOOST_REQUIRE(incidence.valid());
-    return inst.equations[inst.incidences[incidence].equation];
-}
-
 static NodeId testNode(ResourceInstance& inst, NodePayload payload)
 {
     Node node{std::move(payload)};
     node.start = inst.syms.add(Sym{});
     return inst.nodes.add(std::move(node));
-}
-
-static NodeId testField(ResourceInstance& inst, Journal& journal,
-                        std::int32_t bits)
-{
-    NodeId node =
-        testNode(inst, IntFieldData{SimpleType::Integer, 0, noSym, noSym});
-    inst.nodes[node].size = constantSym(journal, bits);
-    return node;
-}
-
-static NodeId testSequence(ResourceInstance& inst, Journal& journal)
-{
-    NodeId node = testNode(inst, SequenceData{});
-    inst.nodes[node].size = journal.addSym(Sym{});
-    return node;
 }
 
 static void linkChildren(ResourceInstance& inst, NodeId parent,
@@ -328,21 +322,25 @@ BOOST_AUTO_TEST_CASE(unknownPropagatesThroughAdd)
 
 BOOST_AUTO_TEST_CASE(boundariesAreSharedBetweenSiblings)
 {
+    RezWorld world;
+    parseType(world, "type 'SIBL' { byte a; integer b; byte c; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "SIBL");
+
     ResourceInstance inst;
+    inst.program = &program;
     Journal journal(inst);
     NoBits bits;
     GraphEvaluator graph(inst, bits, journal);
 
-    NodeId root = testSequence(inst, journal);
-    inst.root = root;
-
-    NodeId a = testField(inst, journal, 8);
-    NodeId b = testField(inst, journal, 16);
-    NodeId c = testField(inst, journal, 8);
-    linkChildren(inst, root, {a, b, c});
-
-    buildStructuralEquations(inst, journal);
+    LayoutBuilder builder(inst, journal);
+    NodeId root = builder.build(type);
     graph.apply(journal.takePending());
+
+    BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 3u);
+    NodeId a = inst.child(root, 0);
+    NodeId b = inst.child(root, 1);
+    NodeId c = inst.child(root, 2);
 
     BOOST_CHECK_EQUAL(graph.startOf(a), 0u);
     BOOST_CHECK_EQUAL(graph.sizeOf(a), 8u);
@@ -361,21 +359,23 @@ BOOST_AUTO_TEST_CASE(boundariesAreSharedBetweenSiblings)
 
 BOOST_AUTO_TEST_CASE(rootEndAnchorsTheLastBoundary)
 {
+    RezWorld world;
+    parseType(world, "type 'ANCH' { byte a; integer b; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "ANCH");
+
     ResourceInstance inst;
+    inst.program = &program;
     Journal journal(inst);
     NoBits bits;
     GraphEvaluator graph(inst, bits, journal);
 
-    NodeId root = testSequence(inst, journal);
-    inst.root = root;
-
-    NodeId a = testField(inst, journal, 8);
-    NodeId b = testField(inst, journal, 16);
-    linkChildren(inst, root, {a, b});
-
-    inst.rootEnd = constantSym(journal, 24);
-    buildStructuralEquations(inst, journal);
+    // 8 + 16 bits, anchored from the resource end.
+    LayoutBuilder builder(inst, journal, 24);
+    NodeId root = builder.build(type);
     graph.apply(journal.takePending());
+
+    NodeId b = inst.child(root, 1);
 
     BOOST_CHECK(inst.nodes[b].end == inst.rootEnd);
     BOOST_CHECK_EQUAL(graph.endOf(b), 24u);

@@ -80,8 +80,10 @@ interface visible without scrolling through implementations.
 - Source-level expressions are **lowered** into equations at instantiation
   time: each occurrence of an `Expr` becomes a chain of equations with an
   explicit operand list. There is no AST interpreter at evaluation time.
-- Forcing a symbol is lazy and memoized.
-- Dependencies are explicit; cycles are diagnosed with a dependency chain.
+- Values propagate through the graph to a fixpoint; a query is a plain read
+  once the graph has settled.
+- Dependencies are explicit, including the layout state a peek reads. A cycle
+  is not diagnosed; it simply leaves its symbols unknown.
 - Unknown must never be coerced to zero.
 - The number of passes is irrelevant: dependencies are resolved when needed.
 - Hard bounds (negative sizes, overflow, maximum resource size) are checked
@@ -542,26 +544,20 @@ move, or falls back to `data`.
 ### Expression lowering
 
 Source-level expressions (`Expr` trees) are never interpreted at evaluation
-time.
-Instead, instantiation runs in two passes:
+time. Instead, instantiation runs in two passes:
 
 1. **Structure pass.** Walk the schema and data tree. Create all layout
-   nodes, register all labels and counts, create size and start symbols for
-   every node (and end symbols in DeRez). Record which `ExprId` belongs to
+   nodes, register all labels and counts, and record which `ExprId` belongs to
    which field width, value, fill count, etc., along with the `ScopeId` needed
-   to lower it.
-2. **Equation pass.** Build equations from the finished tree. Structural
-   equations connect each node's `size`, `start`, and `end` to its anchor and
-   to its siblings' sizes; lowered equations come from each recorded
-   `(ExprId, ScopeId)` pair.
+   to lower it. Every instantiate function receives its node's two boundary
+   symbols and emits the node's structural relation as it goes: `end = start +
+   size` for a field, `size = end - start` for a sequence.
+2. **Expression pass.** Lower each recorded `(ExprId, ScopeId)` pair into the
+   symbol graph.
 
-Both kinds are created in one pass because an operand list depends on the
-final child lists; a hole move later removes and re-adds the affected
-structural equations the same way.
-
-Because the structure pass completes before equations are built, all labels
-and counts are already registered when an expression references them. Forward
-references resolve through the same tables as backward references.
+The order matters only for lowering: all labels and counts are registered
+before an expression is lowered, so forward references resolve through the same
+tables as backward references.
 
 Lowering rules:
 
@@ -855,22 +851,33 @@ comparison or non-DFS search would require a different design.
 
 ### Instantiation
 
-Schema x data -> layout, in two passes:
+Schema x data -> layout.
 
-**Pass 1 — structure:**
+Every instantiate function takes the node's two boundary symbols (`start`,
+`end`) and returns a node whose boundaries are exactly those. A field list
+allocates one shared boundary symbol per gap before instantiating the children,
+so neighbouring siblings share a symbol and no linking equation is needed.
 
 - `Sequence`: walk fields; value-consuming fields consume data items;
-  constants consume nothing. This is the only grouping node kind.
+  constants consume nothing. Each child gets a pair of adjacent boundaries.
 - `Array`: split the grouped data tree into elements using declared
   separators and the element schema, then instantiate the elements as a
   sequence. Each element is a nested sequence with a subscript and
-  `ArrayIndex`.
+  `ArrayIndex`. The element count is only discovered while consuming the
+  stream, so each element gets a fresh trailing boundary; the last one is
+  linked to the array's end with a zero-distance relation.
 - `Switch`: select the compiled case by the data tag and instantiate its
-  fields as a sequence.
+  fields as a sequence with the switch's boundaries.
 - `Label`: create a zero-size node and register it in the label table.
 - `SimpleField`: create the node; record width/content/value expressions
   for lowering.
 - `Fill`/`Align`: create the node; record count expressions for lowering.
+
+Structural relations are emitted during instantiation: a field defines `end =
+start + size`, a sequence derives `size = end - start`, and an empty sequence
+links its own boundaries (`end = start + 0`). The root's start is the constant
+zero; its end is `RootEnd` in DeRez, and in Rez it is a bare symbol defined by
+the last field.
 
 **Pass 2 — lowering:**
 
@@ -1630,7 +1637,7 @@ Shared core and tools:
   preparation) and the `BitSource` interface for `CPeek`.
 - `Rez/Core/Journal.{h,cc}` — the undo journal and its checkpoint stack.
 - `Rez/Core/LayoutBuilder.{h,cc}` — the shared layout builder: node and
-  symbol creation, field dispatch, the structural pass, lowering, and the
+  symbol creation, boundary assignment, field dispatch, lowering, and the
   data hooks whose defaults build a schema-only layout.
 - `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` — the Rez subclass: token
   cursor, value consumption, array elements, switch cases, counts.

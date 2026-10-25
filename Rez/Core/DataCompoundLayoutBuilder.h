@@ -40,9 +40,9 @@ protected:
     std::vector<ExprId> takeCompound(const SimpleField& field, ScopeId scope,
                                      bool inElement) override;
     NodeId instantiateArray(FieldId fieldId, const ArrayField& field,
-                            bool inElement) override;
+                            bool inElement, SymId start, SymId end) override;
     NodeId instantiateSwitch(FieldId fieldId, const SwitchField& field,
-                             bool inElement) override;
+                             bool inElement, SymId start, SymId end) override;
     void checkListEnd(bool inElement, yy::location loc) override;
 
 private:

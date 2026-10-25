@@ -1,5 +1,6 @@
 #include "Core/DataCompoundLayoutBuilder.h"
 
+#include "Core/GraphBuild.h"
 #include "Core/Journal.h"
 
 #include <utility>
@@ -135,7 +136,8 @@ std::vector<ExprId> DataCompoundLayoutBuilder::takeCompound(const SimpleField& f
 
 NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
                                                    const ArrayField& f,
-                                                   bool inElement)
+                                                   bool inElement, SymId start,
+                                                   SymId end)
 {
     const DataItem& item = takeItem(inElement, f.loc);
     if(item.kind != DataItemKind::Compound)
@@ -150,6 +152,18 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
 
     std::vector<NodeId> elements;
     std::uint32_t slots = countSlots(f.fields);
+
+    // The element count is only known as the stream is consumed, so each
+    // element gets a fresh trailing boundary. The last one is linked to the
+    // array's end below.
+    SymId elementStart = start;
+    auto nextBoundary = [&]()
+    {
+        SymId boundary = bareSym(f.loc);
+        elements.push_back(
+            instantiateFields(f.fields, true, elementStart, boundary, f.loc));
+        elementStart = boundary;
+    };
 
     if(slots == 0)
     {
@@ -174,7 +188,7 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
             if(!f.name.empty())
                 indices[f.name] = static_cast<std::int32_t>(i + 1);
             path.push_back(static_cast<std::int32_t>(i + 1));
-            elements.push_back(instantiateFields(f.fields, true, f.loc));
+            nextBoundary();
         }
     }
     else
@@ -192,7 +206,7 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
                 indices[f.name] = static_cast<std::int32_t>(index);
             path.push_back(static_cast<std::int32_t>(index));
 
-            elements.push_back(instantiateFields(f.fields, true, f.loc));
+            nextBoundary();
 
             if(!cur.atEnd() && (cur.isComma() || cur.isSemicolon()))
                 cur.consumeDelimiter();
@@ -217,12 +231,17 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
         }
     }
 
-    return makeSequence(elements, f.loc);
+    if(!elements.empty())
+        addEquationTo(journal, end, CBinary{BinOp::Add},
+                      {elementStart, constantInt(0, f.loc)}, f.loc);
+
+    return makeSequence(elements, start, end, f.loc);
 }
 
 NodeId DataCompoundLayoutBuilder::instantiateSwitch(FieldId,
                                                     const SwitchField& f,
-                                                    bool inElement)
+                                                    bool inElement, SymId start,
+                                                    SymId end)
 {
     const DataItem& item = takeItem(inElement, f.loc);
     if(item.kind != DataItemKind::Case)
@@ -242,7 +261,8 @@ NodeId DataCompoundLayoutBuilder::instantiateSwitch(FieldId,
     const std::vector<DataToken>& tokens = inst.data(item.caseBody).tokens;
     Cursor saved = cur;
     cur = Cursor{&tokens, 0};
-    NodeId caseNode = instantiateFields(selected->fields, false, selected->loc);
+    NodeId caseNode =
+        instantiateFields(selected->fields, false, start, end, selected->loc);
     cur = saved;
     return caseNode;
 }

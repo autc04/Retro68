@@ -42,15 +42,26 @@ LayoutBuilder::LayoutBuilder(ResourceInstance& inst, Journal& journal,
 
 NodeId LayoutBuilder::build(const TypeDefinition& type)
 {
-    NodeId root = instantiateFields(type.fields, false, rootLocation(type));
+    yy::location loc = rootLocation(type);
+
+    // RootStart is 0.
+    SymId start = constantInt(0, loc);
+
+    // RootEnd anchors the other side in DeRez. In Rez the terminal boundary is
+    // defined by the last field's `end = start + size`.
+    SymId end;
+    if(resourceBits)
+    {
+        inst.rootEnd = constantInt(static_cast<std::int32_t>(*resourceBits), loc);
+        end = inst.rootEnd;
+    }
+    else
+        end = bareSym(loc);
+
+    NodeId root = instantiateFields(type.fields, false, start, end, loc);
     inst.root = root;
     inst.rootSize = inst.nodes[root].size;
 
-    if(resourceBits)
-        inst.rootEnd = constantInt(
-            static_cast<std::int32_t>(*resourceBits), yy::location());
-
-    buildStructuralEquations(inst, journal);
     lowerExpressions(inst, journal, pending);
     return root;
 }
@@ -77,15 +88,16 @@ std::vector<ExprId> LayoutBuilder::takeCompound(const SimpleField&, ScopeId,
 }
 
 NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& field,
-                                       bool)
+                                       bool, SymId start, SymId end)
 {
-    return instantiateHole(fieldId, true, field.loc);
+    return instantiateHole(fieldId, true, start, end, field.loc);
 }
 
 NodeId LayoutBuilder::instantiateSwitch(FieldId fieldId,
-                                        const SwitchField& field, bool)
+                                        const SwitchField& field, bool,
+                                        SymId start, SymId end)
 {
-    return instantiateHole(fieldId, false, field.loc);
+    return instantiateHole(fieldId, false, start, end, field.loc);
 }
 
 void LayoutBuilder::checkListEnd(bool, yy::location)
@@ -96,54 +108,68 @@ void LayoutBuilder::checkListEnd(bool, yy::location)
 // ---------------------------------------------------------------------------
 
 NodeId LayoutBuilder::instantiateFields(IdList<FieldTag> fields,
-                                        bool inElement, yy::location loc)
+                                        bool inElement, SymId start, SymId end,
+                                        yy::location loc)
 {
+    // One boundary symbol per gap. The first child starts at `start`, the last
+    // child ends at `end`, and neighbouring children share the symbol between
+    // them.
+    std::vector<SymId> boundaries;
+    boundaries.reserve(fields.count + 1);
+    boundaries.push_back(start);
+    for(std::uint32_t i = 1; i < fields.count; ++i)
+        boundaries.push_back(bareSym(loc));
+    boundaries.push_back(end);
+
     std::vector<NodeId> children;
     children.reserve(fields.count);
     for(std::uint32_t i = 0; i < fields.count; ++i)
-        children.push_back(instantiateField(inst.fieldAt(fields, i), inElement));
+        children.push_back(instantiateField(inst.fieldAt(fields, i), inElement,
+                                            boundaries[i], boundaries[i + 1]));
 
     checkListEnd(inElement, loc);
-    return makeSequence(children, std::move(loc));
+    return makeSequence(children, start, end, std::move(loc));
 }
 
-NodeId LayoutBuilder::instantiateField(FieldId fieldId, bool inElement)
+NodeId LayoutBuilder::instantiateField(FieldId fieldId, bool inElement,
+                                       SymId start, SymId end)
 {
     const Field& field = inst.field(fieldId);
 
     if(auto f = std::get_if<SimpleField>(&field))
-        return instantiateSimpleField(fieldId, *f, inElement);
+        return instantiateSimpleField(fieldId, *f, inElement, start, end);
 
     if(auto f = std::get_if<ArrayField>(&field))
-        return instantiateArray(fieldId, *f, inElement);
+        return instantiateArray(fieldId, *f, inElement, start, end);
 
     if(auto f = std::get_if<SwitchField>(&field))
-        return instantiateSwitch(fieldId, *f, inElement);
+        return instantiateSwitch(fieldId, *f, inElement, start, end);
 
     if(auto f = std::get_if<LabelField>(&field))
     {
         Node node{LabelData{}};
         node.loc = f->loc;
         node.size = constantInt(0, f->loc);
-        NodeId id = addNode(std::move(node));
+        NodeId id = addFieldNode(std::move(node), start, end);
         journal.setLabel(std::make_pair(f->name, path), id);
         return id;
     }
 
     if(auto f = std::get_if<FillField>(&field))
-        return instantiateFillField(fieldId, *f);
+        return instantiateFillField(fieldId, *f, start, end);
 
     fail("unsupported field", yy::location());
 }
 
 NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
                                              const SimpleField& f,
-                                             bool inElement)
+                                             bool inElement, SymId start,
+                                             SymId end)
 {
     ScopeId scope = makeScope(fieldId, f.loc);
 
     if(f.type == SimpleType::Point || f.type == SimpleType::Rect)
-        return instantiateCompoundField(fieldId, f, scope, inElement);
+        return instantiateCompoundField(fieldId, f, scope, inElement, start, end);
 
     if(isStringType(f.type))
     {
@@ -175,7 +201,6 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
 
         Node node{StringFieldData{f.type, f.attrs, value, declared}};
         node.loc = f.loc;
-        NodeId id = addNode(std::move(node));
 
         SymId size = noSym;
         if(declaredValue)
@@ -201,10 +226,8 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
             size = bareSym(f.loc);
         }
 
-        Node updated = inst.nodes[id];
-        updated.size = size;
-        journal.setNode(id, std::move(updated));
-        return id;
+        node.size = size;
+        return addFieldNode(std::move(node), start, end);
     }
 
     SymId value = pendingSym(takeValue(f, scope, inElement), scope, f.loc);
@@ -223,12 +246,13 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
     Node node{IntFieldData{f.type, f.attrs, width, value}};
     node.loc = f.loc;
     node.size = width;
-    return addNode(std::move(node));
+    return addFieldNode(std::move(node), start, end);
 }
 
 NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId,
                                                const SimpleField& f,
-                                               ScopeId scope, bool inElement)
+                                               ScopeId scope, bool inElement,
+                                               SymId start, SymId end)
 {
     std::vector<ExprId> components = takeCompound(f, scope, inElement);
     std::size_t expected = f.type == SimpleType::Rect ? 4 : 2;
@@ -236,6 +260,13 @@ NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId,
         fail(f.type == SimpleType::Rect ? "expected rect {t,l,b,r}"
                                         : "expected point {v,h}",
              f.loc);
+
+    std::vector<SymId> boundaries;
+    boundaries.reserve(expected + 1);
+    boundaries.push_back(start);
+    for(std::size_t i = 1; i < expected; ++i)
+        boundaries.push_back(bareSym(f.loc));
+    boundaries.push_back(end);
 
     std::vector<NodeId> children;
     children.reserve(expected);
@@ -248,14 +279,16 @@ NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId,
         Node node{IntFieldData{SimpleType::Integer, 0, width, value}};
         node.loc = f.loc;
         node.size = width;
-        children.push_back(addNode(std::move(node)));
+        children.push_back(
+            addFieldNode(std::move(node), boundaries[i], boundaries[i + 1]));
     }
 
-    return makeSequence(children, f.loc);
+    return makeSequence(children, start, end, f.loc);
 }
 
 NodeId LayoutBuilder::instantiateFillField(FieldId fieldId,
-                                           const FillField& f)
+                                           const FillField& f, SymId start,
+                                           SymId end)
 {
     int unitBits = static_cast<int>(f.unit);
     ScopeId scope = makeScope(fieldId, f.loc);
@@ -267,18 +300,16 @@ NodeId LayoutBuilder::instantiateFillField(FieldId fieldId,
                               : NodePayload{FillData{f.unit, count}};
     Node node{std::move(payload)};
     node.loc = f.loc;
-    NodeId id = addNode(std::move(node));
-
-    Node updated = inst.nodes[id];
-    updated.size =
-        f.align ? addEquationSym(journal, CAlignSize{unitBits},
-                                 {updated.start}, f.loc)
-                : addEquationSym(journal, CFillSize{unitBits}, {count}, f.loc);
-    journal.setNode(id, std::move(updated));
-    return id;
+    node.size = f.align
+                    ? addEquationSym(journal, CAlignSize{unitBits}, {start},
+                                     f.loc)
+                    : addEquationSym(journal, CFillSize{unitBits}, {count},
+                                     f.loc);
+    return addFieldNode(std::move(node), start, end);
 }
 
 NodeId LayoutBuilder::instantiateHole(FieldId fieldId, bool isArray,
+                                      SymId start, SymId end,
                                       yy::location loc)
 {
     NodePayload payload = isArray
@@ -287,31 +318,37 @@ NodeId LayoutBuilder::instantiateHole(FieldId fieldId, bool isArray,
     Node node{std::move(payload)};
     node.loc = loc;
     node.size = bareSym(loc);
-    return addNode(std::move(node));
+    return addFieldNode(std::move(node), start, end);
 }
 
-NodeId LayoutBuilder::addNode(Node node)
+NodeId LayoutBuilder::addFieldNode(Node node, SymId start, SymId end)
 {
+    node.start = start;
+    node.end = end;
+    SymId size = node.size;
+    yy::location loc = node.loc;
+
     NodeId id = journal.addNode(std::move(node));
-    Node updated = inst.nodes[id];
-    if(!updated.start.valid())
-        updated.start = bareSym(updated.loc);
-    journal.setNode(id, std::move(updated));
+
+    // The field defines its end, which is the shared boundary with its next
+    // sibling (or the enclosing sequence's end).
+    addEquationTo(journal, end, CBinary{BinOp::Add}, {start, size},
+                  std::move(loc));
     return id;
 }
 
 NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
-                                   yy::location loc)
+                                   SymId start, SymId end, yy::location loc)
 {
     Node node{SequenceData{}};
     node.loc = loc;
-    // A sequence shares its first child's start; addNode only allocates one
-    // for an empty sequence.
-    if(!children.empty())
-        node.start = inst.nodes[children.front()].start;
+    node.start = start;
+    node.end = end;
+    node.size = bareSym(loc);
     node.children = journal.addChildIds(children);
 
-    NodeId id = addNode(std::move(node));
+    NodeId id = journal.addNode(std::move(node));
+    SymId size = inst.nodes[id].size;
 
     for(NodeId child : children)
     {
@@ -320,9 +357,14 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
         journal.setNode(child, std::move(updated));
     }
 
-    Node updated = inst.nodes[id];
-    updated.size = bareSym(loc);
-    journal.setNode(id, std::move(updated));
+    // An empty sequence has nothing to define its end, so it links the two
+    // boundaries itself.
+    if(children.empty())
+        addEquationTo(journal, end, CBinary{BinOp::Add},
+                      {start, constantInt(0, loc)}, loc);
+
+    // A sequence's size is the distance between its two boundaries.
+    addEquationTo(journal, size, CBinary{BinOp::Sub}, {end, start}, loc);
     return id;
 }
 

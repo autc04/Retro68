@@ -34,25 +34,35 @@ protected:
     virtual std::vector<ExprId> takeCompound(const SimpleField& field,
                                              ScopeId scope, bool inElement);
     virtual NodeId instantiateArray(FieldId fieldId, const ArrayField& field,
-                                    bool inElement);
+                                    bool inElement, SymId start, SymId end);
     virtual NodeId instantiateSwitch(FieldId fieldId, const SwitchField& field,
-                                     bool inElement);
+                                     bool inElement, SymId start, SymId end);
     virtual void checkListEnd(bool inElement, yy::location loc);
 
     // --- shared machinery ---
 
+    // Every instantiate function receives the node's two boundary symbols and
+    // returns a node whose start and end are exactly those. A leaf defines the
+    // end from `end = start + size`; a sequence derives `size = end - start`
+    // and gives each child a pair of shared boundaries.
     NodeId instantiateFields(IdList<FieldTag> fields, bool inElement,
-                             yy::location loc);
-    NodeId instantiateField(FieldId fieldId, bool inElement);
+                             SymId start, SymId end, yy::location loc);
+    NodeId instantiateField(FieldId fieldId, bool inElement, SymId start,
+                            SymId end);
     NodeId instantiateSimpleField(FieldId fieldId, const SimpleField& field,
-                                  bool inElement);
+                                  bool inElement, SymId start, SymId end);
     NodeId instantiateCompoundField(FieldId fieldId, const SimpleField& field,
-                                    ScopeId scope, bool inElement);
-    NodeId instantiateFillField(FieldId fieldId, const FillField& field);
-    NodeId instantiateHole(FieldId fieldId, bool isArray, yy::location loc);
+                                    ScopeId scope, bool inElement, SymId start,
+                                    SymId end);
+    NodeId instantiateFillField(FieldId fieldId, const FillField& field,
+                                SymId start, SymId end);
+    NodeId instantiateHole(FieldId fieldId, bool isArray, SymId start, SymId end,
+                           yy::location loc);
 
-    NodeId addNode(Node node);
-    NodeId makeSequence(const std::vector<NodeId>& children, yy::location loc);
+    // Adds a single-node field and relates its boundaries.
+    NodeId addFieldNode(Node node, SymId start, SymId end);
+    NodeId makeSequence(const std::vector<NodeId>& children, SymId start,
+                        SymId end, yy::location loc);
     SymId bareSym(yy::location loc);
     SymId constantInt(std::int32_t value, yy::location loc);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);

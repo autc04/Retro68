@@ -59,6 +59,7 @@ Status values:
 | Current plan Step 9: one layout builder with data hooks | Done | `LayoutBuilder` + `DataCompoundLayoutBuilder` |
 | Current plan Step 10: propagation-based evaluation | Done | Worklist; `force` is a query |
 | Current plan Step 11: three string-size cases + Rez width fallback | Done | Declared vs content vs none; ppat works again |
+| Current plan Step 12: structural equations in the builder | Done | Boundaries are parameters; no post-pass |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1412,6 +1413,71 @@ on its own. No cycle analysis is needed.
   `compileResource` loops `settle` / fallback before checking array constraints.
 - 11/11 tests pass (the ppat known-failure test is replaced by the real case).
 
+### Step 12: structural equations in the builder (done)
+
+#### Goal
+
+Remove `buildStructuralEquations` as a separate post-pass. Boundary assignment
+is part of instantiation, so every instantiate function knows the node's two
+boundaries and the tree is never briefly inconsistent.
+
+#### Shape
+
+Every instantiate function takes `(SymId start, SymId end)` and returns a node
+whose `start`/`end` are exactly those. The relations are emitted while the node
+is created:
+
+- a field: `end = start + size`;
+- a sequence: `size = end - start`;
+- an empty sequence: additionally `end = start + 0`, since nothing else defines
+  its end.
+
+`instantiateFields` allocates one shared boundary symbol per gap before
+creating the children: `start, b1, ..., b{n-1}, end`. Child `i` gets
+`(b{i}, b{i+1})`, so sibling boundaries are one symbol by construction and
+need no linking equation.
+
+The root is set up in `build`: start is the constant zero, end is `RootEnd` in
+DeRez and a bare symbol in Rez (defined by the last field).
+
+Arrays are the one dynamic case: the element count is discovered while
+consuming the stream, so each element gets a fresh trailing boundary and the
+last one is linked to the array's end with `end = last + 0`. The switch case
+body is a static field list, so it receives the switch's boundaries directly.
+
+#### In scope
+
+- Passing boundaries through every instantiate function, including the
+  `instantiateArray`/`instantiateSwitch` hooks and the data-driven overrides.
+- Moving the root anchors into `build`.
+- Deleting `buildStructuralEquations`, `placeNode`, and the `addNode` helper
+  that allocated a start when none was given.
+
+#### Out of scope
+
+- Removing the array's trailing zero-distance link; it exists because the
+  element count is not known in advance.
+- Adding equations for the end boundary of a field that already has one.
+
+#### Validation
+
+- All host tests pass unchanged.
+- `GraphSuite`'s boundary tests now drive the real builder instead of a
+  hand-built tree.
+- Sample resources (`Dialog`, `SharedLibrary`, `LauncherIcon`) still compile.
+
+#### As built
+
+- `LayoutBuilder`: `instantiateFields`, `instantiateField`,
+  `instantiateSimpleField`, `instantiateCompoundField`, `instantiateFillField`,
+  `instantiateHole`, `instantiateArray`, and `instantiateSwitch` all take
+  `start`/`end`; `addFieldNode` and `makeSequence` emit the relations.
+- `DataCompoundLayoutBuilder` threads the boundaries through array elements
+  and switch cases.
+- `GraphBuild.{h,cc}` keeps only the `addEquationSym`/`addEquationTo`/
+  `addConstantSym` helpers.
+- 11/11 tests pass.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -1831,6 +1897,25 @@ the fallback overrode.
 `PPAT` is back in `SymbolicRegressions`, `SelfReferentialWidth.r` and
 `KnownFailure.cmake` are gone. 11/11 tests pass.
 
+### 2026-10-25: structural equations moved into instantiation
+
+`buildStructuralEquations` is gone. Every instantiate function now takes the
+node's two boundary symbols, so the builder emits `end = start + size` for a
+field and `size = end - start` for a sequence as it creates the node.
+`instantiateFields` allocates one shared boundary per gap up front (the child
+count is static), which preserves the one-symbol-per-boundary rule without a
+linking pass. The root anchors moved into `build`.
+
+Arrays cannot pre-allocate: the element count is discovered while consuming the
+data stream. Each element therefore gets a fresh trailing boundary, and the last
+one is linked to the array's end with a zero-distance equation. A switch case
+body is a static field list, so it takes the switch's boundaries directly.
+
+`GraphBuild.{h,cc}` keeps only the equation-construction helpers. The two
+`GraphSuite` boundary tests now build through `LayoutBuilder` against parsed
+types instead of assembling nodes and calling the removed pass. 11/11 tests
+pass; `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -1980,3 +2065,10 @@ At the end of Step 11:
 - Declared-width string sizes no longer depend on content, so DeRez has a
   sizing route for them once positions resolve.
 - Everything else compiles and round-trips as before.
+
+At the end of Step 12:
+
+- `ctest` passes 11/11.
+- Boundary assignment happens during instantiation; `buildStructuralEquations`
+  no longer exists.
+- `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.
