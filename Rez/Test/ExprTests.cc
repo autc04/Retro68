@@ -63,8 +63,8 @@ ExprId identifier(Program& program, std::string name)
 
 struct StubBitSource : BitSource
 {
-    std::int32_t readBits(std::int64_t, std::int32_t,
-                          const yy::location& loc) override
+    std::optional<std::int32_t> readBits(std::int64_t, std::int32_t,
+                                         const yy::location& loc) override
     {
         throw EvalError("no bits in this test", loc);
     }

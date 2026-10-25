@@ -1290,11 +1290,13 @@ The journal collects work; the driver applies it.
   value marks the sym `Known`; `UnknownValue` leaves it `Unknown` and moves to
   the next equation; `EvalError` marks it `Failed`. Both transitions enqueue the
   operands of all incident equations.
-- Equations read operands through `read()`, which throws `UnknownValue` or
-  `EvalError` and never re-enters the diagnostic path.
-- `force` is a plain read. An unknown sym goes to `explainUnknown`, which
-  re-evaluates the producing equations without mutating anything and throws the
-  reason.
+- Equations read operands through `read()`, which returns `nullopt` while a sym
+  is undecided and throws only for a failed one; `evaluate()` is therefore
+  `optional<Value>`. `BitSource::readBits` uses the same protocol, so a peek
+  whose positions are not determined yet defers instead of throwing.
+- `force` is a plain read. An unknown sym throws `UnknownValue`, which is the
+  signal of the query surface; `Materializer` and `LayoutDecoder` treat it as a
+  failure.
 - There is no `Evaluating` state, no dependency stack, and no `CycleError`.
 
 Propagation is not visible to drivers: they call `apply(takePending())` and then
@@ -1331,8 +1333,10 @@ the fix is the next step.
 - `Journal` gained `pendingSyms`, `takePending()`, and the pending depth in
   `Checkpoint`.
 - `GraphEvaluator` gained `apply`, `enqueue`, `enqueueNeighbors`, `evaluateSym`,
-  and `read`; `CycleError`, `SymState::Evaluating`, and the forcing stack are
-  gone.
+  and an `optional`-returning `read`/`evaluate`; `CycleError`,
+  `SymState::Evaluating`, the forcing stack, and the re-evaluating
+  `explainUnknown` are gone. `UnknownValue` moved from `Expr.h` to
+  `GraphEval.h`.
 - `force` asserts the pending list is empty, so every caller must apply first.
 - 12/12 tests pass; `Issue250` is disabled.
 
@@ -1709,6 +1713,11 @@ tests that require a clean "value is not determined" rejection, and `Issue250`'s
 full round-trip test is registered but disabled. Both pinning tests fail when
 the defects are fixed, which forces the real assertions back in at that point.
 12/12 tests pass.
+
+Follow-up in the same round: `UnknownValue` is now only the query-surface
+signal. The graph's internals use `optional` for "not computable yet"
+(`read`, `evaluate`, `BitSource::readBits`), and the re-evaluating
+`explainUnknown` is gone.
 
 ## Decisions and constraints
 

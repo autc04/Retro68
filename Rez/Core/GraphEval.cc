@@ -122,17 +122,16 @@ void GraphEvaluator::evaluateSym(SymId id)
 
         try
         {
-            Value value = evaluate(equation);
+            std::optional<Value> value = evaluate(equation);
+            if(!value)
+                continue;   // try the next equation
+
             Sym& sym = inst.syms[id];
             journal.recordSym(id, sym);
-            sym.value = std::move(value);
+            sym.value = std::move(*value);
             sym.state = SymState::Known;
             enqueueNeighbors(id);
             return;
-        }
-        catch(UnknownValue&)
-        {
-            // Not enough information from this equation; try the next one.
         }
         catch(EvalError&)
         {
@@ -159,12 +158,12 @@ Value GraphEvaluator::force(SymId id)
             throw EvalError("value could not be computed", sym.loc);
 
         case SymState::Unknown:
-            explainUnknown(id);
+            throw UnknownValue("value is not determined", sym.loc);
     }
     throw std::logic_error("unreachable");
 }
 
-Value GraphEvaluator::read(SymId id) const
+std::optional<Value> GraphEvaluator::read(SymId id) const
 {
     const Sym& sym = inst.syms[id];
     switch(sym.state)
@@ -176,45 +175,9 @@ Value GraphEvaluator::read(SymId id) const
             throw EvalError("value could not be computed", sym.loc);
 
         case SymState::Unknown:
-            throw UnknownValue("value is not determined", sym.loc);
+            return std::nullopt;
     }
     throw std::logic_error("unreachable");
-}
-
-// The graph is settled, so an unknown sym cannot be produced. Re-evaluating its
-// equations without mutating anything recovers the reason for the diagnostic.
-[[noreturn]] void GraphEvaluator::explainUnknown(SymId id)
-{
-    const Sym& sym = inst.syms[id];
-    std::string reason;
-
-    for(IncidenceId incidence = sym.incidences; incidence.valid();
-        incidence = inst.incidences[incidence].next)
-    {
-        EquationId equationId = inst.incidences[incidence].equation;
-        const Equation& equation = inst.equations[equationId];
-        if(!solvesFor(inst, equation, id))
-            continue;
-
-        try
-        {
-            (void)evaluate(equation);
-        }
-        catch(UnknownValue& e)
-        {
-            reason = e.what();
-        }
-        catch(EvalError&)
-        {
-            // A settled graph cannot turn a failure into a value; the sym
-            // would be Failed, not Unknown.
-            throw;
-        }
-    }
-
-    if(reason.empty())
-        unknown("value is not determined", sym.loc);
-    throw UnknownValue(reason, sym.loc);
 }
 
 std::int32_t GraphEvaluator::forceInt(SymId id)
@@ -228,30 +191,26 @@ std::optional<Value> GraphEvaluator::tryEvaluate(EquationId id, SymId query)
     if(!solvesFor(inst, equation, query))
         return std::nullopt;   // this equation only produces its first operand
 
-    try
-    {
-        return evaluate(equation);
-    }
-    catch(UnknownValue&)
-    {
-        return std::nullopt;
-    }
+    return evaluate(equation);
 }
 
-Value GraphEvaluator::evaluate(const Equation& equation)
+std::optional<Value> GraphEvaluator::evaluate(const Equation& equation)
 {
     const yy::location& loc = equation.loc;
-    const auto op = [&](std::uint32_t i)
+    const auto op = [&](std::uint32_t i) -> std::optional<Value>
     {
         return read(operandAt(inst, equation, i));
     };
-    const auto opInt = [&](std::uint32_t i)
+    const auto opInt = [&](std::uint32_t i) -> std::optional<std::int32_t>
     {
-        return toInt(op(i), loc);
+        std::optional<Value> value = op(i);
+        if(!value)
+            return std::nullopt;
+        return toInt(*value, loc);
     };
 
     return std::visit(
-        [&](const auto& data) -> Value
+        [&](const auto& data) -> std::optional<Value>
         {
             using T = std::decay_t<decltype(data)>;
 
@@ -259,27 +218,46 @@ Value GraphEvaluator::evaluate(const Equation& equation)
                 return data.value;
 
             else if constexpr(std::is_same_v<T, CBinary>)
-                return applyBinary(data.op, op(1), op(2), loc);
+            {
+                std::optional<Value> a = op(1);
+                std::optional<Value> b = op(2);
+                if(!a || !b)
+                    return std::nullopt;
+                return applyBinary(data.op, std::move(*a), std::move(*b), loc);
+            }
 
             else if constexpr(std::is_same_v<T, CUnary>)
-                return applyUnary(data.op, op(1), loc);
+            {
+                std::optional<Value> value = op(1);
+                if(!value)
+                    return std::nullopt;
+                return applyUnary(data.op, std::move(*value), loc);
+            }
 
             else if constexpr(std::is_same_v<T, CPeek>)
             {
-                std::int32_t address = opInt(1);
-                std::int32_t offset = opInt(2);
-                std::int32_t width = opInt(3);
-                return Value{bits.readBits(
-                    static_cast<std::int64_t>(address) + offset, width, loc)};
+                std::optional<std::int32_t> address = opInt(1);
+                std::optional<std::int32_t> offset = opInt(2);
+                std::optional<std::int32_t> width = opInt(3);
+                if(!address || !offset || !width)
+                    return std::nullopt;
+
+                std::optional<std::int32_t> value = bits.readBits(
+                    static_cast<std::int64_t>(*address) + *offset, *width, loc);
+                if(!value)
+                    return std::nullopt;
+                return Value{*value};
             }
 
             else if constexpr(std::is_same_v<T, CFillSize>)
             {
-                std::int32_t count = opInt(1);
-                if(count < 0)
+                std::optional<std::int32_t> count = opInt(1);
+                if(!count)
+                    return std::nullopt;
+                if(*count < 0)
                     fail("negative fill count", loc);
                 return Value{int32Value(
-                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(count))
+                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(*count))
                         * static_cast<std::uint32_t>(data.unitBits),
                     loc)};
             }
@@ -288,7 +266,10 @@ Value GraphEvaluator::evaluate(const Equation& equation)
             {
                 if(data.boundaryBits <= 0)
                     fail("invalid alignment", loc);
-                std::uint64_t position = static_cast<std::uint32_t>(opInt(1));
+                std::optional<std::int32_t> start = opInt(1);
+                if(!start)
+                    return std::nullopt;
+                std::uint64_t position = static_cast<std::uint32_t>(*start);
                 std::uint64_t boundary =
                     static_cast<std::uint32_t>(data.boundaryBits);
                 std::uint64_t pad = (boundary - position % boundary) % boundary;
@@ -297,17 +278,28 @@ Value GraphEvaluator::evaluate(const Equation& equation)
 
             else if constexpr(std::is_same_v<T, CStringSize>)
             {
+                // A string without a value operand has no computable size; the
+                // consumer that needs it reports the missing content.
                 if(equation.operands.count < 2)
-                    unknown("string value is not available", loc);
+                    return std::nullopt;
+
+                std::optional<Value> content = op(1);
+                if(!content)
+                    return std::nullopt;
+
+                std::int32_t declared = -1;
+                if(equation.operands.count > 2)
+                {
+                    std::optional<std::int32_t> width = opInt(2);
+                    if(!width)
+                        return std::nullopt;
+                    declared = *width;
+                }
 
                 const Node& node = inst.nodes[data.node];
                 const StringFieldData& field = stringData(node);
-                std::string content = toString(op(1), loc);
-                std::int32_t declared = equation.operands.count > 2
-                                            ? opInt(2)
-                                            : -1;
                 std::string prepared = normalizeString(
-                    field, std::move(content), declared, loc);
+                    field, toString(*content, loc), declared, loc);
                 std::uint64_t bits =
                     static_cast<std::uint64_t>(prepared.size()) * 8
                     + stringPrefixBits(field.type);
@@ -319,10 +311,12 @@ Value GraphEvaluator::evaluate(const Equation& equation)
                 // Self-referential widths (the ppat idiom) currently stall as
                 // Unknown; the content-length fallback awaits a cycle-aware
                 // design.
-                std::int32_t width = opInt(1);
-                if(width < 0)
+                std::optional<std::int32_t> width = opInt(1);
+                if(!width)
+                    return std::nullopt;
+                if(*width < 0)
                     fail("negative string length", loc);
-                return Value{width};
+                return Value{*width};
             }
         },
         equation.data);

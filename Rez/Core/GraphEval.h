@@ -9,14 +9,28 @@
 
 #include "Core/Model.h"
 
+// A value that the current state does not determine. It is the signal of the
+// query surface (force, forceInt, startOf, endOf, sizeOf, prepareString), not
+// of evaluation itself: Materializer and LayoutDecoder treat it as a failure.
+class UnknownValue : public EvalError
+{
+public:
+    using EvalError::EvalError;
+};
+
 // Driver-specific bit source for CPeek equations. Rez reads from the symbolic
 // layout tree; DeRez reads from the concrete resource buffer.
 class BitSource
 {
 public:
     virtual ~BitSource() = default;
-    virtual std::int32_t readBits(std::int64_t pos, std::int32_t width,
-                                  const yy::location& loc) = 0;
+
+    // nullopt when the bits cannot be read from the current state: a peek into
+    // an unresolved hole, or a position that is not determined. Invalid widths,
+    // negative positions, and peeks outside the resource throw EvalError.
+    virtual std::optional<std::int32_t> readBits(std::int64_t pos,
+                                                 std::int32_t width,
+                                                 const yy::location& loc) = 0;
 };
 
 class Journal;
@@ -35,6 +49,8 @@ public:
     // list is the usual input.
     void apply(std::span<const SymId> pending);
 
+    // Query a sym in a settled graph. Unknown throws UnknownValue, Failed
+    // throws EvalError.
     Value force(SymId id);
     std::int32_t forceInt(SymId id);
 
@@ -56,13 +72,14 @@ private:
     void evaluateSym(SymId id);
     void enqueueOperands(const Equation& equation);
     void enqueueNeighbors(SymId id);
-    [[noreturn]] void explainUnknown(SymId id);
 
-    // Operand read used during evaluation: reports missing information as an
-    // exception instead of running the diagnostic path in explainUnknown().
-    Value read(SymId id) const;
+    // Operand read used during evaluation: nullopt while the sym is not
+    // decided, EvalError when it has failed.
+    std::optional<Value> read(SymId id) const;
 
-    Value evaluate(const Equation& equation);
+    // nullopt when the equation cannot produce a value from the current state;
+    // throws EvalError on a real failure.
+    std::optional<Value> evaluate(const Equation& equation);
     std::string normalizeString(const StringFieldData& data, std::string str,
                                 int declared, yy::location loc) const;
 

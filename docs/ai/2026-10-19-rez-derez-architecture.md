@@ -498,17 +498,18 @@ equation and leaves the sym `Unknown`; `EvalError` marks it `Failed` and
 enqueues the neighbours. The worklist order does not affect the result, because
 values are only ever added.
 
-An equation reads its operands with a three-valued read that throws
-`UnknownValue` for a missing operand. It deliberately does not go through the
-diagnostic path in `force`: that path re-evaluates, which would turn a missing
-operand into recursive evaluation instead of leaving the work to the worklist.
+An equation reads its operands with `read`, which returns `nullopt` while a
+value is undecided and throws only on a real failure. `evaluate` is therefore
+`optional<Value>`: `nullopt` means "not computable from the current state" and
+is a normal outcome, not an exception.
 
 `force(sym)` is then a plain query, valid once the pending list is empty:
 
 - `Known`: return the value.
 - `Failed`: throw `EvalError`.
-- `Unknown`: `explainUnknown` re-evaluates the equations that produce the sym,
-  without mutating anything, to recover the diagnostic reason.
+- `Unknown`: throw `UnknownValue`, meaning "the graph settled without deciding
+  this". It is the signal of the query surface only; both drivers treat it as a
+  failure (Rez reports it, DeRez falls back to `data`).
 
 The `Evaluating` state and the dependency stack are gone, and with them cycle
 reporting. A cycle never becomes known, so it simply stalls as `Unknown`. Two
@@ -899,10 +900,11 @@ references.
 When evaluated, a `CPeek` reads from the symbolic content provider, not only
 from an already-materialized buffer. This handles forward references and
 values needed before materialization. The provider walks the layout tree,
-computes the relevant positions, and extracts bits. The positions a peek reads
-are not operands of its equation, so they are not part of the dependency graph:
-a peek that cannot be evaluated yet is not retried when those positions become
-known. This is the `Issue250` regression.
+computes the relevant positions, and extracts bits. `BitSource::readBits`
+returns `nullopt` when a position or field on the way is not determined yet, so
+a peek defers like any other undecided equation. The positions a peek reads are
+still not operands of its equation, so a deferred peek is not retried when they
+become known; that is the `Issue250` regression.
 
 ### Materialization
 

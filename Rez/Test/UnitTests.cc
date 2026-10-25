@@ -178,8 +178,8 @@ BOOST_AUTO_TEST_SUITE(GraphSuite)
 
 struct NoBits : BitSource
 {
-    std::int32_t readBits(std::int64_t, std::int32_t,
-                          const yy::location&) override
+    std::optional<std::int32_t> readBits(std::int64_t, std::int32_t,
+                                         const yy::location&) override
     {
         throw std::logic_error("graph tests have no bit source");
     }

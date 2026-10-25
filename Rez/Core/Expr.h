@@ -8,15 +8,6 @@
 
 #include "Core/Model.h"
 
-// An expression could not be determined from the current bindings. Callers
-// choose the policy: Rez treats it as an error, DeRez uses it to try another
-// decode path or fall back to data.
-class UnknownValue : public EvalError
-{
-public:
-    using EvalError::EvalError;
-};
-
 std::int32_t toInt(const Value& v, yy::location loc);
 const std::string& toString(const Value& v, yy::location loc);
 

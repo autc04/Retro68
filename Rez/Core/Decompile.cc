@@ -57,8 +57,9 @@ class BlobBitSource : public BitSource
 public:
     explicit BlobBitSource(BitReader& reader) : reader(reader) {}
 
-    std::int32_t readBits(std::int64_t position, std::int32_t width,
-                          const yy::location& loc) override
+    std::optional<std::int32_t> readBits(std::int64_t position,
+                                        std::int32_t width,
+                                        const yy::location& loc) override
     {
         std::uint64_t value = 0;
         if(position < 0 || width <= 0 || width > 64
