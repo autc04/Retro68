@@ -459,11 +459,11 @@ using EquationData = std::variant<
 ```
 
 - `operands[0]` is the conventional output. Nothing in the data structure
-  enforces that: an equation is a relation, and a future solver may solve for
-  any operand. Today every kind derives `operands[0]` from the others, except
-  `CFieldValue`, which may instead derive `value` from `stored`. A derived
-  value for an operand that is already known is a consistency check performed
-  by the caller.
+  enforces that: an equation is a relation. `CBinary` solves Add and Sub for
+  any operand, and `CUnary` solves both of its operations for the input;
+  `CFieldValue` derives `stored` or `value`. The remaining kinds derive
+  `operands[0]` only. A derived value for an operand that is already known is
+  a consistency check performed by the caller.
 - Structural relations are plain arithmetic. A field's end is its start plus
   its size (`CBinary` Add); a sequence's size is the distance between its
   boundaries (`CBinary` Sub). There are no position-specific equation kinds.
@@ -795,11 +795,13 @@ size(seq)    = end(seq) - start(seq)
 - An empty sequence has no extent: one copy equation (`CBinary` Add with zero)
   links its incoming boundary to its outgoing one, and its size is the constant
   zero.
-- The chain is directional. Left-to-right evaluation needs no solving. An
-  end-derived position needs `end = start + size` solved backwards, which
-  arrives with inversion. The implicit padding is the last link in the chain:
-  `RootEnd = contentEnd + alignSize(contentEnd)`, so solving from the end means
-  solving through that relation, not just one Add.
+- The chain can be walked in either direction where the relations allow it:
+  Add inversion gives `size = end - start` and `start = end - size`, so a
+  position can be derived from a later one. A label reference is an Add copy
+  (`start + 0`), so inversion flows through it like any other Add. The implicit
+  padding is the last link: `RootEnd = contentEnd + alignSize(contentEnd)`.
+  `CAlignSize` is not invertible (many starts share one pad), so `RootEnd`
+  alone does not determine `contentEnd`.
 - A label is zero-size, so its two boundaries coincide in value. Lowering a
   label reference emits a copy of the label's start symbol; there is no
   separate position kind.
@@ -1015,10 +1017,11 @@ Decoding is a constraint problem over the schema, the blob, and the anchors:
 - Labels are zero-size nodes placed at boundaries; their positions are derived
   from the anchors.
 - `$$CountOf` and computed fields relate observed values to unknowns.
-- Both `RootStart` and `RootEnd` are known, so a region can in principle be
-  constrained from either side. The chain includes the implicit trailing
-  `align byte`, so end-derived positions need inversion through that relation;
-  the current phase does not yet exercise them.
+- Both `RootStart` and `RootEnd` are known, so a region can be constrained from
+  either side through Add/Sub inversion. The implicit trailing `align byte` is
+  the one link that cannot be solved backwards, so a position near the end has
+  to follow from the declared fields' relations rather than from `RootEnd`
+  alone.
 
 The architecture supports these general capabilities, whether or not they are
 implemented in a given milestone:
@@ -1029,9 +1032,10 @@ implemented in a given milestone:
 2. **Anchored reads** for fields whose position is determined by a known
    anchor even though the preceding region has unknown size.
 3. **Equation solving** over labels and array counts, including
-   `$$CountOf` inversion. Single-unknown equations are solved algebraically or
-   by bounded search; multiple unknowns fall back to `data` unless a general
-   solver handles them.
+   `$$CountOf` inversion. Add, Sub, and the unary operations are solved for any
+   operand, so a length field can determine a later label (implemented).
+   `$$CountOf` inversion and multiple unknowns are future work and fall back to
+   `data` until then.
 4. **Bounded search** for open-ended arrays and ambiguous cuts, with
    deterministic candidate order. Memoization on `(schema node, bit position)`
    is an open design question; the journal provides no memo table.

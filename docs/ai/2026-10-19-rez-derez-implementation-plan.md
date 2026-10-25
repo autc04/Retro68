@@ -64,6 +64,7 @@ Status values:
 | Current plan Step 14: schema-value check equations in DeRez | Done | Value sym also defined by a field peek; refined by Step 15 |
 | Current plan Step 15: bit-faithful field-value equations | Done | `CFieldValue` fold/unfold; a mismatch fails propagation |
 | Current plan Step 16: the applier checks derived values | Done | Bodies derive; one comparison point; inversion is next |
+| Current plan Step 17: Add/Sub and unary inversion | Done | Length fields can determine later labels and sizes |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2252,6 +2253,29 @@ agree, so comparing them is a tautology rather than a false contradiction.
 Deriving other operands (Add/Sub inversion, `CUnary` involution) is the next
 step and stays out of this change. 12/12 ctest entries pass.
 
+### 2026-10-25: Add/Sub and unary inversion
+
+`CBinary` now solves Add and Sub for any operand, and `CUnary` derives its
+input from its output (Neg and Complement are involutions). The other binary
+operators stay forward-only: Mul, Div, shifts, bitwise And/Or, Concat, and the
+comparisons are either not injective or not invertible. Inverted values go
+through the same applier check, so the inverse directions need no separate
+verification code; a disagreement with a known operand is a contradiction.
+
+This closes the length-field gap. `{ integer = End - Start; Start: string;
+End: }` now decodes: the stored integer unfolds into the value, Sub inversion
+derives `End`, Add inversion flows through the label-reference copy to the
+string's end boundary, and one more Add inversion gives the string's size.
+`DecompileSuite/decodeLengthFieldBeforeVariableString` covers the positive
+case and `rejectsLengthBeyondTheResourceEnd` checks that a length past the
+resource end contradicts the padding relation. `GraphSuite/binaryAndUnary
+EquationsAreInvertible` covers each operand direction.
+
+`CAlignSize` remains non-invertible, so `RootEnd` alone does not determine the
+content end; end-derived positions have to come from the declared fields. The
+`$$CountOf` count map is still materialised at lowering time and is not a
+symbol, so arrays and counts are unchanged. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2265,8 +2289,9 @@ if they change.
    coverage is later.
 3. **Exceed Apple where the model naturally allows it**: forward `$$CountOf`
    in Rez, pre-array general label-difference equations in DeRez, and Rez cases
-   that need more than two passes. These are future capabilities; the current
-   Step 3 does not implement the DeRez side.
+   that need more than two passes. Add/Sub inversion now lets DeRez solve
+   label differences (Step 17); forward `$$CountOf` and multi-pass Rez remain
+   future work.
 4. **Command-line compatibility with Apple is a non-goal.**
 5. **Preprocessor**: keep Boost.Wave and accept its differences; do not
    reimplement a case-insensitive C preprocessor by hand.
@@ -2445,3 +2470,14 @@ At the end of Step 16:
   implies Y` at the equation's location.
 - Trailing bytes and too-short resources fail through the implicit padding's
   `end = start + size` relation.
+
+At the end of Step 17:
+
+- `ctest` passes 12/12.
+- Add and Sub derive any of their three operands; Neg and Complement derive
+  their input.
+- A leading length field can size a following variable string through forward
+  labels: `{ integer = End - Start; Start: string; End: }` decodes.
+- A length that would put the string past the resource end is a contradiction.
+- `CAlignSize` is not invertible; solving from `RootEnd` through the implicit
+  padding is still not possible.

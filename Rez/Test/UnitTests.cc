@@ -511,6 +511,56 @@ BOOST_AUTO_TEST_CASE(aForwardEquationIsCheckedAgainstAKnownResult)
     BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
 }
 
+BOOST_AUTO_TEST_CASE(binaryAndUnaryEquationsAreInvertible)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // out = a + b, solving for each operand in turn.
+    SymId addA = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Add},
+                        {constantSym(journal, 7), addA,
+                         constantSym(journal, 3)},
+                        yy::location());
+    SymId addB = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Add},
+                        {constantSym(journal, 7), constantSym(journal, 4),
+                         addB},
+                        yy::location());
+
+    // out = a - b, solving for each operand in turn.
+    SymId subA = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Sub},
+                        {constantSym(journal, 2), subA,
+                         constantSym(journal, 5)},
+                        yy::location());
+    SymId subB = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Sub},
+                        {constantSym(journal, 2), constantSym(journal, 5),
+                         subB},
+                        yy::location());
+
+    // out = op a, solving for a. Both operations are involutions.
+    SymId negated = journal.addSym(Sym{});
+    journal.addEquation(CUnary{UnOp::Neg}, {constantSym(journal, 9), negated},
+                        yy::location());
+    SymId complemented = journal.addSym(Sym{});
+    journal.addEquation(CUnary{UnOp::Complement},
+                        {constantSym(journal, 0), complemented},
+                        yy::location());
+
+    graph.apply(journal.takePendingEquations());
+
+    BOOST_CHECK_EQUAL(graph.forceInt(addA), 4);      // 7 - 3
+    BOOST_CHECK_EQUAL(graph.forceInt(addB), 3);      // 7 - 4
+    BOOST_CHECK_EQUAL(graph.forceInt(subA), 7);      // 2 + 5
+    BOOST_CHECK_EQUAL(graph.forceInt(subB), 3);      // 5 - 2
+    BOOST_CHECK_EQUAL(graph.forceInt(negated), -9);  // -9
+    BOOST_CHECK_EQUAL(graph.forceInt(complemented), -1); // ~0
+}
+
 BOOST_AUTO_TEST_CASE(fieldValueUnfoldsTheStoredPattern)
 {
     ResourceInstance inst;

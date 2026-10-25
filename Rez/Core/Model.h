@@ -171,6 +171,9 @@ struct CConstant
 //
 // operands: [out, a, b]
 // out == a op b
+//
+// Add and Sub also derive `a` or `b` from the other two; the remaining
+// operators are computed forward and checked.
 struct CBinary
 {
     BinOp op = BinOp::Add;
@@ -180,6 +183,8 @@ struct CBinary
 //
 // operands: [out, a]
 // out == op a
+//
+// Neg and Complement are involutions, so `a` also follows from `out`.
 struct CUnary
 {
     UnOp op = UnOp::Neg;

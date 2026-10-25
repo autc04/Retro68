@@ -229,6 +229,39 @@ BOOST_AUTO_TEST_CASE(decodeUnsignedBitString)
     BOOST_CHECK_EQUAL(firstIntValue(world, result), 10);
 }
 
+BOOST_AUTO_TEST_CASE(decodeLengthFieldBeforeVariableString)
+{
+    RezWorld world;
+    parse(world, "type 'LEN ' { integer = End - Start; Start: string; End: };");
+
+    // The leading integer holds the string's length in bits (24 = 3 bytes).
+    // Reaching the string's size needs Add/Sub inversion: the stored length
+    // gives End, End gives the string's end, and the end gives its size.
+    std::string data("\x00\x18" "abc", 5);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "LEN "), data);
+    BOOST_REQUIRE(result.ok);
+
+    const DataCompound& compound = world.getProgram().data[result.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
+    const Expr& expr =
+        world.getProgram().exprs[compound.tokens[0].item.expr];
+    BOOST_REQUIRE(expr.kind == ExprKind::StringLit);
+    BOOST_CHECK_EQUAL(expr.text, "abc");
+}
+
+BOOST_AUTO_TEST_CASE(rejectsLengthBeyondTheResourceEnd)
+{
+    RezWorld world;
+    parse(world, "type 'LEN ' { integer = End - Start; Start: string; End: };");
+
+    // The length says 32 bits, but only 24 are available.
+    std::string data("\x00\x20" "abc", 5);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "LEN "), data);
+    BOOST_CHECK(!result.ok);
+}
+
 BOOST_AUTO_TEST_CASE(rejectsStringField)
 {
     RezWorld world;

@@ -206,7 +206,8 @@ void GraphEvaluator::tryEvaluate(const EquationData& data,
 //
 // Each body derives what the operand values determine, whether or not the
 // target operand is already known; evaluateEquation compares a derived value
-// with the known one. Deriving other operands comes later.
+// with the known one. Add, Sub, and the unary operations also derive their
+// inputs; the other kinds derive operands[0] only.
 // ---------------------------------------------------------------------------
 
 void GraphEvaluator::tryEvaluate(const CConstant& data,
@@ -222,9 +223,34 @@ void GraphEvaluator::tryEvaluate(const CBinary& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(!in[1] || !in[2])
-        return;
-    out[0] = applyBinary(data.op, *in[1], *in[2], loc);
+    // Add and Sub are invertible: wrapping 32-bit arithmetic is total, so any
+    // operand follows from the other two. The remaining operators are computed
+    // forward and checked.
+    switch(data.op)
+    {
+        case BinOp::Add:
+            if(in[1] && in[2])
+                out[0] = applyBinary(BinOp::Add, *in[1], *in[2], loc);
+            if(in[0] && in[2])
+                out[1] = applyBinary(BinOp::Sub, *in[0], *in[2], loc);
+            if(in[0] && in[1])
+                out[2] = applyBinary(BinOp::Sub, *in[0], *in[1], loc);
+            return;
+
+        case BinOp::Sub:
+            if(in[1] && in[2])
+                out[0] = applyBinary(BinOp::Sub, *in[1], *in[2], loc);
+            if(in[0] && in[2])
+                out[1] = applyBinary(BinOp::Add, *in[0], *in[2], loc);
+            if(in[0] && in[1])
+                out[2] = applyBinary(BinOp::Sub, *in[1], *in[0], loc);
+            return;
+
+        default:
+            if(in[1] && in[2])
+                out[0] = applyBinary(data.op, *in[1], *in[2], loc);
+            return;
+    }
 }
 
 void GraphEvaluator::tryEvaluate(const CUnary& data,
@@ -232,9 +258,12 @@ void GraphEvaluator::tryEvaluate(const CUnary& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(!in[1])
-        return;
-    out[0] = applyUnary(data.op, *in[1], loc);
+    // Neg and Complement are involutions: the input follows from the output by
+    // the same operation.
+    if(in[1])
+        out[0] = applyUnary(data.op, *in[1], loc);
+    if(in[0])
+        out[1] = applyUnary(data.op, *in[0], loc);
 }
 
 void GraphEvaluator::tryEvaluate(const CPeek&,
