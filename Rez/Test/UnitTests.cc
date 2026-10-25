@@ -351,10 +351,11 @@ BOOST_AUTO_TEST_CASE(boundariesAreSharedBetweenSiblings)
     NodeId root = builder.build(type);
     graph.apply(journal.takePendingEquations());
 
-    BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 3u);
+    BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 4u);
     NodeId a = inst.child(root, 0);
     NodeId b = inst.child(root, 1);
     NodeId c = inst.child(root, 2);
+    NodeId padding = inst.child(root, 3);
 
     BOOST_CHECK_EQUAL(graph.startOf(a), 0u);
     BOOST_CHECK_EQUAL(graph.sizeOf(a), 8u);
@@ -364,17 +365,21 @@ BOOST_AUTO_TEST_CASE(boundariesAreSharedBetweenSiblings)
     BOOST_CHECK_EQUAL(graph.endOf(c), 32u);
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 32u);
 
-    // One boundary, one symbol.
+    // One boundary, one symbol. The implicit padding shares the root's end;
+    // this schema is byte-aligned, so it is zero bits wide.
+    BOOST_CHECK(inst.rootPadding == padding);
     BOOST_CHECK(inst.nodes[root].start == inst.nodes[a].start);
     BOOST_CHECK(inst.nodes[a].end == inst.nodes[b].start);
     BOOST_CHECK(inst.nodes[b].end == inst.nodes[c].start);
-    BOOST_CHECK(inst.nodes[root].end == inst.nodes[c].end);
+    BOOST_CHECK(inst.nodes[padding].start == inst.nodes[c].end);
+    BOOST_CHECK(inst.nodes[padding].end == inst.nodes[root].end);
+    BOOST_CHECK_EQUAL(graph.sizeOf(padding), 0u);
 }
 
-BOOST_AUTO_TEST_CASE(rootEndAnchorsTheLastBoundary)
+BOOST_AUTO_TEST_CASE(implicitPaddingFillsTheFinalByteInDeRez)
 {
     RezWorld world;
-    parseType(world, "type 'ANCH' { byte a; integer b; };");
+    parseType(world, "type 'ANCH' { byte a; integer b; bitstring[4] c; };");
     Program& program = world.getProgram();
     const TypeDefinition& type = typeNamed(world, "ANCH");
 
@@ -384,16 +389,22 @@ BOOST_AUTO_TEST_CASE(rootEndAnchorsTheLastBoundary)
     NoBits bits;
     GraphEvaluator graph(inst, bits, journal);
 
-    // 8 + 16 bits, anchored from the resource end.
-    LayoutBuilder builder(inst, journal, 24);
+    // 28 bits of content in a 32-bit resource: 4 bits of final-byte padding.
+    LayoutBuilder builder(inst, journal, 32);
     NodeId root = builder.build(type);
     graph.apply(journal.takePendingEquations());
 
-    NodeId b = inst.child(root, 1);
+    NodeId c = inst.child(root, 2);
 
-    BOOST_CHECK(inst.nodes[b].end == inst.rootEnd);
-    BOOST_CHECK_EQUAL(graph.endOf(b), 24u);
-    BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
+    // RootEnd is the root's end, as before the padding work: the implicit
+    // padding node bridges the content end and the resource end.
+    BOOST_CHECK(inst.rootEnd.valid());
+    BOOST_CHECK(inst.nodes[root].end == inst.rootEnd);
+    BOOST_CHECK_EQUAL(graph.forceInt(inst.rootEnd), 32);
+    BOOST_CHECK_EQUAL(graph.sizeOf(root), 32u);
+    BOOST_CHECK_EQUAL(graph.endOf(c), 28u);
+    BOOST_CHECK_EQUAL(graph.startOf(inst.rootPadding), 28u);
+    BOOST_CHECK_EQUAL(graph.sizeOf(inst.rootPadding), 4u);
 }
 
 BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)

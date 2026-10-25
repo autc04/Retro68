@@ -45,6 +45,9 @@ protected:
     // returns a node whose start and end are exactly those. A leaf defines the
     // end from `end = start + size`; a sequence derives `size = end - start`
     // and gives each child a pair of shared boundaries.
+    std::vector<NodeId> instantiateFieldList(IdList<FieldTag> fields,
+                                             bool inElement, SymId start,
+                                             SymId end, yy::location loc);
     NodeId instantiateFields(IdList<FieldTag> fields, bool inElement,
                              SymId start, SymId end, yy::location loc);
     NodeId instantiateField(FieldId fieldId, bool inElement, SymId start,

@@ -460,6 +460,7 @@ struct ResourceInstance
     IdArena<NodeTag> childIds;        // one run per parent
 
     NodeId root = noNode;
+    NodeId rootPadding = noNode;   // implicit trailing `align byte` at the root
     SymId rootSize = noSym;
     SymId rootEnd = noSym;   // RootEnd anchor; set by the DeRez driver only
 

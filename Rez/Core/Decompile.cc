@@ -222,7 +222,12 @@ void LayoutDecoder::addCompoundItem(DataCompound& compound, DataId data,
 bool LayoutDecoder::decodeFields(IdList<FieldTag> fields, NodeId parent,
                                  DataCompound& compound)
 {
-    if(inst.childCount(parent) != fields.count)
+    // The root carries one extra child: the implicit trailing `align byte`.
+    std::uint32_t expected = fields.count;
+    if(parent == inst.root && inst.rootPadding.valid())
+        ++expected;
+
+    if(inst.childCount(parent) != expected)
         return fail("layout does not match the schema",
                     inst.nodes[parent].loc);
 
@@ -398,27 +403,15 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
             return result;
         }
 
-        std::uint64_t rootBits = graph.sizeOf(inst.root);
-        if(rootBits > resourceBits)
-        {
-            result.error = "resource is too short for the layout";
-            return result;
-        }
-
-        std::uint64_t extra = resourceBits - rootBits;
-        if(extra >= 8)
-        {
-            result.error = "trailing bytes after decoding";
-            return result;
-        }
-
-        // Resources are byte-granular, so a schema that is not a whole number
-        // of bytes leaves zero padding in the final byte.
-        if(extra > 0)
+        // The implicit trailing `align byte` accounts for the final partial
+        // byte, which must be zero.
+        std::uint64_t paddingBits = graph.sizeOf(inst.rootPadding);
+        if(paddingBits > 0)
         {
             std::uint64_t padding = 0;
-            if(!reader.peekBits(static_cast<std::size_t>(rootBits),
-                                static_cast<unsigned>(extra), padding)
+            if(!reader.peekBits(
+                   static_cast<std::size_t>(graph.startOf(inst.rootPadding)),
+                   static_cast<unsigned>(paddingBits), padding)
                || padding != 0)
             {
                 result.error = "non-zero padding after decoding";

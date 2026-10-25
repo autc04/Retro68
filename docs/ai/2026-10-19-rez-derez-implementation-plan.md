@@ -2202,6 +2202,35 @@ graph settles, so no accepted result depends on it. Removed: the
 `GraphSuite/declaredWidthValidatesAndMemoizes`, replaced by
 `GraphSuite/declaredStringSizeValidatesTheWidth`.
 
+### 2026-10-25: final padding is an implicit `align byte`
+
+Resources are byte-granular, so the last byte may be partially filled. That was
+previously an invisible gap: `RootEnd` was shared with the last field's end, so
+a schema that did not fill its resource was accepted by the size checks and
+only the round-trip comparison noticed, and `bitstring[4]` in a one-byte
+resource had no place for its four padding bits.
+
+Every schema now ends with an implicit `align byte` field: an
+`AlignData{FillUnit::Byte}` node whose size is `CAlignSize{8}` over the content
+end, bridging the declared fields' boundary to the root's end. The declared
+fields end at a separate `contentEnd`, so the padding is an ordinary link in
+the chain: `RootEnd = contentEnd + (8 - contentEnd % 8) % 8`.
+
+This restores `RootEnd` as the root's end symbol in DeRez, making `size(root)`
+byte-rounded and equal to the resource size for a well-formed layout. The
+padding is root-only; array elements and switch cases are not padded.
+`ResourceInstance::rootPadding` records the node, the layout decoder allows the
+one extra root child, and the driver rejects nonzero padding bits.
+`instantiateFields` is split into `instantiateFieldList` plus the sequence
+wrapper so `build` can append the padding to the root's field list.
+
+Trailing bytes are still caught by the round-trip comparison for now, because
+equations are not yet checked against known results.
+`GraphSuite/boundariesAreSharedBetweenSiblings` includes the padding child,
+`GraphSuite/implicitPaddingFillsTheFinalByteInDeRez` covers the 28-to-32-bit
+case, and `DecompileSuite/rejectsNonZeroPadding` checks the padding bits.
+12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly

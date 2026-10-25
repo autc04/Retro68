@@ -66,7 +66,9 @@ interface visible without scrolling through implementations.
   symbol, `start(c_i) == end(c_{i-1})` identically, and `end = start + size` is
   the only relation a field contributes.
 - The two implicit anchors are `RootStart = 0` and `RootEnd = resourceBits`.
-  `RootEnd` is known in DeRez and solved in Rez.
+  In DeRez `RootEnd` is known and is the root's end symbol; in Rez the root's
+  end is the free terminal boundary, defined by the content and the implicit
+  padding.
 - Positions may be memoized as a cache, but are never a second source of
   truth. This is specifically to avoid the class of inconsistency that the
   historical two-pass engine produced.
@@ -780,17 +782,18 @@ size(seq)    = end(seq) - start(seq)
 - A field contributes exactly one structural equation, `end = start + size`, a
   `CBinary` Add. A sequence contributes `size = end - start`, the same relation
   solved for its size. There are no position-specific equation kinds.
-- `RootStart` is a `CConstant 0` equation on the root's start symbol.
-  `RootEnd` is the resource size in DeRez and IS the last boundary symbol;
-  in Rez the terminal boundary is a free symbol whose value follows from the
-  chain.
+- `RootStart` is a `CConstant 0` equation on the root's start symbol. The
+  terminal boundary follows from the chain plus the implicit trailing padding:
+  every schema ends with `align byte`. In DeRez that boundary is `RootEnd`, the
+  resource size.
 - An empty sequence has no extent: one copy equation (`CBinary` Add with zero)
   links its incoming boundary to its outgoing one, and its size is the constant
   zero.
-- The chain is directional. Left-to-right evaluation needs no solving.
-  Deriving a position from `RootEnd` is the same Add equation solved backwards
-  and is not available until equations can be solved for an operand other than
-  `operands[0]`.
+- The chain is directional. Left-to-right evaluation needs no solving. An
+  end-derived position needs `end = start + size` solved backwards, which
+  arrives with inversion. The implicit padding is the last link in the chain:
+  `RootEnd = contentEnd + alignSize(contentEnd)`, so solving from the end means
+  solving through that relation, not just one Add.
 - A label is zero-size, so its two boundaries coincide in value. Lowering a
   label reference emits a copy of the label's start symbol; there is no
   separate position kind.
@@ -798,11 +801,10 @@ size(seq)    = end(seq) - start(seq)
   is unknown. Align works on leaves, whose start symbols are never reassigned.
 - `startOf`, `endOf`, and `sizeOf` query already-propagated symbols. An
   unanchored or hole-dependent position raises `UnknownValue`.
-- Because the root's end is `RootEnd`, `size(root)` is the resource size by
-  construction, so a layout that does not cover the resource is no longer
-  rejected by comparing sizes. It surfaces as a contradiction once the
-  equation system checks consistency; until then the round-trip comparison
-  catches it.
+- Because every schema ends with `align byte`, `size(root)` is byte-rounded
+  and equals the resource size for a well-formed layout. Trailing bytes and
+  too-short resources contradict the padding relation; the driver additionally
+  checks that the padding bits are zero.
 
 ### ResourceInstance
 
@@ -821,6 +823,7 @@ struct ResourceInstance {
     IdArena<NodeTag> childIds;  // layout child lists
 
     NodeId root;
+    NodeId rootPadding;      // implicit trailing `align byte`
     SymId rootSize;
     SymId rootEnd;           // RootEnd anchor; set by the DeRez driver only
 
@@ -906,8 +909,8 @@ so neighbouring siblings share a symbol and no linking equation is needed.
 Structural relations are emitted during instantiation: a field defines `end =
 start + size`, a sequence derives `size = end - start`, and an empty sequence
 links its own boundaries (`end = start + 0`). The root's start is the constant
-zero; its end is `RootEnd` in DeRez, and in Rez it is a bare symbol defined by
-the last field.
+zero and its end is defined by the implicit trailing `align byte`; in DeRez
+that end symbol is `RootEnd`, the resource size.
 
 **Pass 2 — lowering:**
 
@@ -1006,9 +1009,10 @@ Decoding is a constraint problem over the schema, the blob, and the anchors:
 - Labels are zero-size nodes placed at boundaries; their positions are derived
   from the anchors.
 - `$$CountOf` and computed fields relate observed values to unknowns.
-- Both `RootStart` and `RootEnd` are known, so a region can be constrained
-  from either side. The driver sets `rootEnd` and creates `end` symbols; the
-  current phase does not yet exercise end-derived positions.
+- Both `RootStart` and `RootEnd` are known, so a region can in principle be
+  constrained from either side. The chain includes the implicit trailing
+  `align byte`, so end-derived positions need inversion through that relation;
+  the current phase does not yet exercise them.
 
 The architecture supports these general capabilities, whether or not they are
 implemented in a given milestone:

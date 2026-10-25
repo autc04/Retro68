@@ -47,18 +47,31 @@ NodeId LayoutBuilder::build(const TypeDefinition& type)
     // RootStart is 0.
     SymId start = constantInt(0, loc);
 
-    // RootEnd anchors the other side in DeRez. In Rez the terminal boundary is
-    // defined by the last field's `end = start + size`.
-    SymId end;
+    // RootEnd anchors the other side in DeRez: the root's end is the resource
+    // size. In Rez the terminal boundary is a free symbol defined by the
+    // content and the implicit padding.
+    SymId end = bareSym(loc);
     if(resourceBits)
-    {
-        inst.rootEnd = constantInt(static_cast<std::int32_t>(*resourceBits), loc);
-        end = inst.rootEnd;
-    }
-    else
-        end = bareSym(loc);
+        inst.rootEnd = end =
+            constantInt(static_cast<std::int32_t>(*resourceBits), loc);
 
-    NodeId root = instantiateFields(type.fields, false, start, end, loc);
+    // Resources are byte-granular, so every schema ends with an implicit
+    // `align byte`. The declared fields end at their own boundary and the
+    // padding covers the rest of the root's extent.
+    SymId contentEnd = bareSym(loc);
+    std::vector<NodeId> children =
+        instantiateFieldList(type.fields, false, start, contentEnd, loc);
+    if(children.empty())
+        addEquationTo(journal, contentEnd, CBinary{BinOp::Add},
+                      {start, constantInt(0, loc)}, loc);
+
+    Node padding{AlignData{FillUnit::Byte}};
+    padding.loc = loc;
+    padding.size = addEquationSym(journal, CAlignSize{8}, {contentEnd}, loc);
+    inst.rootPadding = addFieldNode(std::move(padding), contentEnd, end);
+    children.push_back(inst.rootPadding);
+
+    NodeId root = makeSequence(children, start, end, loc);
     inst.root = root;
     inst.rootSize = inst.nodes[root].size;
 
@@ -107,9 +120,9 @@ void LayoutBuilder::checkListEnd(bool, yy::location)
 // Shared machinery
 // ---------------------------------------------------------------------------
 
-NodeId LayoutBuilder::instantiateFields(IdList<FieldTag> fields,
-                                        bool inElement, SymId start, SymId end,
-                                        yy::location loc)
+std::vector<NodeId>
+LayoutBuilder::instantiateFieldList(IdList<FieldTag> fields, bool inElement,
+                                    SymId start, SymId end, yy::location loc)
 {
     // One boundary symbol per gap. The first child starts at `start`, the last
     // child ends at `end`, and neighbouring children share the symbol between
@@ -128,7 +141,15 @@ NodeId LayoutBuilder::instantiateFields(IdList<FieldTag> fields,
                                             boundaries[i], boundaries[i + 1]));
 
     checkListEnd(inElement, loc);
-    return makeSequence(children, start, end, std::move(loc));
+    return children;
+}
+
+NodeId LayoutBuilder::instantiateFields(IdList<FieldTag> fields,
+                                        bool inElement, SymId start, SymId end,
+                                        yy::location loc)
+{
+    return makeSequence(instantiateFieldList(fields, inElement, start, end, loc),
+                        start, end, std::move(loc));
 }
 
 NodeId LayoutBuilder::instantiateField(FieldId fieldId, bool inElement,

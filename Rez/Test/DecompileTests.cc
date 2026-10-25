@@ -129,11 +129,10 @@ BOOST_AUTO_TEST_CASE(rejectsTrailingBytes)
         world.getProgram(), typeDefinition(world, "TEST"), data);
 
     BOOST_CHECK(!result.ok);
-    // RootEnd is the resource size, so size(root) equals the resource size by
-    // construction and the size comparison cannot see the extra byte. The
-    // round-trip comparison rejects it until contradictions are detected.
-    BOOST_CHECK_MESSAGE(result.error.find("round-trip") != std::string::npos,
-                        "error was: " << result.error);
+    // The implicit padding ends at the resource size, so `size(root)` cannot
+    // see the extra byte; the round-trip comparison rejects it until equations
+    // are checked against known results.
+    BOOST_CHECK(result.error.find("round-trip") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(decodePointAndRect)
@@ -271,6 +270,20 @@ BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
 
     BOOST_CHECK(!result.ok);
     BOOST_CHECK(result.error.find("array") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsNonZeroPadding)
+{
+    RezWorld world;
+    parse(world, "type 'BITS' { bitstring[4]; };");
+
+    // The low nibble is final-byte padding and must be zero.
+    std::string data("\xAF", 1);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "BITS"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK(result.error.find("non-zero padding") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsSchemaValueMismatch)
