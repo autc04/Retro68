@@ -86,6 +86,21 @@ EquationId Journal::addEquation(EquationData data, std::span<const SymId> operan
     return id;
 }
 
+void Journal::addDependency(EquationId equation, SymId sym)
+{
+    for(IncidenceId incidence = inst.syms[sym].incidences; incidence.valid();
+        incidence = inst.incidences[incidence].next)
+        if(inst.incidences[incidence].equation == equation)
+            return;
+
+    entries.push_back(SymChange{sym, inst.syms[sym]});
+    entries.push_back(Allocation{Allocation::Kind::Incidences,
+                                 inst.incidences.size()});
+    IncidenceId incidence = inst.incidences.add(
+        Incidence{equation, inst.syms[sym].incidences});
+    inst.syms[sym].incidences = incidence;
+}
+
 std::vector<SymId> Journal::takePending()
 {
     std::vector<SymId> pending = std::move(pendingSyms);

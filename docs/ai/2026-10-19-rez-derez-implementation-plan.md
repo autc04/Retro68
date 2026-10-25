@@ -57,7 +57,7 @@ Status values:
 | Current plan Step 7: syms as values, equations as objects | Done | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
 | Current plan Step 8: shared boundaries, arithmetic positions | Done | Five position-specific kinds deleted; one equation per field |
 | Current plan Step 9: one layout builder with data hooks | Done | `LayoutBuilder` + `DataCompoundLayoutBuilder` |
-| Current plan Step 10: propagation-based evaluation | Done | Worklist; `force` is a query; two pinned regressions |
+| Current plan Step 10: propagation-based evaluation | Done | Worklist; `force` is a query; one pinned regression (ppat) |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1287,13 +1287,18 @@ The journal collects work; the driver applies it.
   `Known` or `Failed` (changed outside the evaluator) enqueues the operands of
   all its incident equations.
 - For a popped sym, the incidence equations that solve for it are evaluated. A
-  value marks the sym `Known`; `UnknownValue` leaves it `Unknown` and moves to
-  the next equation; `EvalError` marks it `Failed`. Both transitions enqueue the
+  value marks the sym `Known`; a non-value leaves it `Unknown` and moves to the
+  next incidence; `EvalError` marks it `Failed`. Both transitions enqueue the
   operands of all incident equations.
 - Equations read operands through `read()`, which returns `nullopt` while a sym
   is undecided and throws only for a failed one; `evaluate()` is therefore
-  `optional<Value>`. `BitSource::readBits` uses the same protocol, so a peek
-  whose positions are not determined yet defers instead of throwing.
+  `optional<Value>`.
+- A `CPeek` also reads layout state that is not in its operand list. The bit
+  source reports the first undetermined sym it hits by throwing `UnknownValue`,
+  which now carries the queried `SymId`; the peek records it with
+  `Journal::addDependency` (an incidence that is not an operand) and returns
+  `nullopt`. One sym is enough: when it becomes known the peek is retried, and
+  the next attempt records the next blocking sym.
 - `force` is a plain read. An unknown sym throws `UnknownValue`, which is the
   signal of the query surface; `Materializer` and `LayoutDecoder` treat it as a
   failure.
@@ -1303,42 +1308,39 @@ Propagation is not visible to drivers: they call `apply(takePending())` and then
 query. `compileResource` does this before checking array constraints;
 `decodeResource` does it before constructing the decoder.
 
-#### Behaviour changes (accepted regressions)
+#### Behaviour changes
 
 - A self-referential declared string width (the ppat idiom) no longer falls back
   to the content length. Without a cycle report the width simply stays unknown,
-  so the resource is rejected. `SelfReferentialWidth.r` pins this.
-- A `CPeek`'s layout positions are not operands of its equation, so a peek that
-  becomes computable later is not retried. This affects Rez's symbolic bit
-  source only. `Issue250`'s round-trip test is registered but disabled.
-
-Both defects are pinned by `KnownFailure` tests, which fail as soon as the
-behaviour is fixed and must then be replaced by the real assertions. Designing
-the fix is the next step.
+  so the resource is rejected. `SelfReferentialWidth.r` pins this with a
+  `KnownFailure` test, which fails as soon as cycle-aware evaluation exists.
+- Forward peeks (`Issue250`) work: the blocking sym becomes an incidence, so the
+  peek is retried when it becomes known.
 
 #### Out of scope
 
 - Cycle detection and a cycle-aware fallback for self-referential widths.
-- Letting a peek declare its layout dependencies.
+- Re-recording dependencies after a DeRez move retires layout state without
+  resolving it; a move that resolves the recorded sym is covered by the edge.
 - A separate propagation stage in the driver.
-- Propagation work interacting with DeRez moves and rollback.
 
 #### Validation
 
-- All host tests pass, with the two defects pinned by known-failure tests.
+- All host tests pass, including `Issue250` and the ppat `KnownFailure` test.
 - Rez/DeRez output is unchanged everywhere else.
 
 #### As built
 
-- `Journal` gained `pendingSyms`, `takePending()`, and the pending depth in
-  `Checkpoint`.
+- `Journal` gained `pendingSyms`, `takePending()`, the pending depth in
+  `Checkpoint`, and `addDependency` for incidences that are not operands.
 - `GraphEvaluator` gained `apply`, `enqueue`, `enqueueNeighbors`, `evaluateSym`,
   and an `optional`-returning `read`/`evaluate`; `CycleError`,
   `SymState::Evaluating`, the forcing stack, and the re-evaluating
-  `explainUnknown` are gone. `UnknownValue` moved from `Expr.h` to
-  `GraphEval.h`.
+  `explainUnknown` are gone. `UnknownValue` moved from `Expr.h` to `GraphEval.h`
+  and carries the queried `SymId`.
+- `evaluate` takes the `EquationId` so a peek can record its dependency.
 - `force` asserts the pending list is empty, so every caller must apply first.
-- 12/12 tests pass; `Issue250` is disabled.
+- 12/12 tests pass.
 
 ## Test strategy
 
@@ -1716,8 +1718,25 @@ the defects are fixed, which forces the real assertions back in at that point.
 
 Follow-up in the same round: `UnknownValue` is now only the query-surface
 signal. The graph's internals use `optional` for "not computable yet"
-(`read`, `evaluate`, `BitSource::readBits`), and the re-evaluating
-`explainUnknown` is gone.
+(`read`, `evaluate`), and the re-evaluating `explainUnknown` is gone.
+
+### 2026-10-25: peek dependencies are incidences
+
+The `Issue250` regression is fixed. `UnknownValue` now carries the `SymId` of
+the symbol that was queried, `BitSource::readBits` may throw it, and the `CPeek`
+branch of `evaluate` turns it into `Journal::addDependency(equation, sym)` — an
+incidence that is not an operand — before returning `nullopt`.
+
+One dependency is enough because the bit source stops at the first
+undetermined sym: when that sym becomes known, the incidence re-enqueues the
+peek's operands; the retry then records the next blocking sym, and so on until
+the read completes. The alternative was to collect every sym the walk read, but
+the walk cannot read past an unknown one anyway.
+
+`evaluate` now takes an `EquationId` (it needs the equation to record the edge).
+`BitSource::readBits` reverted to returning `int32_t` and reports deferral by
+exception again. `Issue250` is enabled and its `KnownFailure` pin is gone;
+`SelfReferentialWidthKnownFailure` remains. 12/12 tests pass.
 
 ## Decisions and constraints
 
@@ -1855,8 +1874,10 @@ At the end of Step 4:
 
 At the end of Step 10:
 
-- `ctest` passes 12/12; `Issue250` is registered but disabled.
-- `Issue250KnownFailure` and `SelfReferentialWidthKnownFailure` pass, i.e.
-  both sources are rejected with "value is not determined". They fail as soon
-  as the defects are fixed.
-- Everything except those two sources compiles and round-trips as before.
+- `ctest` passes 12/12, including `Issue250` and `SymbolicRegressions`.
+- `SelfReferentialWidthKnownFailure` passes, i.e. the ppat source is rejected
+  with "value is not determined". It fails as soon as cycle-aware evaluation
+  exists.
+- Peek dependencies are recorded as incidences; forward peeks compile and
+  round-trip again.
+- Everything else compiles and round-trips as before.

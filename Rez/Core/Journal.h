@@ -42,6 +42,13 @@ public:
                            yy::location loc);
     EquationId addEquation(EquationData data, std::span<const SymId> operands,
                            yy::location loc);
+
+    // Adds an incidence that is not an operand: "the equation also depends on
+    // this sym". Used for dependencies that evaluation discovers at runtime,
+    // such as the layout state a CPeek reads. Re-adding an existing dependency
+    // is a no-op.
+    void addDependency(EquationId equation, SymId sym);
+
     void addArrayConstraint(ResourceInstance::ArrayConstraint constraint);
 
     // Syms that may have become computable since the last takePending().

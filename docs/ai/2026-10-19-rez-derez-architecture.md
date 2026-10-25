@@ -417,7 +417,7 @@ context, so the same `compileResource` oracle can validate them.
 ### Symbols, equations, and incidences
 
 A `Sym` is a value cell. Equations are separate objects, and the model is a
-bipartite graph: each sym links to the equations that mention it, and each
+bipartite graph: each sym links to the equations that depend on it, and each
 equation links to its operands.
 
 ```cpp
@@ -462,8 +462,12 @@ using EquationData = std::variant<
 - Equations are immutable after creation. Operand lists live in
   `ResourceInstance::operands`, incidences in an incidence arena. Prepending an
   incidence rewrites the sym's head, which is journaled as a symbol change.
+- An incidence normally mirrors an operand. It can also mean "depends on"
+  without being an operand: `Journal::addDependency` records a sym that
+  evaluation read from outside the operand list. `CPeek` uses this for the
+  layout state its bit source reads.
 - Incidence lists are singly linked, so propagating a sym walks only the
-  equations that mention it; there is no scan over all equations.
+  equations that depend on it; there is no scan over all equations.
 - A hole's size symbol has **no equation**. Nothing determines it, so it stays
   unknown until the hole is replaced by a real subtree.
 
@@ -493,8 +497,8 @@ drains that list and propagates to a fixpoint:
 
 For each popped sym, the evaluator walks its incidences. Equations that do not
 solve for the sym are skipped. A value marks the sym `Known` and enqueues the
-operands of all its incident equations; `UnknownValue` moves on to the next
-equation and leaves the sym `Unknown`; `EvalError` marks it `Failed` and
+operands of all its incident equations; a non-value moves on to the next
+incidence and leaves the sym `Unknown`; `EvalError` marks it `Failed` and
 enqueues the neighbours. The worklist order does not affect the result, because
 values are only ever added.
 
@@ -512,18 +516,11 @@ is a normal outcome, not an exception.
   failure (Rez reports it, DeRez falls back to `data`).
 
 The `Evaluating` state and the dependency stack are gone, and with them cycle
-reporting. A cycle never becomes known, so it simply stalls as `Unknown`. Two
-consequences are accepted for now:
-
-- A self-referential declared string width (the ppat idiom) no longer falls
-  back to the content length; the field stays unknown and Rez rejects the
-  resource (`SelfReferentialWidth.r`).
-- `CPeek` reads layout positions through the `BitSource`; those positions are
-  not operands of the peek equation, so a peek that becomes computable later is
-  not re-enqueued and can stay unknown (`Issue250.r`).
-
-Both are pinned by `KnownFailure` tests. Fixing them needs cycle-aware
-evaluation and a way for a peek to declare the positions it depends on.
+reporting. A cycle never becomes known, so it simply stalls as `Unknown`. One
+consequence is accepted for now: a self-referential declared string width (the
+ppat idiom) no longer falls back to the content length; the field stays unknown
+and Rez rejects the resource (`SelfReferentialWidth.r`), pinned by a
+`KnownFailure` test until cycle-aware evaluation exists.
 
 Unknown results never invalidate known ones. A known sym was derived from
 operands that were already known, so nothing decided later can contradict it.
@@ -900,11 +897,14 @@ references.
 When evaluated, a `CPeek` reads from the symbolic content provider, not only
 from an already-materialized buffer. This handles forward references and
 values needed before materialization. The provider walks the layout tree,
-computes the relevant positions, and extracts bits. `BitSource::readBits`
-returns `nullopt` when a position or field on the way is not determined yet, so
-a peek defers like any other undecided equation. The positions a peek reads are
-still not operands of its equation, so a deferred peek is not retried when they
-become known; that is the `Issue250` regression.
+computes the relevant positions, and extracts bits.
+
+Those positions are not operands of the peek equation. `BitSource::readBits`
+therefore throws `UnknownValue` carrying the sym it was querying, and the peek
+records that sym with `Journal::addDependency`. Because the walk stops at the
+first undetermined sym, one incidence is enough: the peek is retried when that
+sym becomes known, the next attempt records the next blocking sym, and so on
+until the read succeeds. This is what makes forward peeks (`Issue250`) work.
 
 ### Materialization
 

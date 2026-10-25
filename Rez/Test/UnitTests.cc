@@ -178,11 +178,29 @@ BOOST_AUTO_TEST_SUITE(GraphSuite)
 
 struct NoBits : BitSource
 {
-    std::optional<std::int32_t> readBits(std::int64_t, std::int32_t,
-                                         const yy::location&) override
+    std::int32_t readBits(std::int64_t, std::int32_t,
+                          const yy::location&) override
     {
         throw std::logic_error("graph tests have no bit source");
     }
+};
+
+// A bit source with one hidden dependency: it reports `dep` until it is known,
+// the way RezBitSource reports an unresolved layout position.
+struct DependentBits : BitSource
+{
+    explicit DependentBits(const ResourceInstance& inst) : inst(inst) {}
+
+    std::int32_t readBits(std::int64_t, std::int32_t,
+                          const yy::location& loc) override
+    {
+        if(inst.syms[dep].state != SymState::Known)
+            throw UnknownValue("position is not determined", loc, dep);
+        return 7;
+    }
+
+    const ResourceInstance& inst;
+    SymId dep = noSym;
 };
 
 static SymId constantSym(Journal& journal, std::int32_t value)
@@ -380,6 +398,34 @@ BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
     SymId bad = compSym(journal, CDeclaredWidth{}, {negative});
     graph.apply(journal.takePending());
     BOOST_CHECK_THROW(graph.force(bad), EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(peekDependsOnTheSymThatBlockedIt)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    SymId dep = journal.addSym(Sym{});
+    DependentBits bits(inst);
+    bits.dep = dep;
+    GraphEvaluator graph(inst, bits, journal);
+
+    SymId address = constantSym(journal, 0);
+    SymId offset = constantSym(journal, 0);
+    SymId width = constantSym(journal, 8);
+    SymId peek = journal.addSym(Sym{});
+    journal.addEquation(CPeek{}, {peek, address, offset, width},
+                        yy::location());
+
+    // The peek has all its operands but cannot read: the bit source reports
+    // `dep`, which the evaluator records as a dependency.
+    graph.apply(journal.takePending());
+    BOOST_CHECK(inst.syms[peek].state == SymState::Unknown);
+
+    // Making `dep` known retries the peek through that incidence.
+    resolveSym(inst, journal, dep, 1);
+    graph.apply(journal.takePending());
+    BOOST_CHECK_EQUAL(graph.forceInt(peek), 7);
 }
 
 BOOST_AUTO_TEST_CASE(selfReferentialStringWidthStalls)

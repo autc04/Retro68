@@ -121,9 +121,9 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 |---|---|---|
 | `LayoutBuilder` | Schema → layout; nodes, symbols, scopes, structural pass, lowering | `Rez/Core/LayoutBuilder.{h,cc}` |
 | `DataCompoundLayoutBuilder` | Rez hooks: values, arrays, switches, counts | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
-| `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()`; collects syms that need evaluation | `Rez/Core/Journal.{h,cc}` |
+| `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()`; collects syms that need evaluation and runtime dependencies | `Rez/Core/Journal.{h,cc}` |
 | `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
-| `GraphEvaluator` | Worklist propagation (`apply`), `force` as a query, `tryEvaluate`, positions/sizes, string preparation; `CPeek` via `BitSource` | `Rez/Core/GraphEval.cc` |
+| `GraphEvaluator` | Worklist propagation (`apply`), `force` as a query, `tryEvaluate`, positions/sizes, string preparation; `CPeek` via `BitSource`, recording the sym that blocked a read | `Rez/Core/GraphEval.cc` |
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
 | `BitWriter` | MSB-first output with random reads for peeks | `Rez/Core/Bits.cc` |
 | `lowerExpr` | Turns each `Expr` occurrence into an equation | `Rez/Core/Expr.cc` |

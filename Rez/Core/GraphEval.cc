@@ -18,9 +18,10 @@
     throw EvalError(std::move(message), std::move(loc));
 }
 
-[[noreturn]] static void unknown(std::string message, yy::location loc)
+[[noreturn]] static void unknown(std::string message, yy::location loc,
+                                 SymId sym = noSym)
 {
-    throw UnknownValue(std::move(message), std::move(loc));
+    throw UnknownValue(std::move(message), std::move(loc), sym);
 }
 
 static const StringFieldData& stringData(const Node& node)
@@ -122,7 +123,7 @@ void GraphEvaluator::evaluateSym(SymId id)
 
         try
         {
-            std::optional<Value> value = evaluate(equation);
+            std::optional<Value> value = evaluate(equationId);
             if(!value)
                 continue;   // try the next equation
 
@@ -158,7 +159,7 @@ Value GraphEvaluator::force(SymId id)
             throw EvalError("value could not be computed", sym.loc);
 
         case SymState::Unknown:
-            throw UnknownValue("value is not determined", sym.loc);
+            throw UnknownValue("value is not determined", sym.loc, id);
     }
     throw std::logic_error("unreachable");
 }
@@ -191,11 +192,12 @@ std::optional<Value> GraphEvaluator::tryEvaluate(EquationId id, SymId query)
     if(!solvesFor(inst, equation, query))
         return std::nullopt;   // this equation only produces its first operand
 
-    return evaluate(equation);
+    return evaluate(id);
 }
 
-std::optional<Value> GraphEvaluator::evaluate(const Equation& equation)
+std::optional<Value> GraphEvaluator::evaluate(EquationId equationId)
 {
+    const Equation& equation = inst.equations[equationId];
     const yy::location& loc = equation.loc;
     const auto op = [&](std::uint32_t i) -> std::optional<Value>
     {
@@ -242,11 +244,22 @@ std::optional<Value> GraphEvaluator::evaluate(const Equation& equation)
                 if(!address || !offset || !width)
                     return std::nullopt;
 
-                std::optional<std::int32_t> value = bits.readBits(
-                    static_cast<std::int64_t>(*address) + *offset, *width, loc);
-                if(!value)
+                // The bit source reads layout state that is not in the operand
+                // list. It stops at the first undetermined sym; record that one
+                // so the peek is retried when it becomes known. The next
+                // attempt records the next blocking sym, and so on.
+                try
+                {
+                    return Value{bits.readBits(
+                        static_cast<std::int64_t>(*address) + *offset, *width,
+                        loc)};
+                }
+                catch(const UnknownValue& e)
+                {
+                    if(e.sym.valid())
+                        journal.addDependency(equationId, e.sym);
                     return std::nullopt;
-                return Value{*value};
+                }
             }
 
             else if constexpr(std::is_same_v<T, CFillSize>)

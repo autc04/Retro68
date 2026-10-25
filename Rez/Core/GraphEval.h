@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Core/Model.h"
@@ -12,10 +13,17 @@
 // A value that the current state does not determine. It is the signal of the
 // query surface (force, forceInt, startOf, endOf, sizeOf, prepareString), not
 // of evaluation itself: Materializer and LayoutDecoder treat it as a failure.
+//
+// `sym` is the queried symbol when the failure has one. An equation that reads
+// state outside its operand list (CPeek) records it as a dependency.
 class UnknownValue : public EvalError
 {
 public:
-    using EvalError::EvalError;
+    UnknownValue(std::string message, yy::location loc, SymId sym = noSym)
+        : EvalError(std::move(message), std::move(loc)), sym(sym)
+    {}
+
+    SymId sym;
 };
 
 // Driver-specific bit source for CPeek equations. Rez reads from the symbolic
@@ -25,12 +33,12 @@ class BitSource
 public:
     virtual ~BitSource() = default;
 
-    // nullopt when the bits cannot be read from the current state: a peek into
-    // an unresolved hole, or a position that is not determined. Invalid widths,
-    // negative positions, and peeks outside the resource throw EvalError.
-    virtual std::optional<std::int32_t> readBits(std::int64_t pos,
-                                                 std::int32_t width,
-                                                 const yy::location& loc) = 0;
+    // Throws UnknownValue when the bits cannot be read from the current state:
+    // a peek into an unresolved hole, or a position that is not determined.
+    // Invalid widths, negative positions, and peeks outside the resource throw
+    // EvalError.
+    virtual std::int32_t readBits(std::int64_t pos, std::int32_t width,
+                                  const yy::location& loc) = 0;
 };
 
 class Journal;
@@ -78,8 +86,9 @@ private:
     std::optional<Value> read(SymId id) const;
 
     // nullopt when the equation cannot produce a value from the current state;
-    // throws EvalError on a real failure.
-    std::optional<Value> evaluate(const Equation& equation);
+    // throws EvalError on a real failure. `equationId` is needed to record
+    // dependencies that evaluation discovers (CPeek).
+    std::optional<Value> evaluate(EquationId equationId);
     std::string normalizeString(const StringFieldData& data, std::string str,
                                 int declared, yy::location loc) const;
 

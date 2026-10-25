@@ -69,27 +69,10 @@ add_test(NAME Issue250
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/Issue250
         -P ${CMAKE_CURRENT_SOURCE_DIR}/Issue250.cmake)
 
-# Two sources are known defects of the propagation-based evaluator and are
-# pinned by KnownFailure tests instead of their real assertions:
-#
-#  - Issue250 uses $$Word() peeks at labels. A peek equation's operands do not
-#    include the layout positions it reads, so a peek can stall and never be
-#    retried. The full round-trip test above is kept for when the dependency is
-#    tracked.
-#  - SelfReferentialWidth is the ppat idiom: a declared string width that
-#    depends on the string's own size. Without cycle-aware evaluation the width
-#    stays unknown.
-set_tests_properties(Issue250 PROPERTIES DISABLED TRUE)
-
-add_test(NAME Issue250KnownFailure
-    COMMAND ${CMAKE_COMMAND}
-        -DREZ=$<TARGET_FILE:Rez>
-        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/Issue250.r
-        -DRINCLUDES=${CMAKE_INSTALL_PREFIX}/universal/RIncludes
-        -DEXPECTED=value is not determined
-        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/Issue250KnownFailure
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/KnownFailure.cmake)
-
+# A declared string width that depends on the string's own size (the ppat
+# idiom) has no unique solution; without cycle-aware evaluation it stays unknown
+# and the resource is rejected. Pinned by a KnownFailure test, which fails as
+# soon as the defect is fixed.
 add_test(NAME SelfReferentialWidthKnownFailure
     COMMAND ${CMAKE_COMMAND}
         -DREZ=$<TARGET_FILE:Rez>

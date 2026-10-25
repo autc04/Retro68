@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <limits>
 #include <map>
-#include <optional>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -71,8 +70,8 @@ public:
     explicit RezBitSource(ResourceInstance& inst) : inst(inst) {}
     void setEvaluator(GraphEvaluator* eval) { this->eval = eval; }
 
-    std::optional<std::int32_t> readBits(std::int64_t pos, std::int32_t nBits,
-                                         const yy::location& loc) override;
+    std::int32_t readBits(std::int64_t pos, std::int32_t nBits,
+                          const yy::location& loc) override;
 
 private:
     static std::uint64_t mask(unsigned n)
@@ -87,50 +86,40 @@ private:
     GraphEvaluator* eval = nullptr;
 };
 
-std::optional<std::int32_t> RezBitSource::readBits(std::int64_t pos,
-                                                  std::int32_t nBits,
-                                                  const yy::location& loc)
+std::int32_t RezBitSource::readBits(std::int64_t pos, std::int32_t nBits,
+                                    const yy::location& loc)
 {
     if(nBits < 0 || nBits > 32)
         fail("invalid peek width", loc);
     if(pos < 0)
         fail("negative peek position", loc);
 
-    try
+    std::uint64_t value = 0;
+    std::size_t remaining = static_cast<std::size_t>(nBits);
+    std::size_t p = static_cast<std::size_t>(pos);
+    while(remaining > 0)
     {
-        std::uint64_t value = 0;
-        std::size_t remaining = static_cast<std::size_t>(nBits);
-        std::size_t p = static_cast<std::size_t>(pos);
-        while(remaining > 0)
+        NodeId node = findContaining(inst.root, p, loc);
+        std::size_t nodeStart = eval->startOf(node);
+        std::size_t nodeSize = eval->sizeOf(node);
+        std::size_t offset = p - nodeStart;
+
+        if(nodeSize == 0)
         {
-            NodeId node = findContaining(inst.root, p, loc);
-            std::size_t nodeStart = eval->startOf(node);
-            std::size_t nodeSize = eval->sizeOf(node);
-            std::size_t offset = p - nodeStart;
-
-            if(nodeSize == 0)
-            {
-                // A label occupies no space; move to the next bit.
-                ++p;
-                continue;
-            }
-
-            std::size_t take = std::min(remaining, nodeSize - offset);
-            if(take > 32)
-                take = 32;
-            std::uint64_t part = readNodeBits(node, offset, take, loc);
-            value = (value << take) | (part & mask(take));
-            p += take;
-            remaining -= take;
+            // A label occupies no space; move to the next bit.
+            ++p;
+            continue;
         }
-        return static_cast<std::int32_t>(value);
+
+        std::size_t take = std::min(remaining, nodeSize - offset);
+        if(take > 32)
+            take = 32;
+        std::uint64_t part = readNodeBits(node, offset, take, loc);
+        value = (value << take) | (part & mask(take));
+        p += take;
+        remaining -= take;
     }
-    catch(const UnknownValue&)
-    {
-        // A position or field on the way to the bits is not determined yet;
-        // the peek itself is fine, it just cannot be evaluated now.
-        return std::nullopt;
-    }
+    return static_cast<std::int32_t>(value);
 }
 
 NodeId RezBitSource::findContaining(NodeId node, std::size_t pos,
@@ -211,6 +200,8 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
 
         case NodeKind::ArrayElementsHole:
         case NodeKind::SwitchHole:
+            // The hole's size was readable, but its contents do not exist yet,
+            // so there is no sym to depend on.
             throw UnknownValue("peek into an unresolved hole", std::move(loc));
 
         case NodeKind::Sequence:
