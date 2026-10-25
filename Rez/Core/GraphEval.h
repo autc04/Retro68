@@ -43,6 +43,12 @@ public:
 
 class Journal;
 
+// Size in bits of a string field with a declared width: the width, capped per
+// type, plus the type's prefix. Shared by instantiation (constant widths) and
+// the CDeclaredStringSize equation.
+std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
+                                std::uint64_t maxBits, yy::location loc);
+
 // Graph evaluator: propagates values through the equation graph and answers
 // queries about them. Evaluation is a worklist fixpoint started by apply();
 // force() is a plain read once the graph is settled.
@@ -89,7 +95,7 @@ private:
     // throws EvalError on a real failure. `equationId` is needed to record
     // dependencies that evaluation discovers (CPeek).
     std::optional<Value> evaluate(EquationId equationId);
-    std::string normalizeString(const StringFieldData& data, std::string str,
+    std::string normalizeString(SimpleType type, std::string str,
                                 int declared, yy::location loc) const;
 
     ResourceInstance& inst;

@@ -253,6 +253,7 @@ public:
 
     std::size_t forceRootSize();
     void settle(Journal& journal) { graph.apply(journal.takePending()); }
+    bool fallBackUnresolvedStringWidths(Journal& journal);
     void checkArrayConstraints();
     std::string emit();
     std::string dump();
@@ -284,6 +285,44 @@ std::size_t Materializer::forceRootSize()
         fail(msg.str(), inst.nodes[inst.root].loc);
     }
     return static_cast<std::size_t>(bits);
+}
+
+// A declared string width that is still unknown after the graph settles can
+// never resolve: Rez has no holes and adds no equations after instantiation, so
+// the only way to be stuck is a dependency cycle. The content length is then
+// the answer. Giving the size symbol the content equation breaks the cycle; the
+// field also loses its declared width so emission does not normalize against a
+// width that the fallback overrode.
+bool Materializer::fallBackUnresolvedStringWidths(Journal& journal)
+{
+    std::vector<NodeId> unresolved;
+    inst.nodes.forEach(
+        [&](NodeId id, const Node& node)
+        {
+            const auto *data = std::get_if<StringFieldData>(&node.payload);
+            if(!data || !data->declared.valid() || !data->value.valid())
+                return;
+            if(inst.syms[data->declared].state == SymState::Unknown)
+                unresolved.push_back(id);
+        });
+
+    for(NodeId id : unresolved)
+    {
+        Node node = inst.nodes[id];
+        const auto& data = std::get<StringFieldData>(node.payload);
+        SimpleType type = data.type;
+        SymId value = data.value;
+        SymId size = node.size;
+        yy::location loc = node.loc;
+
+        StringFieldData fallback = data;
+        fallback.declared = noSym;
+        node.payload = fallback;
+        journal.setNode(id, std::move(node));
+
+        journal.addEquation(CStringSize{type}, {size, value}, loc);
+    }
+    return !unresolved.empty();
 }
 
 void Materializer::checkArrayConstraints()
@@ -427,6 +466,10 @@ CompileResult compileResource(const Program& program,
 
         Materializer materializer(inst, journal, ctx);
         materializer.settle(journal);
+        // Fallbacks can unblock each other, so iterate until the graph is
+        // quiescent and nothing else falls back.
+        while(materializer.fallBackUnresolvedStringWidths(journal))
+            materializer.settle(journal);
         materializer.checkArrayConstraints();
         materializer.forceRootSize();
         result.data = materializer.emit();

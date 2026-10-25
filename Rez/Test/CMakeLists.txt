@@ -69,18 +69,6 @@ add_test(NAME Issue250
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/Issue250
         -P ${CMAKE_CURRENT_SOURCE_DIR}/Issue250.cmake)
 
-# A declared string width that depends on the string's own size (the ppat
-# idiom) has no unique solution; without cycle-aware evaluation it stays unknown
-# and the resource is rejected. Pinned by a KnownFailure test, which fails as
-# soon as the defect is fixed.
-add_test(NAME SelfReferentialWidthKnownFailure
-    COMMAND ${CMAKE_COMMAND}
-        -DREZ=$<TARGET_FILE:Rez>
-        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/SelfReferentialWidth.r
-        -DEXPECTED=value is not determined
-        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/SelfReferentialWidthKnownFailure
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/KnownFailure.cmake)
-
 add_test(NAME SymbolicRegressions
     COMMAND ${CMAKE_COMMAND}
         -DREZ=$<TARGET_FILE:Rez>

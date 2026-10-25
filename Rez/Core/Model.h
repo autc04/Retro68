@@ -187,22 +187,28 @@ struct CAlignSize
     int boundaryBits = 8;
 };
 
-// out = size of the prepared string. Operands are [out, value, declared?];
-// [out] alone means the content is not available. The node supplies the field
-// type and the prefix width.
+// out = size of the string content after the type's cap, plus the type's
+// prefix. Operands are [out, value]; used when the field has no declared width.
 struct CStringSize
 {
-    NodeId node = noNode;
+    SimpleType type;
 };
 
-// out = declared width, or -1 when the width is self-referential and the
-// content length is used instead. The value is memoized, so the fallback
-// decision is taken once per field occurrence.
+// out = declared width in bits, capped per type and including the prefix.
+// Operands are [out, declared]. The content is deliberately not an operand:
+// the declared size does not depend on it.
+struct CDeclaredStringSize
+{
+    SimpleType type;
+};
+
+// out = declared width, validated to be non-negative. The width expression is
+// the operand; emission uses the result to normalize the content.
 struct CDeclaredWidth {};
 
 using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
-                                  CDeclaredWidth>;
+                                  CDeclaredStringSize, CDeclaredWidth>;
 
 // A relation over syms. operands[0] is the conventional output; nothing in the
 // data structure enforces that, and a future equation may be solved for any

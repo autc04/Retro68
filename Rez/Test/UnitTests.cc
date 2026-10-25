@@ -440,8 +440,8 @@ BOOST_AUTO_TEST_CASE(selfReferentialStringWidthStalls)
                         yy::location());
 
     // width = width + width: a cycle. Propagation has no stack, so it simply
-    // stalls: the ppat content-length fallback is a known regression until a
-    // cycle-aware design exists.
+    // stalls. The Rez driver recognises the stall after the graph settles and
+    // falls back to the content length; the graph itself reports unknown.
     SymId width = journal.addSym(Sym{});
     journal.addEquation(CBinary{BinOp::Add}, {width, width, width},
                         yy::location());
@@ -450,7 +450,7 @@ BOOST_AUTO_TEST_CASE(selfReferentialStringWidthStalls)
     NodeId node = testNode(inst,
         StringFieldData{SimpleType::String, 0, valueSym, declared});
     inst.nodes[node].size =
-        compSym(journal, CStringSize{node}, {valueSym, declared});
+        compSym(journal, CDeclaredStringSize{SimpleType::String}, {declared});
 
     graph.apply(journal.takePending());
 

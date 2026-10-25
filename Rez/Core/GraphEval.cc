@@ -3,6 +3,7 @@
 #include "Core/Expr.h"
 #include "Core/Journal.h"
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
 #include <type_traits>
@@ -56,6 +57,35 @@ static std::int32_t int32Value(std::uint64_t value, yy::location loc)
                    std::numeric_limits<std::int32_t>::max()))
         fail("layout size overflow", std::move(loc));
     return static_cast<std::int32_t>(value);
+}
+
+std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
+                                std::uint64_t maxBits, yy::location loc)
+{
+    if(declared < 0)
+        fail("negative string length", loc);
+
+    std::uint64_t effective = static_cast<std::uint32_t>(declared);
+    switch(type)
+    {
+        case SimpleType::PString:
+            effective = std::min<std::uint64_t>(effective, 255);
+            break;
+        case SimpleType::WString:
+            effective = std::min<std::uint64_t>(effective, 65535);
+            break;
+        default:
+            break;
+    }
+
+    std::uint64_t bits =
+        (effective + GraphEvaluator::stringPrefixBits(type) / 8) * 8;
+    if(bits > maxBits)
+        fail("string length exceeds the resource size limit", loc);
+    if(bits > static_cast<std::uint64_t>(
+                  std::numeric_limits<std::int32_t>::max()))
+        fail("string length out of range", loc);
+    return static_cast<std::int32_t>(bits);
 }
 
 // ---------------------------------------------------------------------------
@@ -291,39 +321,32 @@ std::optional<Value> GraphEvaluator::evaluate(EquationId equationId)
 
             else if constexpr(std::is_same_v<T, CStringSize>)
             {
-                // A string without a value operand has no computable size; the
-                // consumer that needs it reports the missing content.
-                if(equation.operands.count < 2)
-                    return std::nullopt;
-
                 std::optional<Value> content = op(1);
                 if(!content)
                     return std::nullopt;
 
-                std::int32_t declared = -1;
-                if(equation.operands.count > 2)
-                {
-                    std::optional<std::int32_t> width = opInt(2);
-                    if(!width)
-                        return std::nullopt;
-                    declared = *width;
-                }
-
-                const Node& node = inst.nodes[data.node];
-                const StringFieldData& field = stringData(node);
-                std::string prepared = normalizeString(
-                    field, toString(*content, loc), declared, loc);
+                std::string prepared =
+                    normalizeString(data.type, toString(*content, loc), -1, loc);
                 std::uint64_t bits =
                     static_cast<std::uint64_t>(prepared.size()) * 8
-                    + stringPrefixBits(field.type);
+                    + stringPrefixBits(data.type);
                 return Value{int32Value(bits, loc)};
+            }
+
+            else if constexpr(std::is_same_v<T, CDeclaredStringSize>)
+            {
+                std::optional<std::int32_t> declared = opInt(1);
+                if(!declared)
+                    return std::nullopt;
+                return Value{
+                    declaredStringBits(data.type, *declared, inst.maxBits, loc)};
             }
 
             else if constexpr(std::is_same_v<T, CDeclaredWidth>)
             {
-                // Self-referential widths (the ppat idiom) currently stall as
-                // Unknown; the content-length fallback awaits a cycle-aware
-                // design.
+                // A self-referential width has no unique value and stays
+                // unknown; the Rez driver falls back to the content length
+                // once the graph has settled.
                 std::optional<std::int32_t> width = opInt(1);
                 if(!width)
                     return std::nullopt;
@@ -362,8 +385,8 @@ unsigned GraphEvaluator::stringPrefixBits(SimpleType type)
     }
 }
 
-std::string GraphEvaluator::normalizeString(const StringFieldData& data,
-                                            std::string str, int declared,
+std::string GraphEvaluator::normalizeString(SimpleType type, std::string str,
+                                            int declared,
                                             yy::location loc) const
 {
     if(declared < 0)
@@ -373,13 +396,13 @@ std::string GraphEvaluator::normalizeString(const StringFieldData& data,
     {
         // pstring/wstring cap their content; do not pad beyond the cap.
         std::size_t effective = static_cast<std::size_t>(declared);
-        if(data.type == SimpleType::PString)
+        if(type == SimpleType::PString)
             effective = std::min<std::size_t>(effective, 255);
-        else if(data.type == SimpleType::WString)
+        else if(type == SimpleType::WString)
             effective = std::min<std::size_t>(effective, 65535);
 
         std::uint64_t totalBits =
-            (static_cast<std::uint64_t>(effective) + stringPrefixBits(data.type) / 8)
+            (static_cast<std::uint64_t>(effective) + stringPrefixBits(type) / 8)
             * 8;
         if(totalBits > inst.maxBits)
             fail("string length exceeds the resource size limit", std::move(loc));
@@ -390,7 +413,7 @@ std::string GraphEvaluator::normalizeString(const StringFieldData& data,
             str.append(effective - str.size(), '\0');
     }
 
-    switch(data.type)
+    switch(type)
     {
         case SimpleType::PString:
             if(str.size() > 255)
@@ -432,5 +455,5 @@ std::string GraphEvaluator::prepareString(NodeId nodeId)
     if(data.declared.valid())
         declared = forceInt(data.declared);
 
-    return normalizeString(data, std::move(str), declared, node.loc);
+    return normalizeString(data.type, std::move(str), declared, node.loc);
 }

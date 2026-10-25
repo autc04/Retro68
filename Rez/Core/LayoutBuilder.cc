@@ -1,10 +1,9 @@
 #include "Core/LayoutBuilder.h"
 
 #include "Core/GraphBuild.h"
+#include "Core/GraphEval.h"
 #include "Core/Journal.h"
 
-#include <algorithm>
-#include <limits>
 #include <utility>
 
 namespace
@@ -13,40 +12,6 @@ namespace
 [[noreturn]] void fail(std::string message, yy::location loc)
 {
     throw EvalError(std::move(message), std::move(loc));
-}
-
-// Size in bits of a string field whose declared width is known at
-// instantiation. Mirrors GraphEvaluator::normalizeString: pstring and wstring
-// cap their content, and the prefix is part of the field.
-std::int32_t stringBits(SimpleType type, std::int32_t declared,
-                        std::uint64_t maxBits, yy::location loc)
-{
-    if(declared < 0)
-        fail("negative string length", loc);
-
-    std::uint64_t effective = static_cast<std::uint32_t>(declared);
-    std::uint64_t prefixBytes = 0;
-    switch(type)
-    {
-        case SimpleType::PString:
-            effective = std::min<std::uint64_t>(effective, 255);
-            prefixBytes = 1;
-            break;
-        case SimpleType::WString:
-            effective = std::min<std::uint64_t>(effective, 65535);
-            prefixBytes = 2;
-            break;
-        default:
-            break;
-    }
-
-    std::uint64_t bits = (effective + prefixBytes) * 8;
-    if(bits > maxBits)
-        fail("string length exceeds the resource size limit", loc);
-    if(bits > static_cast<std::uint64_t>(
-                  std::numeric_limits<std::int32_t>::max()))
-        fail("string length out of range", loc);
-    return static_cast<std::int32_t>(bits);
 }
 
 std::optional<std::int32_t> constantWidth(const Program& program,
@@ -215,20 +180,25 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
         SymId size = noSym;
         if(declaredValue)
             size = constantInt(
-                stringBits(f.type, *declaredValue, inst.maxBits, f.loc), f.loc);
+                declaredStringBits(f.type, *declaredValue, inst.maxBits, f.loc),
+                f.loc);
+        else if(declared.valid())
+        {
+            // A declared width determines the size on its own; the content is
+            // not an operand. This is the only sizing route in DeRez.
+            size = addEquationSym(journal, CDeclaredStringSize{f.type},
+                                  {declared}, f.loc);
+        }
+        else if(value.valid())
+        {
+            // Rez without a declared width: the content gives the size.
+            size = addEquationSym(journal, CStringSize{f.type}, {value}, f.loc);
+        }
         else
         {
-            // Without a value symbol the equation still exists, so it reports
-            // that the string content is not available.
-            std::vector<SymId> sizeOperands;
-            if(value.valid())
-            {
-                sizeOperands.push_back(value);
-                if(declared.valid())
-                    sizeOperands.push_back(declared);
-            }
-            size = addEquationSym(journal, CStringSize{id},
-                                  std::move(sizeOperands), f.loc);
+            // Neither available. The size is left to the structural relation
+            // between start, size, and end.
+            size = bareSym(f.loc);
         }
 
         Node updated = inst.nodes[id];

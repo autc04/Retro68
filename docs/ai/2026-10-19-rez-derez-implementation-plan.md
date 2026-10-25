@@ -57,7 +57,8 @@ Status values:
 | Current plan Step 7: syms as values, equations as objects | Done | Bipartite Sym/Equation graph; forward-only `tryEvaluate` |
 | Current plan Step 8: shared boundaries, arithmetic positions | Done | Five position-specific kinds deleted; one equation per field |
 | Current plan Step 9: one layout builder with data hooks | Done | `LayoutBuilder` + `DataCompoundLayoutBuilder` |
-| Current plan Step 10: propagation-based evaluation | Done | Worklist; `force` is a query; one pinned regression (ppat) |
+| Current plan Step 10: propagation-based evaluation | Done | Worklist; `force` is a query |
+| Current plan Step 11: three string-size cases + Rez width fallback | Done | Declared vs content vs none; ppat works again |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1310,23 +1311,22 @@ query. `compileResource` does this before checking array constraints;
 
 #### Behaviour changes
 
-- A self-referential declared string width (the ppat idiom) no longer falls back
-  to the content length. Without a cycle report the width simply stays unknown,
-  so the resource is rejected. `SelfReferentialWidth.r` pins this with a
-  `KnownFailure` test, which fails as soon as cycle-aware evaluation exists.
+- A self-referential declared string width (the ppat idiom) no longer resolves
+  during propagation in any driver; Step 11 adds the Rez fallback.
 - Forward peeks (`Issue250`) work: the blocking sym becomes an incidence, so the
   peek is retried when it becomes known.
 
 #### Out of scope
 
-- Cycle detection and a cycle-aware fallback for self-referential widths.
+- Cycle detection and a cycle-aware fallback for self-referential widths
+  (Step 11 handles the Rez case without cycle analysis).
 - Re-recording dependencies after a DeRez move retires layout state without
   resolving it; a move that resolves the recorded sym is covered by the edge.
 - A separate propagation stage in the driver.
 
 #### Validation
 
-- All host tests pass, including `Issue250` and the ppat `KnownFailure` test.
+- All host tests pass, including `Issue250`.
 - Rez/DeRez output is unchanged everywhere else.
 
 #### As built
@@ -1341,6 +1341,76 @@ query. `compileResource` does this before checking array constraints;
 - `evaluate` takes the `EquationId` so a peek can record its dependency.
 - `force` asserts the pending list is empty, so every caller must apply first.
 - 12/12 tests pass.
+
+### Step 11: three string-size cases and the Rez width fallback (done)
+
+#### Goal
+
+Stop modelling a string's size as one equation over content and declared width.
+The declared size does not depend on the content, and the content-based size
+has no meaning in DeRez. Splitting them removes a false dependency and gives
+DeRez a sizing route, and it lets Rez fall back to the content when a declared
+width can never resolve.
+
+#### Shape
+
+At instantiation a string field gets exactly one of:
+
+| case | when | equation |
+|---|---|---|
+| declared | width expression, not constant | `CDeclaredStringSize [out, declared]` |
+| content | Rez, no width expression | `CStringSize [out, value]` |
+| none | DeRez, no width expression | no equation; bare size sym |
+
+A constant width expression still becomes a constant size, computed by
+`declaredStringBits`, which is shared with the declared equation. The type is
+carried in the equation payload (`SimpleType`), not as a `NodeId`.
+
+In `compileResource`, after the graph settles, `Materializer` repeatedly does:
+
+1. scan the node arena for string fields whose `declared` sym is still
+   `Unknown`;
+2. give each one's size the content equation and clear `declared` on the node;
+3. `settle` again.
+
+#### Why after settling is enough
+
+Rez adds no equations after instantiation and has no holes, so an unknown left
+at quiescence can only be caused by a dependency cycle; it will never resolve
+on its own. No cycle analysis is needed.
+
+#### In scope
+
+- The three-way split; `declaredStringBits` shared by instantiation and the
+  declared equation.
+- The Rez fallback pass, iterated because one fallback can unblock another
+  field's width.
+- Clearing `declared` on the node, so emission does not normalize against a
+  width the fallback overrode.
+
+#### Out of scope
+
+- Comparing a width that resolves after the fallback with the chosen size, i.e.
+  contradiction detection.
+- Any fallback in DeRez, where there is no content symbol and quiescence is not
+  final.
+
+#### Validation
+
+- `SymbolicRegressions` regains the `PPAT` case (`01020304050607080000`);
+  `SelfReferentialWidth.r` and the `KnownFailure` helper are gone.
+- `GraphSuite` checks that `CDeclaredStringSize` stalls without content.
+- All host tests pass.
+
+#### As built
+
+- `EquationData`: `CStringSize{SimpleType}` is content-derived;
+  `CDeclaredStringSize{SimpleType}` is declared-width-derived.
+- `GraphEvaluator::normalizeString` takes a `SimpleType` instead of the whole
+  `StringFieldData`.
+- `Materializer::fallBackUnresolvedStringWidths` performs the pass;
+  `compileResource` loops `settle` / fallback before checking array constraints.
+- 11/11 tests pass (the ppat known-failure test is replaced by the real case).
 
 ## Test strategy
 
@@ -1738,6 +1808,29 @@ the walk cannot read past an unknown one anyway.
 exception again. `Issue250` is enabled and its `KnownFailure` pin is gone;
 `SelfReferentialWidthKnownFailure` remains. 12/12 tests pass.
 
+### 2026-10-25: string sizes split; ppat fallback in the Rez driver
+
+A string's size is no longer one equation over `[value, declared]`. The declared
+width determines the size on its own, so `CDeclaredStringSize` has operands
+`[out, declared]` and no content; `CStringSize` keeps `[out, value]` for the
+Rez content case; and a string with neither gets no equation at all, leaving the
+size to the structural relation. The type moved into the equation payload
+(`SimpleType`) instead of a `NodeId`. `declaredStringBits` is now shared by
+instantiation (constant widths) and the declared equation.
+
+This gives DeRez a sizing route for declared-width strings it did not have: the
+size no longer waits for a content symbol that DeRez never has.
+
+For Rez, `compileResource` now loops after settling: any string whose declared
+width is still unknown is given the content equation and loses its `declared`
+sym, then the graph is settled again. Rez adds no equations after instantiation
+and has no holes, so an unknown at quiescence implies a cycle; no cycle analysis
+is needed. Clearing `declared` keeps emission from normalizing against a width
+the fallback overrode.
+
+`PPAT` is back in `SymbolicRegressions`, `SelfReferentialWidth.r` and
+`KnownFailure.cmake` are gone. 11/11 tests pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -1875,9 +1968,15 @@ At the end of Step 4:
 At the end of Step 10:
 
 - `ctest` passes 12/12, including `Issue250` and `SymbolicRegressions`.
-- `SelfReferentialWidthKnownFailure` passes, i.e. the ppat source is rejected
-  with "value is not determined". It fails as soon as cycle-aware evaluation
-  exists.
 - Peek dependencies are recorded as incidences; forward peeks compile and
   round-trip again.
+- The ppat case is still rejected, pinned by a known-failure test.
+
+At the end of Step 11:
+
+- `ctest` passes 11/11, including `SymbolicRegressions` with `PPAT`.
+- The ppat idiom falls back to the content length; no defect is pinned any
+  more.
+- Declared-width string sizes no longer depend on content, so DeRez has a
+  sizing route for them once positions resolve.
 - Everything else compiles and round-trips as before.

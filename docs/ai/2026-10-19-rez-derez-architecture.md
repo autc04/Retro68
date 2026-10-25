@@ -442,14 +442,15 @@ struct Equation {
 };
 
 using EquationData = std::variant<
-    CConstant,      // operands: [out]
-    CBinary,        // operands: [out, a, b] + op
-    CUnary,         // operands: [out, a] + op
-    CPeek,          // operands: [out, address, offset, width]
-    CFillSize,      // operands: [out, count] + unitBits
-    CAlignSize,     // operands: [out, start(node)] + boundaryBits
-    CStringSize,    // operands: [out, value, declared?]; [out] alone is unknown
-    CDeclaredWidth  // operands: [out, width]
+    CConstant,           // operands: [out]
+    CBinary,             // operands: [out, a, b] + op
+    CUnary,              // operands: [out, a] + op
+    CPeek,               // operands: [out, address, offset, width]
+    CFillSize,           // operands: [out, count] + unitBits
+    CAlignSize,          // operands: [out, start(node)] + boundaryBits
+    CStringSize,         // operands: [out, value] + type (content-derived)
+    CDeclaredStringSize, // operands: [out, declared] + type
+    CDeclaredWidth       // operands: [out, width]
 >;
 ```
 
@@ -516,11 +517,11 @@ is a normal outcome, not an exception.
   failure (Rez reports it, DeRez falls back to `data`).
 
 The `Evaluating` state and the dependency stack are gone, and with them cycle
-reporting. A cycle never becomes known, so it simply stalls as `Unknown`. One
-consequence is accepted for now: a self-referential declared string width (the
-ppat idiom) no longer falls back to the content length; the field stays unknown
-and Rez rejects the resource (`SelfReferentialWidth.r`), pinned by a
-`KnownFailure` test until cycle-aware evaluation exists.
+reporting. A cycle never becomes known, so it simply stalls as `Unknown`. The
+Rez driver uses that: a string whose declared width is still unknown after the
+graph settles can never resolve, so it falls back to the content length (see
+"Sizing and evaluation"). DeRez leaves the value unknown and falls back to
+`data`. No cycle analysis is involved.
 
 Unknown results never invalidate known ones. A known sym was derived from
 operands that were already known, so nothing decided later can contradict it.
@@ -882,11 +883,27 @@ references.
 
 - Fixed ints/booleans/bitstrings: width.
 - `point`/`rect`: 2/4 times 16 bits.
-- Strings: declared length when resolvable; otherwise content length.
-  A declared length that depends on the string's own size (the ppat idiom) has
-  no unique solution; it currently stalls as unknown instead of falling back to
-  the content length. See `SelfReferentialWidth.r`. The decision is otherwise
-  the value of the field's `CDeclaredWidth` symbol, covered by symbol rollback.
+- Strings: three cases, decided at instantiation.
+  - **Declared width** (`CDeclaredStringSize [out, declared]`): the size is the
+    declared width, capped per type, plus the type's prefix. The content is not
+    an operand — the declared size does not depend on it. This is the only
+    sizing route that needs no content, and therefore the only one available in
+    DeRez.
+  - **Content-derived** (`CStringSize [out, value]`, Rez only): the size is the
+    content after the type's caps, plus the prefix.
+  - **Neither**: no equation; the size comes from the structural `end =
+    start + size` relation.
+  - A width expression that is a compile-time constant becomes a constant size
+    at instantiation, using the same `declaredStringBits` helper as the declared
+    equation.
+  - If a declared width is still unknown once Rez's graph has settled, the
+    field can never be sized from it (Rez has no holes and adds no equations
+    after instantiation, so the only cause is a dependency cycle). The driver
+    then gives the size the content equation and drops the declared width from
+    the node, so sizing and emission agree. The pass repeats while it changes
+    something, since one fallback can unblock another field's width. The
+    width that later resolves is ignored; comparing it with the fallback size
+    is future contradiction-detection work.
 - `pstring`/`wstring`: length header plus content.
 - Arrays: sum of element sizes.
 - `Align`: `(boundary - start % boundary) % boundary`.
@@ -1154,10 +1171,20 @@ cursor-based left-to-right decoder.
 - **`char`**: read 8 bits; emit a one-character string or named string value.
 - **`pstring`/`wstring`**: read the length header and content; respect a
   declared length if present; warn or fall back if it disagrees.
-- **`cstring`**: scan to NUL within the enclosing scope.
-- **`string[n]`**: read n bytes. **`string`/`hex string` without a length**:
-  consume to the end of the enclosing scope; only unambiguous at the end of a
-  scope.
+- **`cstring`**: scan for the terminator, bounded by the enclosing sequence's
+  end. The field's size follows from the terminator.
+- **`string[n]`**: read n bytes.
+- **`string`/`hex string` without a length**: the field has no size of its own;
+  its extent is the layout's. It is decodable once both boundaries are known:
+  `start` from the predecessor, `end` from the next sibling's `start` (or from
+  the sequence's `end`). A fixed-size follower and a back anchor are enough; a
+  variable-size follower leaves it ambiguous. This needs `end = start + size`
+  solved for `size`, because the field has no size equation of its own.
+- **`string[expr]`**: the declared length is an expression over positions. As a
+  relation it is tautological — the end boundary encodes the same fact — but it
+  is a computation once those positions are known, and the independent back
+  anchor is what pins the value. The field's size equation is `size = declared`
+  (`CDeclaredStringSize`), so it needs no content symbol and works in DeRez.
 - **`hex string`**: emit `$"..."`.
 - **`point`/`rect`**: read 2/4 integers and emit a compound.
 - **`fill`/`align`**: skip the bits; emit nothing.
@@ -1558,11 +1585,12 @@ decoder, and formatter live in the global namespace alongside the front end.
 
 ### Cycles
 
-- Rez: a cycle in a size or value used for layout currently stalls as unknown,
-  which surfaces as "value is not determined". Cycle detection with a dependency
-  chain is not implemented.
-- Tautological/self-dependent string length: used to fall back to the content
-  length; that fallback is pending cycle-aware evaluation.
+- Rez: a cycle in a size or value used for layout stalls as unknown. Rez adds
+  no equations after instantiation and has no holes, so an unknown left after
+  the graph settles is necessarily cycle-caused. Cycle detection with a
+  dependency chain is not implemented.
+- Tautological/self-dependent string length: the Rez driver falls back to the
+  content length once the graph settles (see "Sizing and evaluation").
 - DeRez: an unresolved dependency needed to decode means fallback to `data`.
 - Never silently use zero.
 

@@ -183,7 +183,9 @@ String length behavior (manual p. 16): with a length indicator, data is
 truncated or right-padded with NULs. Without one, `pstring`/`wstring`/`cstring`
 derive the length from the supplied content; a plain `string` without `[n]`
 takes the supplied content's length. In DeRez, a plain `string`/`hex string`
-without a length consumes the rest of the enclosing structure.
+without a length has no independent size: its extent is the layout's, bounded
+by its start and by the next sibling's start (or the enclosing sequence's end),
+so it is decodable once those boundaries are known.
 
 `fill` and `align`:
 
