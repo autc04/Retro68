@@ -403,7 +403,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         BitReader reader(data);
         BlobBitSource bits(reader);
         GraphEvaluator graph(inst, bits, journal);
-        graph.apply(journal.takePending());
+        graph.apply(journal.takePendingEquations());
         LayoutDecoder decoder(program, inst, graph, data, reader);
 
         if(!decoder.decode(type, compound))

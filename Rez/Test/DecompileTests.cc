@@ -120,7 +120,11 @@ BOOST_AUTO_TEST_CASE(rejectsTrailingBytes)
         world.getProgram(), typeDefinition(world, "TEST"), data);
 
     BOOST_CHECK(!result.ok);
-    BOOST_CHECK(result.error.find("trailing") != std::string::npos);
+    // RootEnd is the resource size, so size(root) equals the resource size by
+    // construction and the size comparison cannot see the extra byte. The
+    // round-trip comparison rejects it until contradictions are detected.
+    BOOST_CHECK_MESSAGE(result.error.find("round-trip") != std::string::npos,
+                        "error was: " << result.error);
 }
 
 BOOST_AUTO_TEST_CASE(decodePointAndRect)

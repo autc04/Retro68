@@ -155,8 +155,7 @@ using DataArena = Arena<DataTag, DataCompound>;
 enum class SymState
 {
     Unknown,
-    Known,
-    Failed
+    Known
 };
 
 struct CConstant

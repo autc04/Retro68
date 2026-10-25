@@ -60,6 +60,7 @@ Status values:
 | Current plan Step 10: propagation-based evaluation | Done | Worklist; `force` is a query |
 | Current plan Step 11: three string-size cases + Rez width fallback | Done | Declared vs content vs none; ppat works again |
 | Current plan Step 12: structural equations in the builder | Done | Boundaries are parameters; no post-pass |
+| Current plan Step 13: equations are the work item | Done | Per-kind `tryEvaluate` over operand spans; errors belong to equations |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1343,6 +1344,9 @@ query. `compileResource` does this before checking array constraints;
 - `force` asserts the pending list is empty, so every caller must apply first.
 - 12/12 tests pass.
 
+Step 13 replaces the symbol worklist with an equation worklist and the
+`evaluate`/`read` pair with the `tryEvaluate` overloads.
+
 ### Step 11: three string-size cases and the Rez width fallback (done)
 
 #### Goal
@@ -1476,6 +1480,67 @@ body is a static field list, so it receives the switch's boundaries directly.
   and switch cases.
 - `GraphBuild.{h,cc}` keeps only the `addEquationSym`/`addEquationTo`/
   `addConstantSym` helpers.
+- 11/11 tests pass.
+
+### Step 13: equations are the work item (done)
+
+#### Goal
+
+Make the evaluator's queue mean "equations to re-check" instead of "syms that
+might be evaluable", and give each equation kind one implementation whose
+contract is "here are my operand values, here is what I can derive".
+
+#### Shape
+
+- `Journal` collects **equations**: `addEquation` queues the new equation
+  (whether or not its operands are known), and `setSym` queues every equation
+  that mentions the sym. `takePendingEquations()` returns them; checkpoints
+  record the list depth.
+- `GraphEvaluator::apply()` drains a worklist of `EquationId`s.
+  `evaluateEquation(id)` builds `in[i]` (`const Value*`, `nullptr` = undecided)
+  and a parallel `out[i]` (`optional<Value>`), calls the dispatcher, then writes
+  each derived value into a sym that is still unknown and queues that sym's
+  incident equations.
+- `tryEvaluate` is both the dispatcher (over `EquationData`, via `std::visit`)
+  and the per-kind overload set. Each overload fills the result slots it can and
+  throws `EvalError` on a contradiction.
+- `solvesFor`, `enqueue`, `enqueueOperands`, `enqueueNeighbors`, `read`, and
+  `SymState::Failed` are gone. A sym is `Unknown` or `Known`; an invalid state
+  is an equation error that escapes `apply` into the driver.
+- The forward-only bodies write `out[0]` only when `in[0]` is undecided, so
+  re-checking a complete equation is a no-op until verification is implemented.
+
+#### Why the trigger is right
+
+A transition is not work by itself. Queueing the equations that mention the
+sym is exactly what the evaluator would do after computing a value, so manual
+sets and computed values share one rule. Because the transition that makes the
+last operand known queues the equation, "all operands known" is reached
+without a separate verification pass — that is where the mismatch check will
+live.
+
+#### Out of scope
+
+- Writing the reversibility or mismatch-checking bodies; duplicate operands are
+  ignored until then (the equation re-checks itself after producing a value).
+- Deduplicating the worklist.
+
+#### Validation
+
+- All host tests pass.
+- `declaredWidthValidatesAndMemoizes` now expects `apply` to throw, since the
+  error belongs to the equation.
+- `rejectsTrailingBytes` expects the round-trip rejection: `size(root)` is
+  `RootEnd` by construction, so the old size comparison is vacuous.
+- `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.
+
+#### As built
+
+- `Journal`: `pendingEquations`, `takePendingEquations()`, `setSym` expanding
+  the sym's incidences.
+- `GraphEvaluator`: `apply`, `evaluateEquation`, `enqueueIncidentEquations`, the
+  `std::visit` dispatcher, nine per-kind `tryEvaluate` overloads, and
+  `std::vector<EquationId> worklist`.
 - 11/11 tests pass.
 
 ## Test strategy
@@ -1916,6 +1981,33 @@ body is a static field list, so it takes the switch's boundaries directly.
 types instead of assembling nodes and calling the removed pass. 11/11 tests
 pass; `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.
 
+### 2026-10-25: the worklist holds equations
+
+The journal now queues equations, not syms. `addEquation` queues the new
+equation itself, so an equation with known operands is checked on creation;
+`setSym` queues every equation that mentions the sym. A computed value does the
+same through `enqueueIncidentEquations`. This removes `enqueue`,
+`enqueueOperands`, `enqueueNeighbors`, and `solvesFor`: the evaluator never asks
+whether an equation produces a given sym, it evaluates every incident equation
+and applies whatever appears.
+
+`evaluateEquation` builds `in` (`const Value*`, `nullptr` = undecided) and a
+parallel `out` (`optional<Value>`), calls `tryEvaluate`, and writes results into
+unknown syms. `tryEvaluate` is both the `std::visit` dispatcher and the name of
+the per-kind overloads; each body fills the slots it can. `CPeek` reports the
+sym that blocked it through `UnknownValue`, which `evaluateEquation` records as
+a dependency incidence.
+
+`SymState::Failed` is gone: `tryEvaluate` throws `EvalError` with the
+equation's location and it escapes `apply` into the driver. Nothing is
+attributed to a sym. The forward-only bodies guard on `!in[0]`, so re-checking a
+complete equation does nothing until the mismatch check is written.
+
+One test changed meaning: `rejectsTrailingBytes` now expects the round-trip
+rejection. With `RootEnd` as a known anchor, `size(root)` equals the resource
+size by construction, so the extra byte surfaces as a contradiction (or, now,
+the round-trip mismatch) rather than in the size comparison. 11/11 tests pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2071,4 +2163,13 @@ At the end of Step 12:
 - `ctest` passes 11/11.
 - Boundary assignment happens during instantiation; `buildStructuralEquations`
   no longer exists.
+- `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.
+
+At the end of Step 13:
+
+- `ctest` passes 11/11.
+- The journal queues equations; `setSym` expands to the sym's incident
+  equations.
+- One `tryEvaluate` overload per equation kind, with the dispatcher sharing the
+  name and contract; no `solvesFor`, no `Failed`.
 - `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.

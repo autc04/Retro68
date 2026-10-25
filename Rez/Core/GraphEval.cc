@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cassert>
 #include <limits>
-#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -30,25 +29,6 @@ static const StringFieldData& stringData(const Node& node)
     if(const auto *data = std::get_if<StringFieldData>(&node.payload))
         return *data;
     fail("expected a string field node", node.loc);
-}
-
-// The nth operand of an equation, as a sym. Out-of-range operands mean the
-// equation was built incorrectly; report it as an evaluation failure rather
-// than reading past the operand run.
-static SymId operandAt(const ResourceInstance& inst, const Equation& equation,
-                       std::uint32_t i)
-{
-    if(i >= equation.operands.count)
-        fail("malformed equation", equation.loc);
-    return inst.operands[equation.operands[i]];
-}
-
-// The current equation set is forward-only: it produces operands[0].
-static bool solvesFor(const ResourceInstance& inst, const Equation& equation,
-                      SymId query)
-{
-    return !equation.operands.empty()
-           && inst.operands[equation.operands[0]] == query;
 }
 
 static std::int32_t int32Value(std::uint64_t value, yy::location loc)
@@ -92,123 +72,82 @@ std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
 // GraphEvaluator
 // ---------------------------------------------------------------------------
 
-void GraphEvaluator::apply(std::span<const SymId> pending)
+void GraphEvaluator::apply(std::span<const EquationId> pending)
 {
-    for(SymId id : pending)
-    {
-        if(!id.valid() || id.value >= inst.syms.size())
-            continue;
-
-        if(inst.syms[id].state == SymState::Unknown)
-            worklist.push_back(id);
-        else
-            enqueueNeighbors(id);   // changed outside the evaluator
-    }
+    for(EquationId id : pending)
+        worklist.push_back(id);
 
     while(!worklist.empty())
     {
-        SymId id = worklist.back();
+        EquationId id = worklist.back();
         worklist.pop_back();
-        evaluateSym(id);
+        evaluateEquation(id);
     }
 }
 
-void GraphEvaluator::enqueue(SymId id)
-{
-    if(!id.valid() || id.value >= inst.syms.size())
-        return;
-    if(inst.syms[id].state != SymState::Unknown)
-        return;
-    worklist.push_back(id);
-}
-
-// A sym changed state: every other operand of every incident equation may now
-// be computable. Today that only matters for the equations that produce those
-// operands; once inversion exists it covers them too.
-void GraphEvaluator::enqueueOperands(const Equation& equation)
-{
-    for(std::uint32_t i = 0; i < equation.operands.count; ++i)
-        enqueue(inst.operands[equation.operands[i]]);
-}
-
-void GraphEvaluator::enqueueNeighbors(SymId id)
+void GraphEvaluator::enqueueIncidentEquations(SymId id)
 {
     for(IncidenceId incidence = inst.syms[id].incidences; incidence.valid();
         incidence = inst.incidences[incidence].next)
-        enqueueOperands(inst.equations[inst.incidences[incidence].equation]);
+        worklist.push_back(inst.incidences[incidence].equation);
 }
 
-void GraphEvaluator::evaluateSym(SymId id)
+// Evaluate one equation from its operand values and write back what it derives.
+// The equation owns the decision of what it can produce; nothing is attributed
+// to a particular sym.
+void GraphEvaluator::evaluateEquation(EquationId equationId)
 {
-    if(inst.syms[id].state != SymState::Unknown)
-        return;
+    const Equation& equation = inst.equations[equationId];
+    std::uint32_t count = equation.operands.count;
 
-    for(IncidenceId incidence = inst.syms[id].incidences; incidence.valid();
-        incidence = inst.incidences[incidence].next)
+    std::vector<const Value*> in(count, nullptr);
+    std::vector<std::optional<Value>> out(count);
+
+    for(std::uint32_t i = 0; i < count; ++i)
     {
-        EquationId equationId = inst.incidences[incidence].equation;
-        const Equation& equation = inst.equations[equationId];
-        if(!solvesFor(inst, equation, id))
+        SymId sym = inst.operands[equation.operands[i]];
+        if(inst.syms[sym].state == SymState::Known)
+            in[i] = &inst.syms[sym].value;
+    }
+
+    try
+    {
+        tryEvaluate(equation.data, in, out, equation.loc);
+    }
+    catch(const UnknownValue& e)
+    {
+        // The bit source stopped at a sym it could not read yet. That sym is
+        // this equation's hidden dependency; the incidence retries it later.
+        if(e.sym.valid())
+            journal.addDependency(equationId, e.sym);
+        return;
+    }
+
+    for(std::uint32_t i = 0; i < count; ++i)
+    {
+        if(!out[i])
             continue;
 
-        try
-        {
-            std::optional<Value> value = evaluate(equationId);
-            if(!value)
-                continue;   // try the next equation
+        SymId symId = inst.operands[equation.operands[i]];
+        Sym& sym = inst.syms[symId];
+        if(sym.state == SymState::Known)
+            continue;   // duplicate operand, or already produced elsewhere
 
-            Sym& sym = inst.syms[id];
-            journal.recordSym(id, sym);
-            sym.value = std::move(*value);
-            sym.state = SymState::Known;
-            enqueueNeighbors(id);
-            return;
-        }
-        catch(EvalError&)
-        {
-            Sym& sym = inst.syms[id];
-            journal.recordSym(id, sym);
-            sym.state = SymState::Failed;
-            enqueueNeighbors(id);
-            return;
-        }
+        journal.recordSym(symId, sym);
+        sym.value = std::move(*out[i]);
+        sym.state = SymState::Known;
+        enqueueIncidentEquations(symId);
     }
 }
 
 Value GraphEvaluator::force(SymId id)
 {
-    assert(journal.pending().empty());
+    assert(journal.pendingEquations().empty());
 
     const Sym& sym = inst.syms[id];
-    switch(sym.state)
-    {
-        case SymState::Known:
-            return sym.value;
-
-        case SymState::Failed:
-            throw EvalError("value could not be computed", sym.loc);
-
-        case SymState::Unknown:
-            throw UnknownValue("value is not determined", sym.loc, id);
-    }
-    throw std::logic_error("unreachable");
-}
-
-std::optional<Value> GraphEvaluator::read(SymId id) const
-{
-    const Sym& sym = inst.syms[id];
-    switch(sym.state)
-    {
-        case SymState::Known:
-            return sym.value;
-
-        case SymState::Failed:
-            throw EvalError("value could not be computed", sym.loc);
-
-        case SymState::Unknown:
-            return std::nullopt;
-    }
-    throw std::logic_error("unreachable");
+    if(sym.state == SymState::Known)
+        return sym.value;
+    throw UnknownValue("value is not determined", sym.loc, id);
 }
 
 std::int32_t GraphEvaluator::forceInt(SymId id)
@@ -216,146 +155,141 @@ std::int32_t GraphEvaluator::forceInt(SymId id)
     return toInt(force(id), inst.syms[id].loc);
 }
 
-std::optional<Value> GraphEvaluator::tryEvaluate(EquationId id, SymId query)
+void GraphEvaluator::tryEvaluate(const EquationData& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
 {
-    const Equation& equation = inst.equations[id];
-    if(!solvesFor(inst, equation, query))
-        return std::nullopt;   // this equation only produces its first operand
-
-    return evaluate(id);
+    std::visit([&](const auto& kind) { tryEvaluate(kind, in, out, loc); }, data);
 }
 
-std::optional<Value> GraphEvaluator::evaluate(EquationId equationId)
+// ---------------------------------------------------------------------------
+// Equation kinds
+//
+// The bodies are forward-only for now: each produces operands[0] when it is
+// unknown and the other operands are known. Verifying an already-complete
+// equation, and solving for other operands, come later.
+// ---------------------------------------------------------------------------
+
+void GraphEvaluator::tryEvaluate(const CConstant& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location&)
 {
-    const Equation& equation = inst.equations[equationId];
-    const yy::location& loc = equation.loc;
-    const auto op = [&](std::uint32_t i) -> std::optional<Value>
-    {
-        return read(operandAt(inst, equation, i));
-    };
-    const auto opInt = [&](std::uint32_t i) -> std::optional<std::int32_t>
-    {
-        std::optional<Value> value = op(i);
-        if(!value)
-            return std::nullopt;
-        return toInt(*value, loc);
-    };
+    if(!in[0])
+        out[0] = data.value;
+}
 
-    return std::visit(
-        [&](const auto& data) -> std::optional<Value>
-        {
-            using T = std::decay_t<decltype(data)>;
+void GraphEvaluator::tryEvaluate(const CBinary& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1] || !in[2])
+        return;
+    out[0] = applyBinary(data.op, *in[1], *in[2], loc);
+}
 
-            if constexpr(std::is_same_v<T, CConstant>)
-                return data.value;
+void GraphEvaluator::tryEvaluate(const CUnary& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1])
+        return;
+    out[0] = applyUnary(data.op, *in[1], loc);
+}
 
-            else if constexpr(std::is_same_v<T, CBinary>)
-            {
-                std::optional<Value> a = op(1);
-                std::optional<Value> b = op(2);
-                if(!a || !b)
-                    return std::nullopt;
-                return applyBinary(data.op, std::move(*a), std::move(*b), loc);
-            }
+void GraphEvaluator::tryEvaluate(const CPeek&,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1] || !in[2] || !in[3])
+        return;
 
-            else if constexpr(std::is_same_v<T, CUnary>)
-            {
-                std::optional<Value> value = op(1);
-                if(!value)
-                    return std::nullopt;
-                return applyUnary(data.op, std::move(*value), loc);
-            }
+    std::int32_t address = toInt(*in[1], loc);
+    std::int32_t offset = toInt(*in[2], loc);
+    std::int32_t width = toInt(*in[3], loc);
 
-            else if constexpr(std::is_same_v<T, CPeek>)
-            {
-                std::optional<std::int32_t> address = opInt(1);
-                std::optional<std::int32_t> offset = opInt(2);
-                std::optional<std::int32_t> width = opInt(3);
-                if(!address || !offset || !width)
-                    return std::nullopt;
+    // The bit source reads layout state that is not in the operand list. When
+    // it cannot, the UnknownValue names the sym that blocked it, and
+    // evaluateEquation records that as this equation's dependency.
+    out[0] = Value{bits.readBits(
+        static_cast<std::int64_t>(address) + offset, width, loc)};
+}
 
-                // The bit source reads layout state that is not in the operand
-                // list. It stops at the first undetermined sym; record that one
-                // so the peek is retried when it becomes known. The next
-                // attempt records the next blocking sym, and so on.
-                try
-                {
-                    return Value{bits.readBits(
-                        static_cast<std::int64_t>(*address) + *offset, *width,
-                        loc)};
-                }
-                catch(const UnknownValue& e)
-                {
-                    if(e.sym.valid())
-                        journal.addDependency(equationId, e.sym);
-                    return std::nullopt;
-                }
-            }
+void GraphEvaluator::tryEvaluate(const CFillSize& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1])
+        return;
 
-            else if constexpr(std::is_same_v<T, CFillSize>)
-            {
-                std::optional<std::int32_t> count = opInt(1);
-                if(!count)
-                    return std::nullopt;
-                if(*count < 0)
-                    fail("negative fill count", loc);
-                return Value{int32Value(
-                    static_cast<std::uint64_t>(static_cast<std::uint32_t>(*count))
-                        * static_cast<std::uint32_t>(data.unitBits),
-                    loc)};
-            }
+    std::int32_t count = toInt(*in[1], loc);
+    if(count < 0)
+        fail("negative fill count", loc);
+    out[0] = Value{int32Value(
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(count))
+            * static_cast<std::uint32_t>(data.unitBits),
+        loc)};
+}
 
-            else if constexpr(std::is_same_v<T, CAlignSize>)
-            {
-                if(data.boundaryBits <= 0)
-                    fail("invalid alignment", loc);
-                std::optional<std::int32_t> start = opInt(1);
-                if(!start)
-                    return std::nullopt;
-                std::uint64_t position = static_cast<std::uint32_t>(*start);
-                std::uint64_t boundary =
-                    static_cast<std::uint32_t>(data.boundaryBits);
-                std::uint64_t pad = (boundary - position % boundary) % boundary;
-                return Value{int32Value(pad, loc)};
-            }
+void GraphEvaluator::tryEvaluate(const CAlignSize& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1])
+        return;
+    if(data.boundaryBits <= 0)
+        fail("invalid alignment", loc);
 
-            else if constexpr(std::is_same_v<T, CStringSize>)
-            {
-                std::optional<Value> content = op(1);
-                if(!content)
-                    return std::nullopt;
+    std::uint64_t position = static_cast<std::uint32_t>(toInt(*in[1], loc));
+    std::uint64_t boundary = static_cast<std::uint32_t>(data.boundaryBits);
+    std::uint64_t pad = (boundary - position % boundary) % boundary;
+    out[0] = Value{int32Value(pad, loc)};
+}
 
-                std::string prepared =
-                    normalizeString(data.type, toString(*content, loc), -1, loc);
-                std::uint64_t bits =
-                    static_cast<std::uint64_t>(prepared.size()) * 8
-                    + stringPrefixBits(data.type);
-                return Value{int32Value(bits, loc)};
-            }
+void GraphEvaluator::tryEvaluate(const CStringSize& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1])
+        return;
 
-            else if constexpr(std::is_same_v<T, CDeclaredStringSize>)
-            {
-                std::optional<std::int32_t> declared = opInt(1);
-                if(!declared)
-                    return std::nullopt;
-                return Value{
-                    declaredStringBits(data.type, *declared, inst.maxBits, loc)};
-            }
+    std::string prepared =
+        normalizeString(data.type, toString(*in[1], loc), -1, loc);
+    std::uint64_t bits = static_cast<std::uint64_t>(prepared.size()) * 8
+                         + stringPrefixBits(data.type);
+    out[0] = Value{int32Value(bits, loc)};
+}
 
-            else if constexpr(std::is_same_v<T, CDeclaredWidth>)
-            {
-                // A self-referential width has no unique value and stays
-                // unknown; the Rez driver falls back to the content length
-                // once the graph has settled.
-                std::optional<std::int32_t> width = opInt(1);
-                if(!width)
-                    return std::nullopt;
-                if(*width < 0)
-                    fail("negative string length", loc);
-                return Value{*width};
-            }
-        },
-        equation.data);
+void GraphEvaluator::tryEvaluate(const CDeclaredStringSize& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1])
+        return;
+    out[0] = Value{
+        declaredStringBits(data.type, toInt(*in[1], loc), inst.maxBits, loc)};
+}
+
+void GraphEvaluator::tryEvaluate(const CDeclaredWidth&,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    if(in[0] || !in[1])
+        return;
+
+    std::int32_t width = toInt(*in[1], loc);
+    if(width < 0)
+        fail("negative string length", loc);
+    out[0] = Value{width};
 }
 
 std::uint64_t GraphEvaluator::startOf(NodeId node)

@@ -63,10 +63,12 @@ ExprId identifier(Program& program, std::string name)
 
 struct StubBitSource : BitSource
 {
+    // Propagation evaluates every equation eagerly, so the peek is evaluated
+    // even though this test only inspects its lowering.
     std::int32_t readBits(std::int64_t, std::int32_t,
-                          const yy::location& loc) override
+                          const yy::location&) override
     {
-        throw EvalError("no bits in this test", loc);
+        return 0;
     }
 };
 
@@ -159,7 +161,7 @@ BOOST_AUTO_TEST_CASE(loweringPeek)
 
     StubBitSource bits;
     GraphEvaluator graph(inst, bits, journal);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK_EQUAL(graph.forceInt(address), 10);
     BOOST_CHECK_EQUAL(graph.forceInt(offset), 3);
     BOOST_CHECK_EQUAL(graph.forceInt(width), 8);
@@ -236,7 +238,7 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
 
     StubBitSource bits;
     GraphEvaluator graph(inst, bits, journal);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK_EQUAL(asInt(graph.force(a)), 2);
     BOOST_CHECK_EQUAL(asInt(graph.force(b)), 40);
     BOOST_CHECK_EQUAL(graph.forceInt(target), 42);

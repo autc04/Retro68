@@ -423,7 +423,7 @@ bipartite graph: each sym links to the equations that depend on it, and each
 equation links to its operands.
 
 ```cpp
-enum class SymState { Unknown, Known, Failed };
+enum class SymState { Unknown, Known };
 
 struct Sym {
     SymState state = SymState::Unknown;
@@ -469,7 +469,7 @@ using EquationData = std::variant<
   without being an operand: `Journal::addDependency` records a sym that
   evaluation read from outside the operand list. `CPeek` uses this for the
   layout state its bit source reads.
-- Incidence lists are singly linked, so propagating a sym walks only the
+- Incidence lists are singly linked, so a sym's transition queues only the
   equations that depend on it; there is no scan over all equations.
 - A hole's size symbol has **no equation**. Nothing determines it, so it stays
   unknown until the hole is replaced by a real subtree.
@@ -477,43 +477,41 @@ using EquationData = std::variant<
 The abstract operation on an equation is:
 
 ```text
-tryEvaluate(equation, query) -> optional<Value> | throws
+tryEvaluate(kind, operand values) -> writes derived values | throws
 ```
 
-- a `Value`: computed from the other operands;
-- `nullopt`: unknown in this direction — an operand is unknown, or the equation
-  cannot be inverted for `query`;
-- `EvalError`: a real failure (contradiction, invalid value).
+The caller passes the current value of every operand (`const Value*` per
+operand, `nullptr` when undecided) and a parallel span of result slots. The
+implementation fills in whatever it can derive from that state and may throw
+`EvalError` on a contradiction. There is one overload per equation kind; the
+`EquationData` overload is a `std::visit` dispatcher with the same contract.
 
-`tryEvaluate` is the public form of that operation. The worklist uses
-`evaluate` directly and maps the exceptions to state transitions.
+Evaluation is propagation over a worklist of **equations**, not on-demand
+recursion. The journal collects work: `addEquation` queues the new equation (so
+it is also checked when its operands are already known), and `setSym` queues
+every equation that mentions the sym. `GraphEvaluator::apply()` drains the list
+and propagates to a fixpoint.
 
-Evaluation is propagation over a worklist, not on-demand recursion. The journal
-collects the syms that may have become computable: `addEquation` appends every
-still-unknown operand, and `setSym` appends the sym. `GraphEvaluator::apply()`
-drains that list and propagates to a fixpoint:
+Evaluating an equation builds the operand values, calls `tryEvaluate`, and
+writes each derived value into the sym that is still unknown. A newly known sym
+queues its incident equations, so the transition that makes an operand known is
+what re-checks every equation that depends on it. Because a complete equation
+is re-evaluated when its operands change, "all operands known" is where a
+mismatch is detected.
 
-- a pending sym that is still `Unknown` enters the worklist;
-- one that is already `Known` or `Failed` — it changed outside the evaluator,
-  e.g. through a hole decision — enqueues the operands of all its incident
-  equations.
+An error belongs to the equation: `tryEvaluate` throws `EvalError` with the
+equation's location, and it escapes `apply`. The driver reports it (Rez) or
+treats it as a failed branch and falls back to `data` (DeRez). Nothing is
+attributed to a sym, so a sym is only `Unknown` or `Known`.
 
-For each popped sym, the evaluator walks its incidences. Equations that do not
-solve for the sym are skipped. A value marks the sym `Known` and enqueues the
-operands of all its incident equations; a non-value moves on to the next
-incidence and leaves the sym `Unknown`; `EvalError` marks it `Failed` and
-enqueues the neighbours. The worklist order does not affect the result, because
-values are only ever added.
-
-An equation reads its operands with `read`, which returns `nullopt` while a
-value is undecided and throws only on a real failure. `evaluate` is therefore
-`optional<Value>`: `nullopt` means "not computable from the current state" and
-is a normal outcome, not an exception.
+`CPeek` is the one equation that reads state outside its operands. Its bit
+source throws `UnknownValue` carrying the sym it was querying; the evaluator
+records that sym as an incidence on the equation, and the sym's future
+transition queues the equation again.
 
 `force(sym)` is then a plain query, valid once the pending list is empty:
 
 - `Known`: return the value.
-- `Failed`: throw `EvalError`.
 - `Unknown`: throw `UnknownValue`, meaning "the graph settled without deciding
   this". It is the signal of the query surface only; both drivers treat it as a
   failure (Rez reports it, DeRez falls back to `data`).
@@ -530,11 +528,12 @@ operands that were already known, so nothing decided later can contradict it.
 There is no epoch, generation counter, or invalidation pass: deciding a hole
 changes the tree and adds syms and equations; it never retracts a value.
 
-Outcomes are therefore three-valued at the core boundary:
+Outcomes are therefore:
 
-- **unknown**: `UnknownValue`; the current state does not determine the value
-  yet.
-- **invalid**: `EvalError`; the value is definitely wrong.
+- **unknown**: `UnknownValue` from a query; the current state does not determine
+  the value yet.
+- **invalid**: `EvalError` from an equation; the state is contradictory or a
+  quantity is invalid. It surfaces during propagation, not as a sym state.
 - **known**: a `Value`.
 
 Drivers choose the unknown policy: Rez treats it as an error; DeRez treats it
@@ -838,6 +837,11 @@ array constraints. The journal is an undo log whose entries are a
 journal; `Journal::rollback()` pops it and undoes entries in reverse. Callers
 never hold checkpoint values. Because an allocation entry carries the saved size,
 rollback needs no separate snapshot of the arenas.
+
+The journal also collects evaluation work. A new equation is queued, and
+`setSym` queues every equation that mentions the sym.
+`takePendingEquations()` hands the list to the evaluator; a checkpoint records
+its depth, so rollback drops work for equations that were undone.
 
 The journal is not optional: Rez journals every mutation too, although it never
 takes a checkpoint and never rolls back. This keeps the journaled and

@@ -275,14 +275,14 @@ BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
     NodeId hole = testNode(inst, ArrayElementsHoleData{});
     inst.nodes[hole].size = holeSize;
 
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
 
     // Unknown on every query: it must not become Failed.
     BOOST_CHECK_THROW(graph.force(holeSize), UnknownValue);
     BOOST_CHECK_THROW(graph.force(holeSize), UnknownValue);
 
     resolveSym(inst, journal, holeSize, 16);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK_EQUAL(graph.forceInt(holeSize), 16);
 }
 
@@ -310,13 +310,13 @@ BOOST_AUTO_TEST_CASE(unknownPropagatesThroughAdd)
     inst.nodes[root].size = rootSize;
     inst.rootSize = rootSize;
 
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
 
     BOOST_CHECK_THROW(graph.sizeOf(root), UnknownValue);
     BOOST_CHECK_THROW(graph.sizeOf(root), UnknownValue);
 
     resolveSym(inst, journal, holeSize, 16);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
 }
 
@@ -335,7 +335,7 @@ BOOST_AUTO_TEST_CASE(boundariesAreSharedBetweenSiblings)
 
     LayoutBuilder builder(inst, journal);
     NodeId root = builder.build(type);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
 
     BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 3u);
     NodeId a = inst.child(root, 0);
@@ -373,7 +373,7 @@ BOOST_AUTO_TEST_CASE(rootEndAnchorsTheLastBoundary)
     // 8 + 16 bits, anchored from the resource end.
     LayoutBuilder builder(inst, journal, 24);
     NodeId root = builder.build(type);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
 
     NodeId b = inst.child(root, 1);
 
@@ -391,13 +391,15 @@ BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
 
     SymId width = constantSym(journal, 3);
     SymId declared = compSym(journal, CDeclaredWidth{}, {width});
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK_EQUAL(graph.forceInt(declared), std::int32_t{3});
 
     SymId negative = constantSym(journal, -1);
-    SymId bad = compSym(journal, CDeclaredWidth{}, {negative});
-    graph.apply(journal.takePending());
-    BOOST_CHECK_THROW(graph.force(bad), EvalError);
+    compSym(journal, CDeclaredWidth{}, {negative});
+
+    // The error belongs to the equation, so it surfaces during propagation
+    // instead of being recorded on a sym.
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
 }
 
 BOOST_AUTO_TEST_CASE(peekDependsOnTheSymThatBlockedIt)
@@ -419,12 +421,12 @@ BOOST_AUTO_TEST_CASE(peekDependsOnTheSymThatBlockedIt)
 
     // The peek has all its operands but cannot read: the bit source reports
     // `dep`, which the evaluator records as a dependency.
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK(inst.syms[peek].state == SymState::Unknown);
 
     // Making `dep` known retries the peek through that incidence.
     resolveSym(inst, journal, dep, 1);
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
     BOOST_CHECK_EQUAL(graph.forceInt(peek), 7);
 }
 
@@ -452,7 +454,7 @@ BOOST_AUTO_TEST_CASE(selfReferentialStringWidthStalls)
     inst.nodes[node].size =
         compSym(journal, CDeclaredStringSize{SimpleType::String}, {declared});
 
-    graph.apply(journal.takePending());
+    graph.apply(journal.takePendingEquations());
 
     BOOST_CHECK(inst.syms[declared].state == SymState::Unknown);
     BOOST_CHECK_THROW(graph.force(declared), UnknownValue);

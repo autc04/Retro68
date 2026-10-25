@@ -6,7 +6,7 @@
 
 void Journal::checkpoint()
 {
-    checkpoints.push_back(Checkpoint{entries.size(), pendingSyms.size()});
+    checkpoints.push_back(Checkpoint{entries.size(), pending.size()});
 }
 
 void Journal::rollback()
@@ -21,7 +21,7 @@ void Journal::rollback()
         undo(entries.back());
         entries.pop_back();
     }
-    pendingSyms.resize(target.pending);
+    pending.resize(target.pending);
 }
 
 SymId Journal::addSym(Sym sym)
@@ -80,9 +80,11 @@ EquationId Journal::addEquation(EquationData data, std::span<const SymId> operan
         IncidenceId incidence = inst.incidences.add(
             Incidence{id, inst.syms[sym].incidences});
         inst.syms[sym].incidences = incidence;
-        if(inst.syms[sym].state == SymState::Unknown)
-            pendingSyms.push_back(sym);
     }
+
+    // The new equation is the work item, regardless of whether its operands are
+    // known: evaluating it with known operands verifies it.
+    pending.push_back(id);
     return id;
 }
 
@@ -101,11 +103,18 @@ void Journal::addDependency(EquationId equation, SymId sym)
     inst.syms[sym].incidences = incidence;
 }
 
-std::vector<SymId> Journal::takePending()
+void Journal::enqueueIncidentEquations(SymId id)
 {
-    std::vector<SymId> pending = std::move(pendingSyms);
-    pendingSyms.clear();
-    return pending;
+    for(IncidenceId incidence = inst.syms[id].incidences; incidence.valid();
+        incidence = inst.incidences[incidence].next)
+        pending.push_back(inst.incidences[incidence].equation);
+}
+
+std::vector<EquationId> Journal::takePendingEquations()
+{
+    std::vector<EquationId> equations = std::move(pending);
+    pending.clear();
+    return equations;
 }
 
 void Journal::addArrayConstraint(ResourceInstance::ArrayConstraint constraint)
@@ -120,7 +129,10 @@ void Journal::setSym(SymId id, Sym sym)
 {
     entries.push_back(SymChange{id, inst.syms[id]});
     inst.syms[id] = std::move(sym);
-    pendingSyms.push_back(id);
+
+    // A transition is not work by itself; it dirties every equation that
+    // mentions the sym.
+    enqueueIncidentEquations(id);
 }
 
 void Journal::setNode(NodeId id, Node node)

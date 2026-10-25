@@ -59,20 +59,13 @@ public:
         : inst(inst), bits(bits), journal(journal)
     {}
 
-    // Enqueue the given syms and propagate to a fixpoint. The journal's pending
-    // list is the usual input.
-    void apply(std::span<const SymId> pending);
+    // Enqueue the given equations and propagate to a fixpoint. The journal's
+    // pending list is the usual input.
+    void apply(std::span<const EquationId> pending);
 
-    // Query a sym in a settled graph. Unknown throws UnknownValue, Failed
-    // throws EvalError.
+    // Query a sym in a settled graph. Unknown throws UnknownValue.
     Value force(SymId id);
     std::int32_t forceInt(SymId id);
-
-    // Solve one equation for `query`. Returns nullopt when an operand is
-    // unknown or the equation cannot be solved in that direction; throws
-    // EvalError on a real failure. The current equation set solves only the
-    // conventional output, operands[0].
-    std::optional<Value> tryEvaluate(EquationId id, SymId query);
 
     std::uint64_t startOf(NodeId node);
     std::uint64_t endOf(NodeId node);
@@ -82,26 +75,55 @@ public:
     static unsigned stringPrefixBits(SimpleType type);
 
 private:
-    void enqueue(SymId id);
-    void evaluateSym(SymId id);
-    void enqueueOperands(const Equation& equation);
-    void enqueueNeighbors(SymId id);
+    // Evaluate one equation against its current operand values and write back
+    // whatever it derives. A newly known sym dirties its equations.
+    void evaluateEquation(EquationId id);
+    void enqueueIncidentEquations(SymId id);
 
-    // Operand read used during evaluation: nullopt while the sym is not
-    // decided, EvalError when it has failed.
-    std::optional<Value> read(SymId id) const;
+    // The abstract operation on an equation. `in[i]` is operand i's value, or
+    // nullptr if it is not decided; `out[i]` is parallel and receives whatever
+    // the equation can derive from that state. Throws EvalError on a
+    // contradiction. The dispatcher overload forwards to the per-kind ones.
+    void tryEvaluate(const EquationData& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CConstant& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CBinary& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CUnary& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CPeek& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CFillSize& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CAlignSize& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CStringSize& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CDeclaredStringSize& data,
+                     std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
+    void tryEvaluate(const CDeclaredWidth& data,
+                     std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
 
-    // nullopt when the equation cannot produce a value from the current state;
-    // throws EvalError on a real failure. `equationId` is needed to record
-    // dependencies that evaluation discovers (CPeek).
-    std::optional<Value> evaluate(EquationId equationId);
     std::string normalizeString(SimpleType type, std::string str,
                                 int declared, yy::location loc) const;
 
     ResourceInstance& inst;
     BitSource& bits;
     Journal& journal;
-    std::vector<SymId> worklist;
+    std::vector<EquationId> worklist;
 };
 
 #endif // REZ_CORE_GRAPHEVAL_H

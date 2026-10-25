@@ -51,10 +51,12 @@ public:
 
     void addArrayConstraint(ResourceInstance::ArrayConstraint constraint);
 
-    // Syms that may have become computable since the last takePending().
-    // GraphEvaluator::apply drains them; force() asserts the list is empty.
-    std::vector<SymId> takePending();
-    const std::vector<SymId>& pending() const { return pendingSyms; }
+    // Equations whose result may change since the last
+    // takePendingEquations(). A new equation is queued directly; setting a sym
+    // queues every equation that mentions it. GraphEvaluator::apply drains the
+    // list; force() asserts it is empty.
+    std::vector<EquationId> takePendingEquations();
+    const std::vector<EquationId>& pendingEquations() const { return pending; }
 
     // Single-shot changes to existing objects.
     void setSym(SymId id, Sym sym);
@@ -119,6 +121,7 @@ private:
                                LabelChange, CountChange>;
 
     void undo(const Entry& entry);
+    void enqueueIncidentEquations(SymId id);
 
     struct Checkpoint
     {
@@ -129,7 +132,7 @@ private:
     ResourceInstance& inst;
     std::vector<Entry> entries;
     std::vector<Checkpoint> checkpoints;
-    std::vector<SymId> pendingSyms;
+    std::vector<EquationId> pending;
 };
 
 #endif // REZ_CORE_JOURNAL_H

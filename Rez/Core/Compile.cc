@@ -252,7 +252,7 @@ public:
     }
 
     std::size_t forceRootSize();
-    void settle(Journal& journal) { graph.apply(journal.takePending()); }
+    void settle(Journal& journal) { graph.apply(journal.takePendingEquations()); }
     bool fallBackUnresolvedStringWidths(Journal& journal);
     void checkArrayConstraints();
     std::string emit();
