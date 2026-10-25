@@ -19,7 +19,9 @@ companion documents.
 Scope of the research:
 
 - the `Rez` implementation in `Rez/`,
-- the Rez language as documented by Apple,
+- the Rez language as documented by Apple: the DocViewer "DeRez and Rez"
+  manual and Appendix E ("Resource Compiler and Decompiler") of *A/UX Toolbox:
+  Macintosh ROM Interface* (1990),
 - the type/data corpus under `build/toolchain/universal/RIncludes`,
   `Samples/*/*.r`, `LaunchAPPL/Server/*.r`, and `libretro/*.r`,
 - GitHub issue [autc04/Retro68#250](https://github.com/autc04/Retro68/issues/250)
@@ -27,9 +29,11 @@ Scope of the research:
 
 Confidence note: statements about the implementation were verified by reading
 the code and running the host `Rez` binary. Statements about Apple's original
-Rez/DeRez internals are inferred from the manual or from observed behavior of
+Rez/DeRez internals are inferred from the manuals or from observed behavior of
 the universal RIncludes. Apple behavior marked as observed was tested on the
-Mac OS X 10.4 emulator described below.
+Mac OS X 10.4 emulator described below. Appendix E was cross-checked against
+that emulator; places where it and the implementation disagree are called out
+explicitly.
 
 ## Key conclusions
 
@@ -54,6 +58,11 @@ Mac OS X 10.4 emulator described below.
 - The real-world corpus exercises many features that a minimal implementation
   does not need: `#if derez`, `cstring`, `$$PackedSize`, nested switches,
   subscripts on `$$CountOf`, self-referential lengths, and open-ended arrays.
+- Numeric expressions are uniformly **32-bit signed**. There is no unsigned
+  arithmetic and no integer wider than 32 bits; `unsigned` and the radix
+  prefixes are DeRez display hints. `4294967295` and `-1` denote the same
+  value, and `bitstring[n]` is limited to `1 <= n <= 32` (no `bitstring[33]`).
+  Field assignment range-checks; it does not silently truncate.
 
 ## How to think about the problem
 
@@ -86,10 +95,17 @@ dependency graph resolves values when needed.
 
 ## The Rez language
 
-Primary reference:
-`/home/wolfgang/Projects/LegacyDocs/Rez Documentation/DeRez and Rez`
-(Apple DocViewer, 1994/1995). It is largely readable as MacRoman/ISO-8859 text
-after `tr '\r' '\n' | strings`. The most relevant sections are:
+Primary references:
+
+- `/home/wolfgang/Projects/LegacyDocs/Rez Documentation/DeRez and Rez`
+  (Apple DocViewer, 1994/1995). It is largely readable as MacRoman/ISO-8859
+  text after `tr '\r' '\n' | strings`.
+- Appendix E, "Resource Compiler and Decompiler", in *A/UX Toolbox: Macintosh
+  ROM Interface* (030-0787-A, 1990). This is an older description of the same
+  language and is the source for the exact numeric ranges, the canonical escape
+  table, and several syntax details below.
+
+The most relevant sections are:
 
 - "Structure of a resource description file"
 - "Resource description statements" (include/read/data/type/delete/change/resource)
@@ -109,11 +125,90 @@ after `tr '\r' '\n' | strings`. The most relevant sections are:
   ranges.
 - Label positions are **relative to the start of the resource** and measured
   in bits.
-- Numeric arithmetic is 32-bit signed. Values are truncated to the field width
-  when written. `unsigned` only affects DeRez display; Rez ignores it (manual
+- Numeric arithmetic is 32-bit signed. Arithmetic results wrap modulo 2^32;
+  assigning a value to a field does **not** silently truncate: the value must
+  fit the field's range or Rez reports an error (Appendix E, confirmed on the
+  emulator). `unsigned` only affects DeRez display; Rez ignores it (manual
   p. 15).
 - Literals (`'ABCD'`) are numbers; strings (`"ABCD"`) are byte strings. Short
   literals are zero-extended on the high side (`'A' == 65`, `'AB' == 0x4142`).
+
+### Numeric expression type system
+
+Appendix E and the emulator experiments agree on a simple model: **every numeric
+expression is a 32-bit signed two's-complement integer**. There is no unsigned
+arithmetic mode, no wider integer type, and no distinction between a "signed"
+and an "unsigned" expression value.
+
+- Constants are 32-bit bit patterns. Decimal constants may be written
+  `0 .. 4294967295`; hex may be written `0x0 .. 0xFFFFFFFF` (`$...` likewise).
+  Anything larger is rejected as `Invalid number` (observed).
+- A leading `-` is a unary operator, not part of the literal. It negates the
+  already-wrapped 32-bit magnitude. Consequently `-1` and `4294967295` are the
+  *same value*, and `-2147483649` evaluates to `+2147483647` rather than
+  producing an error (`-4294967295` evaluates to `1`). Appendix E's range
+  `4294967295 .. -2147483648` describes the useful extremes, not a lexer rule.
+- Arithmetic wraps modulo 2^32: `2147483647 + 1 == 0x80000000`,
+  `4294967295 * 2 == -2`, `65536 * 65536 == 0`.
+- Division and remainder truncate toward zero (C / 68k semantics):
+  `-7 / 2 == -3`, `-7 % 2 == -1`, `7 / -2 == -3`, `7 % -2 == 1`.
+  Division or remainder by zero is a compile-time `Divide by zero` error.
+- `>>` is an **arithmetic** right shift: `-1 >> 1 == -1`, `-8 >> 2 == -2`,
+  and `-1 >> 32 == -1` (the sign fills for counts >= 32). `<<` shifts in
+  zeroes; `1 << 32 == 0`. A negative shift count yields 0 (`1 << -1 == 0`).
+- Comparisons are **signed**: `4294967295 > 0` is 0 and `4294967295 < 0` is 1.
+  `==` therefore reports `4294967295 == -1` as true. `!`, `&&`, `||` and all
+  comparisons produce `1` or `0`.
+- Literals (`'A'`) are numbers, zero-extended on the left to 32 bits; string
+  values (`"A"`) are a separate type and cannot be used in arithmetic. A
+  `char` field takes a string, not a literal: `char = 'A'` is rejected, while
+  `char = "A"` works.
+- **Field storage** applies a width check, not a type conversion. For an n-bit
+  numeric field the accepted range is
+  `-(2^(n-1)) <= value <= 2^n - 1`; outside that range Rez reports
+  `The value ... is too big to fit in n bits`. This asymmetric range is why
+  both spellings of a bit pattern are accepted: `byte` takes `-128 .. 255`,
+  `integer` takes `-32768 .. 65535`, `longint` takes
+  `-2147483648 .. 4294967295`. `byte = -1` and `byte = 255` both write `0xFF`;
+  `byte = 4294967295` is accepted because the expression has already wrapped to
+  `-1`, while `byte = 256` is rejected.
+- `unsigned` is **only a DeRez display attribute**. It does not affect Rez's
+  parsing, arithmetic, range check, or stored bits: `unsigned byte = -1` is
+  accepted and writes `0xFF`; `boolean = -1` is accepted and sets the bit.
+- `bitstring[n]` is a numeric field of n bits, `1 <= n <= 32` (checked even when
+  n is a computed expression). `bitstring[8]`/`byte`, `bitstring[16]`/`integer`,
+  `bitstring[32]`/`longint` are the same storage. There is **no
+  `bitstring[33]`**; the error is
+  `Bitstring size out of range (33) should be 1<=n<=32`.
+- DeRez treats numeric fields as **signed by default**, sign-extending from the
+  field's most significant stored bit. This applies to `bitstring[n]` and
+  `byte`/`integer` too: a `bitstring[31]` holding 31 one bits is printed as
+  `-1`, and `byte 0xFF` as `-1`, unless the declaration has `unsigned` (then
+  `0x7FFFFFFF` / `0xFF`). This is a DeRez decode/display property; the stored
+  bits are unaffected.
+- Peek functions return a signed value sign-extended from the requested width:
+  `$$BitField(label, 0, 1)` over a set bit returns `-1`; `$$Byte` over `0xFF`
+  returns `-1`; `$$Word` over `0xFFFF` returns `-1`. Mask the result when an
+  unsigned value is wanted.
+- The operator set and precedence are in Appendix E, Table E-2: parentheses,
+  unary `-`/`~`/`!`, `* / %`, `+ -`, `<< >>`, relational, equality, `&`, `^`,
+  `|`, `&&`, `||`, all left-associative at equal precedence. (The OCR of the
+  table shows the complement operator as a second `-`; it is `~`.)
+
+Worked examples (Apple Rez, observed):
+
+| Expression | Stored / returned value |
+|---|---|
+| `4294967295` | `0xFFFFFFFF` (`-1`) |
+| `-1` | `0xFFFFFFFF` (`-1`) |
+| `4294967295 / 2` | `0` |
+| `-1 / 2` | `0` |
+| `4294967295 == -1` | `1` |
+| `4294967295 > 0` | `0` |
+| `1 << 32` | `0` |
+| `-1 >> 32` | `-1` |
+| `bitstring[1] = -1` | one set bit; signed DeRez shows `-1` |
+| `byte = 4294967295` | `0xFF` |
 
 ### Top-level statements
 
@@ -127,7 +222,11 @@ after `tr '\r' '\n' | strings`. The most relevant sections are:
 | `change ...` / `delete ...` | Alter an existing output file | not implemented (token only) |
 
 The preprocessor (`#include`, `#define`, `#undef`, `#if/#elif/#else/#endif`,
-`#printf`) runs before the Rez grammar (Boost.Wave).
+`#printf`) runs before the Rez grammar (Boost.Wave). Predefined macros are
+`true=1`, `false=0`, and `rez`/`derez` (1/0 while Rez is running, 0/1 while
+DeRez is running); identifiers are case-insensitive. `#if`/`#elif` also accept
+`defined name` and `defined(name)`. `#printf` writes to standard error and has
+no trailing semicolon.
 
 ### Type schemas
 
@@ -160,24 +259,30 @@ More precisely:
   attributes for DeRez. Rez ignores them, except that they affect parsing of
   the declaration. The parser at the time of research supported `hex`, `key`,
   `unsigned`, `literal`, and `binary`; not `decimal` or `octal`.
+- The full numeric declaration form is
+  `[unsigned] [radix] numeric-type [= expr | symbol-definition...]`, where
+  `radix` is `hex`, `decimal`, `octal`, `binary`, or `literal`.
+- A later `type` declaration for the same type/ID range overrides an earlier
+  one; the last declaration read before a `resource` is the one used. The
+  variant `type 'X' [(id-range)] as 'Y';` aliases an existing schema.
 
 Data types:
 
 | Type | Size / semantics |
 |---|---|
-| `boolean` | 1 bit, unsigned; `true`/`false` are predefined macros |
-| `bitstring[n]` | n bits (n <= 32; n is an expression) |
-| `byte` | 8 bits |
-| `integer` / `int` | 16 bits |
-| `longint` | 32 bits |
-| `char` | 8 bits; value is a 1-char string or a symbolic string |
-| `string[n]` | n **bytes**, no length header; `char` == `string[1]` |
-| `pstring[n]` | n **characters**; total n+1 bytes; length byte clamped to 255 |
-| `wstring[n]` | n characters; total n+2 bytes; length word clamped to 65535 |
-| `cstring[n]` | n bytes total, n-1 characters + terminating NUL; not implemented at time of research |
+| `boolean` | 1 bit; declared as `unsigned bitstring[1]`, but `unsigned` does not constrain Rez (`boolean = -1` is accepted and sets the bit); `true`/`false` are predefined macros |
+| `bitstring[n]` | n bits, **`1 <= n <= 32`** (n is an expression, checked at evaluation; `bitstring[33]` is an error) |
+| `byte` | 8 bits; `bitstring[8]`; range `-128..255` |
+| `integer` / `int` | 16 bits; `bitstring[16]`; range `-32768..65535` |
+| `longint` | 32 bits; `bitstring[32]`; range `-2147483648..4294967295` |
+| `char` | 8 bits; value is a 1-char string or a symbolic string; numeric literals are rejected; `char` == `string[1]` |
+| `string[n]` | n **bytes**, no length header, `1 <= n <= 2147483647`; `char` == `string[1]` |
+| `pstring[n]` | n **characters**, `1 <= n <= 255`; total n+1 bytes; over-long data is truncated with a warning |
+| `wstring[n]` | n characters, `1 <= n <= 65535`; total n+2 bytes; over-long data is truncated with a warning |
+| `cstring[n]` | n bytes total, n-1 characters + terminating NUL, `1 <= n <= 2147483647`; embedded NULs are stored but confuse DeRez/C; not implemented at time of research |
 | `hex string[n]` | n bytes; DeRez prints as `$"..."` |
-| `point` | 2 x 16-bit: `{v, h}` |
-| `rect` | 4 x 16-bit: `{top, left, bottom, right}` |
+| `point` | 2 x 16-bit signed integers: `{v, h}` |
+| `rect` | 4 x 16-bit signed integers: `{top, left, bottom, right}` |
 
 String length behavior (manual p. 16): with a length indicator, data is
 truncated or right-padded with NULs. Without one, `pstring`/`wstring`/`cstring`
@@ -187,12 +292,38 @@ without a length has no independent size: its extent is the layout's, bounded
 by its start and by the next sibling's start (or the enclosing sequence's end),
 so it is decodable once those boundaries are known.
 
+Length expressions are range-checked by type: `1..2147483647` for `string` and
+`cstring`, `1..255` for `pstring`, `1..65535` for `wstring` (observed errors:
+`String out of range (0) should be 1<=n<=2147483647`, and analogous messages).
+Padding is always NUL; over-long data is truncated with a warning. A literal
+cannot be assigned to a string type (`string[3] = 65` is rejected with
+`Expected string, but got number`).
+
+Strings and escapes (Appendix E):
+
+- Adjacent strings concatenate when separated only by whitespace (newlines and
+  comments count as whitespace). A pair of adjacent quotes (`""`) is ignored,
+  which is how a string continues across lines: `"Hello ""out "` is
+  `"Hello out "`.
+- Escapes: `\t`, `\b`, `\r`, `\n`, `\f`, `\v`, `\?` (rubout), `\\`, `\'`,
+  `\"`. Numeric escapes: `\0Bbbbbbbbb` (binary, 8 digits), `\ooo` (octal,
+  exactly 3 digits), `\0Dddd` (decimal, 3 digits), `\0xhh` and `\$hh` (hex,
+  2 digits).
+- **`\n` is a Macintosh RETURN (`$0D`), not LINE FEED.** A/UX itself maps `\n`
+  to `$0A`, but Rez always follows the Macintosh convention (Appendix E). The
+  historical Linux implementation treated `\n` as a newline.
+- Octal escapes are exactly three digits: write `AB\007CD`, not `AB\7CD`.
+
 `fill` and `align`:
 
 - `fill bit|nibble|byte|word|long [n]` writes zero bits; the size is
   `unit * n`. `fill long` == `fill word[2]` == `fill bit[32]`.
-- `align bit|nibble|byte|word|long` pads with zero bits until the current
-  position is aligned. Align depends on the current bit position.
+- `align bit|nibble|byte|word|long` pads **once, at its position**, with zero
+  bits until the current position is aligned. Appendix E also says the
+  alignment "affects all data from the point where it is specified until the
+  next align statement", but Apple Rez 2007 does not align later fields
+  automatically: `byte; align word; byte; byte; byte;` produced
+  `11 00 22 33 44`. Treat `align` as a one-shot pad.
 
 ### Arrays
 
@@ -204,6 +335,23 @@ array [expr] { ... };        // fixed element count
 array { ... };               // anonymous/open-ended
 wide array ...               // wide is a DeRez formatting hint
 ```
+
+- In a resource body, the data for an array field is a braced group, **in
+  addition to** the braces of the `resource` statement:
+
+  ```rez
+  type 'T1' { array [3] { integer; }; };
+  resource 'T1' (1) { { 10, 20, 30 } };
+
+  type 'T2' { integer = 0; array [2] { byte; byte; }; };
+  resource 'T2' (1) { { 0x11, 0x22, 0x33, 0x44 } };
+  ```
+
+  Inside the array group the values are a flat list; a nested array adds
+  another brace level per element. Appendix E's `'STR#'` example writes
+  `resource 'STR#' (280) { "this", "is", "a", "test" };` without the inner
+  brace group; Apple Rez 2007 rejects that form with
+  `Expected '{', but got string of size ...`. Use the braced form.
 
 Semantics:
 
@@ -302,7 +450,7 @@ Built-ins:
 | `$$Word(label)` | 16 bits at label | implemented |
 | `$$Byte(label)` | 8 bits at label | implemented |
 | `$$Long(label)` | 32 bits at label | implemented |
-| `$$BitField(label, start, n)` | n bits at label+start | implemented |
+| `$$BitField(label, start, n)` | n bits at label+start (documented `n <= 32`; Apple Rez 2007 returns 0 for `n` outside 1..32 instead of diagnosing) | implemented |
 | `$$Read("file")` | file content as a string | implemented |
 | `$$Resource(file, 'type', id)` | resource contents as a string | not implemented |
 | `$$ResourceSize` | bytes compiled so far (Rez) / total size (DeRez) | not implemented |
@@ -318,6 +466,15 @@ Apple Rez and DeRez report `Can't find the array 'A'` otherwise. Our
 implementation already accepted forward `$$CountOf` in Rez, and the symbolic
 model makes it natural because the count is structural. This is an intended
 superset.
+
+Peek functions return **signed 32-bit values sign-extended from the requested
+width**, not raw unsigned bit patterns. Observed: `$$BitField(label, 0, 1)`
+over a set bit returns `-1`; `$$Byte` over `0xFF` returns `-1`; `$$Word` over
+`0xFFFF` returns `-1`. Mask the result when an unsigned value is wanted. The
+documented `numberOfBits <= 32` limit is not enforced by Apple Rez 2007:
+`$$BitField(label, 0, 0)`, `$$BitField(label, 0, -1)` and
+`$$BitField(label, 0, 33)` all compiled and returned `0` in the probe. Treat
+sizes outside 1..32 as undefined and emit a diagnostic in new code.
 
 "Environment variables" in the manual means the predefined Rez variables and
 functions, not shell environment variables. They are listed in the "Variables
@@ -396,12 +553,13 @@ data     'TYPE' (id [, "name"] [, attribute ...]) { ... };
 - Rez overwrites an existing resource of the same type/ID without warning.
   `-a` appends; `change`/`delete` are the only ways to rename/remove existing
   resources and were not implemented.
-- **Top-level separators:** Apple Rez accepts only commas between top-level
-  resource items (a trailing `;` is tolerated, but `128; x;` is a syntax
-  error). Our parser accepts semicolons as top-level separators, and our own
-  `LaunchAPPLServer.r` relied on that. This is kept as an intentional superset,
-  but the sample files were normalised to Apple syntax so they can be used as
-  differential-test inputs (`0d1a863613`).
+- **Resource-body separators:** Apple Rez accepts only commas between data
+  items in a resource body (a trailing `;` is tolerated, but `128; x;` is a
+  syntax error); see "Resource-body separators" below. Our parser accepts
+  semicolons there, and our own `LaunchAPPLServer.r` relied on that. This is
+  kept as an intentional superset, but the sample files were normalised to
+  Apple syntax so they can be used as differential-test inputs
+  (`0d1a863613`).
 
 ### Deferred statements and functions
 
@@ -1031,7 +1189,8 @@ resource 'cyc ' (1) { $"0102 0304", $"0506" };
 
 ### Comma / semicolon semantics (all-constant elements)
 
-Type: `array { integer = 0; }` (no value-consuming fields).
+Type: `array { integer = 0; }` (no value-consuming fields). The data below is
+the content of the array group (the inner braces in the resource body).
 
 | Data | Element count |
 |---|---|
@@ -1057,11 +1216,11 @@ Apple DeRez canonical output:
 So the choice of delimiter is not dictated by the type declaration; it is a
 property of the data, and DeRez canonicalises it.
 
-### Top-level separators
+### Resource-body separators
 
-Apple Rez rejects semicolons as top-level resource item separators:
+Apple Rez rejects semicolons between data items in a resource body:
 `resource 'F' (2) { 128; x };` is an error, while `{128, x;}` is accepted.
-Our own `LaunchAPPLServer.r` used top-level semicolons, so this is a
+Our own `LaunchAPPLServer.r` used semicolons between data items, so this is a
 deliberate superset we keep.
 
 ### String length indicators
@@ -1132,6 +1291,45 @@ Not empirically tested, but `Script.r`'s `KSWP` comment states:
 
 The `KSWP` type uses this deliberately:
 `wide array [$$ResourceSize / 4 - DeRez] { ... }` followed by 4 bytes of fill.
+
+### Appendix E cross-check (numeric and syntax probes)
+
+Probes were compiled with `/Developer/Tools/Rez` on `virtualtiger`; values were
+read back with `DeRez` using an inspection type of the same width. Highlights:
+
+| Probe | Result |
+|---|---|
+| `4294967295` vs `-1` | both `0xFFFFFFFF`; `==` is true, `/2` is `0` for both |
+| `-7/2`, `-7%2` | `-3`, `-1` (truncation toward zero) |
+| `4294967295 > 0` | `0` (signed comparison) |
+| `1<<32`, `-1>>32` | `0`, `-1` (arithmetic shift with sign fill) |
+| `2147483647+1`, `65536*65536` | wrap to `0x80000000`, `0` |
+| `-2147483649` | `0x7FFFFFFF` (unary minus on wrapped magnitude) |
+| `byte = 256`, `integer = 65536` | rejected: `too big to fit` |
+| `byte = 4294967295` | accepted, writes `0xFF` |
+| `unsigned byte = -1` | accepted, writes `0xFF` |
+| `bitstring[33]` (literal or computed) | rejected: `1<=n<=32` |
+| `bitstring[1] = 2` | rejected; `bitstring[1] = -1` accepted |
+| `bitstring[31] = 2147483647` | signed DeRez prints `-1`; `unsigned` prints `0x7FFFFFFF` |
+| `$$Byte(label)` over `0xFF` | `-1` (sign-extended) |
+| `$$BitField(label,0,33/0/-1)` | compiles, returns `0` |
+| `char = 'A'` | rejected; `char = "A"` accepted |
+| `string[0]`, `pstring[0]`, `wstring[65536]` | rejected with the documented length ranges |
+| `byte; align word; byte; byte; byte;` | `11 00 22 33 44` (one-shot align) |
+| `array [2] { byte; byte; }` with flat body | rejected; braced array group required |
+
+Contradictions / errata found in Appendix E:
+
+- The `align` sentence "affects all data ... until the next align statement" is
+  not what Rez does; it pads once (see above).
+- The `'STR#'` array example omits the braces that Rez requires around array
+  data; the observed form is `{ { "this", ... } }`.
+- Table E-1's decimal/hex ranges and the operator table have presentation/OCR
+  artifacts (`-expr` twice, hex range shown as `0x7FFFFFFF .. 0x80000000`). The
+  observable rule is the 32-bit model above.
+- `boolean` is documented as `unsigned bitstring[1]`, but Rez accepts
+  `boolean = -1`; this is consistent with `unsigned` being ignored by Rez, and
+  only affects how DeRez prints the bit.
 
 ### EVIL example
 
@@ -1209,6 +1407,9 @@ decompiled `FONT`).
 - **Layout**: the ordered, sized tree of fields/elements representing the
   output bit stream.
 - **Label**: a named bit offset in a type declaration; indexed inside arrays.
+- **Numeric value**: a 32-bit signed two's-complement integer. A field's
+  width only range-checks the value on assignment; `unsigned` changes only
+  DeRez's display, never the stored bits.
 - **Peek**: reading bits from the resource at a label (`$$Word` etc.).
 - **CountOf / ArrayIndex**: structural array metadata exposed to expressions.
 - **Rez direction**: data tree -> bits. **DeRez direction**: bits -> data tree.
@@ -1220,6 +1421,9 @@ decompiled `FONT`).
 
 ## Reference material
 
+- `/home/wolfgang/LegacyDocs/030-0787-A_AUX_Toolbox_Macintosh_ROM_Interface_1990.pdf`,
+  Appendix E, "Resource Compiler and Decompiler" (E-1..E-49). Extract with
+  `pdftotext -layout`; the OCR is imperfect but the syntax tables are legible.
 - `/home/wolfgang/Projects/LegacyDocs/Rez Documentation/DeRez and Rez`
   (extract with `tr '\r' '\n' | strings`).
 - `build/toolchain/universal/RIncludes/*.r` — schemas.
