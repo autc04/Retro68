@@ -76,3 +76,11 @@ add_test(NAME SymbolicRegressions
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/SymbolicRegressions.r
         -DWORK=${CMAKE_CURRENT_BINARY_DIR}/SymbolicRegressions
         -P ${CMAKE_CURRENT_SOURCE_DIR}/SymbolicRegressions.cmake)
+
+add_test(NAME TypeSystemRegressions
+    COMMAND ${CMAKE_COMMAND}
+        -DREZ=$<TARGET_FILE:Rez>
+        -DDEREZ=$<TARGET_FILE:DeRez>
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/TypeSystemRegressions.r
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/TypeSystemRegressions
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/TypeSystemRegressions.cmake)

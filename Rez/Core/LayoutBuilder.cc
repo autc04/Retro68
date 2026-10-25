@@ -236,6 +236,13 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
     {
         if(!f.width.valid())
             fail("bitstring without a length", f.loc);
+        if(auto bits = constantWidth(*inst.program, f, inst.scopes[scope]))
+        {
+            if(*bits < 1 || *bits > 32)
+                fail("Bitstring size out of range (" + std::to_string(*bits)
+                         + ") should be 1<=n<=32",
+                     f.loc);
+        }
         width = pendingSym(f.width, scope, f.loc);
     }
     else if(auto bits = staticWidth(f.type))

@@ -1295,7 +1295,9 @@ The `KSWP` type uses this deliberately:
 ### Appendix E cross-check (numeric and syntax probes)
 
 Probes were compiled with `/Developer/Tools/Rez` on `virtualtiger`; values were
-read back with `DeRez` using an inspection type of the same width. Highlights:
+read back with `DeRez` using an inspection type of the same width. These probes
+are encoded as `Rez/Test/TypeSystemRegressions.r` and
+`TypeSystemRegressions.cmake`. Highlights:
 
 | Probe | Result |
 |---|---|

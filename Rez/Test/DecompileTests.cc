@@ -34,6 +34,15 @@ const TypeDefinition& typeDefinition(RezWorld& world, const char *type)
     return it->second;
 }
 
+std::int32_t firstIntValue(RezWorld& world, const DecodeResult& result)
+{
+    const DataCompound& compound = world.getProgram().data[result.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
+    const Expr& expr = world.getProgram().exprs[compound.tokens[0].item.expr];
+    BOOST_REQUIRE(expr.kind == ExprKind::IntLit);
+    return expr.intValue;
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(DecompileSuite)
@@ -175,16 +184,28 @@ BOOST_AUTO_TEST_CASE(decodeSignExtension)
     DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "SIGN"), data);
     BOOST_REQUIRE(result.ok);
-
-    const DataCompound& compound = world.getProgram().data[result.body];
-    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
-    const Expr& expr =
-        world.getProgram().exprs[compound.tokens[0].item.expr];
-    BOOST_CHECK(expr.kind == ExprKind::IntLit);
-    BOOST_CHECK_EQUAL(expr.intValue, -1);
+    BOOST_CHECK_EQUAL(firstIntValue(world, result), -1);
 }
 
-BOOST_AUTO_TEST_CASE(decodeBitString)
+BOOST_AUTO_TEST_CASE(decodeSignedAndUnsignedByte)
+{
+    RezWorld signedWorld;
+    parse(signedWorld, "type 'SBYT' { byte; };");
+    std::string data("\xFF", 1);
+    DecodeResult signedResult = decodeResource(
+        signedWorld.getProgram(), typeDefinition(signedWorld, "SBYT"), data);
+    BOOST_REQUIRE(signedResult.ok);
+    BOOST_CHECK_EQUAL(firstIntValue(signedWorld, signedResult), -1);
+
+    RezWorld unsignedWorld;
+    parse(unsignedWorld, "type 'UBYT' { unsigned byte; };");
+    DecodeResult unsignedResult = decodeResource(
+        unsignedWorld.getProgram(), typeDefinition(unsignedWorld, "UBYT"), data);
+    BOOST_REQUIRE(unsignedResult.ok);
+    BOOST_CHECK_EQUAL(firstIntValue(unsignedWorld, unsignedResult), 255);
+}
+
+BOOST_AUTO_TEST_CASE(decodeSignedBitString)
 {
     RezWorld world;
     parse(world, "type 'BITS' { bitstring[4]; };");
@@ -194,12 +215,20 @@ BOOST_AUTO_TEST_CASE(decodeBitString)
         world.getProgram(), typeDefinition(world, "BITS"), data);
     BOOST_REQUIRE(result.ok);
 
-    const DataCompound& compound = world.getProgram().data[result.body];
-    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
-    const Expr& expr =
-        world.getProgram().exprs[compound.tokens[0].item.expr];
-    BOOST_CHECK(expr.kind == ExprKind::IntLit);
-    BOOST_CHECK_EQUAL(expr.intValue, 0xA);
+    // Bitstrings are signed by default: 1010 in 4 bits is -6.
+    BOOST_CHECK_EQUAL(firstIntValue(world, result), -6);
+}
+
+BOOST_AUTO_TEST_CASE(decodeUnsignedBitString)
+{
+    RezWorld world;
+    parse(world, "type 'UBIT' { unsigned bitstring[4]; };");
+
+    std::string data("\xA0", 1);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "UBIT"), data);
+    BOOST_REQUIRE(result.ok);
+    BOOST_CHECK_EQUAL(firstIntValue(world, result), 10);
 }
 
 BOOST_AUTO_TEST_CASE(rejectsStringField)

@@ -48,11 +48,29 @@ std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
     std::uint64_t effective = static_cast<std::uint32_t>(declared);
     switch(type)
     {
+        case SimpleType::String:
+            if(declared < 1)
+                fail("String out of range (" + std::to_string(declared)
+                         + ") should be 1<=n<=2147483647",
+                     loc);
+            break;
+        case SimpleType::CString:
+            if(declared < 1)
+                fail("Cstring out of range (" + std::to_string(declared)
+                         + ") should be 1<=n<=2147483647",
+                     loc);
+            break;
         case SimpleType::PString:
-            effective = std::min<std::uint64_t>(effective, 255);
+            if(declared < 1 || declared > 255)
+                fail("Pstring out of range (" + std::to_string(declared)
+                         + ") should be 1<=n<=255",
+                     loc);
             break;
         case SimpleType::WString:
-            effective = std::min<std::uint64_t>(effective, 65535);
+            if(declared < 1 || declared > 65535)
+                fail("Wstring out of range (" + std::to_string(declared)
+                         + ") should be 1<=n<=65535",
+                     loc);
             break;
         default:
             break;

@@ -270,7 +270,7 @@ bool isLiteralText(std::uint32_t value)
     return true;
 }
 
-std::string formatIntegerValue(SimpleType type, std::uint8_t attrs,
+std::string formatIntegerValue(std::uint8_t attrs,
                                std::int32_t value, unsigned width)
 {
     if(width == 0)
@@ -290,7 +290,7 @@ std::string formatIntegerValue(SimpleType type, std::uint8_t attrs,
         result.push_back('\'');
         return result;
     }
-    if((attrs & AttrUnsigned) || type == SimpleType::BitString)
+    if(attrs & AttrUnsigned)
         return std::to_string(raw);
     return std::to_string(value);
 }
@@ -345,7 +345,7 @@ DocId formatSimpleItem(const Program& program, const SimpleField& field,
             if(e.kind != ExprKind::IntLit)
                 throw std::logic_error("expected an integer component");
             components.push_back(text(arena, formatIntegerValue(
-                SimpleType::Integer, field.attrs, e.intValue, 16)));
+                field.attrs, e.intValue, 16)));
         }
         return bracedList(arena, components);
     }
@@ -361,8 +361,7 @@ DocId formatSimpleItem(const Program& program, const SimpleField& field,
     auto width = fieldWidth(program, field, scope);
     if(!width)
         throw std::logic_error("unsupported width in typed resource");
-    return text(arena, formatIntegerValue(field.type, field.attrs, e.intValue,
-                                          *width));
+    return text(arena, formatIntegerValue(field.attrs, e.intValue, *width));
 }
 
 const DataItem& nextItem(const DataCompound& compound, std::size_t& pos,

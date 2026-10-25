@@ -1,6 +1,9 @@
 #include "RezLexer.h"
 #include "RezLexerWaveToken.h"
 #include "RezParser.generated.hh"
+#include "Diagnostic.h"
+#include "RezWorld.h"
+#include <cstdint>
 #include <unordered_map>
 #include <sstream>
 
@@ -8,9 +11,10 @@
 
 using namespace boost::wave;
 
-static int readInt(const char *str, const char *end = NULL, int baseOverride = 0)
+static int readInt(const char *str, const char *end = NULL, int baseOverride = 0,
+                   bool *overflow = NULL)
 {
-    int x = 0;
+    std::uint64_t x = 0;
 
     int base = 10;
 
@@ -47,9 +51,16 @@ static int readInt(const char *str, const char *end = NULL, int baseOverride = 0
         else if(*str >= '0' && *str <= '9')
             x += *str - '0';
         str++;
+
+        if (x > 0xFFFFFFFF)
+        {
+            if(overflow)
+                *overflow = true;
+            return 0;
+        }
     }
 
-    return x;
+    return static_cast<int>(x);
 }
 
 static int readCharLit(const char *str)
@@ -239,7 +250,17 @@ RezSymbol RezLexer::nextToken()
 
                 std::string s = tok.get_value().c_str();
                 if(s.size() >= 2 && s[0] == '$' && std::all_of(s.begin()+1, s.end(), [](char c) { return isxdigit(c); }))
-                    return RezParser::make_INTLIT(readInt(s.c_str()+1, nullptr, 16), loc);
+                {
+                    bool overflow = false;
+                    int value = readInt(s.c_str()+1, nullptr, 16, &overflow);
+                    if(overflow)
+                    {
+                        world.problem(Diagnostic(Diagnostic::error,
+                                                 "Invalid number", loc));
+                        return RezParser::make_INTLIT(0, loc);
+                    }
+                    return RezParser::make_INTLIT(value, loc);
+                }
 
                 std::string lower = s;
                 std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
@@ -268,7 +289,15 @@ RezSymbol RezLexer::nextToken()
                     if(tok2 == T_IDENTIFIER && boost::regex_match(tok2.get_value().c_str(), binlit))
                         tok = nextWave();
                 }
-                return RezParser::make_INTLIT(readInt(tok.get_value().c_str()), loc);
+                bool overflow = false;
+                int value = readInt(tok.get_value().c_str(), nullptr, 0, &overflow);
+                if(overflow)
+                {
+                    world.problem(Diagnostic(Diagnostic::error,
+                                             "Invalid number", loc));
+                    return RezParser::make_INTLIT(0, loc);
+                }
+                return RezParser::make_INTLIT(value, loc);
             }
             else
             {

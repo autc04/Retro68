@@ -57,13 +57,22 @@ Value applyBinary(BinOp op, Value a, Value b, yy::location loc)
         case BinOp::Or:  return Value{static_cast<std::int32_t>(ux | uy)};
         case BinOp::And: return Value{static_cast<std::int32_t>(ux & uy)};
         case BinOp::Shl:
-            if(y < 0 || y > 31)
-                evalFail("shift count out of range", loc);
+            // Apple Rez treats out-of-range counts as a zero result.
+            if(y < 0 || y >= 32)
+                return Value{0};
             return Value{static_cast<std::int32_t>(ux << y)};
         case BinOp::Shr:
-            if(y < 0 || y > 31)
-                evalFail("shift count out of range", loc);
-            return Value{static_cast<std::int32_t>(ux >> y)};
+            // `>>` is arithmetic: the sign fills, including for counts >= 32.
+            if(y < 0 || y >= 32)
+                return Value{x < 0 ? -1 : 0};
+            if(y == 0)
+                return Value{x};
+            {
+                std::uint32_t shifted = ux >> y;
+                if(x < 0)
+                    shifted |= ~std::uint32_t{0} << (32 - y);
+                return Value{static_cast<std::int32_t>(shifted)};
+            }
         case BinOp::Eq:  return Value{x == y ? 1 : 0};
         case BinOp::Ne:  return Value{x != y ? 1 : 0};
         case BinOp::Lt:  return Value{x < y ? 1 : 0};
@@ -451,7 +460,7 @@ std::optional<unsigned> fieldWidth(const Program& program,
 
         // The expression core represents values as 32-bit integers.
         std::int32_t bits = asInt(width);
-        if(bits < 0 || bits > 32)
+        if(bits < 1 || bits > 32)
             return std::nullopt;
         return static_cast<unsigned>(bits);
     }

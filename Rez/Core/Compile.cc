@@ -119,6 +119,14 @@ std::int32_t RezBitSource::readBits(std::int64_t pos, std::int32_t nBits,
         p += take;
         remaining -= take;
     }
+
+    // A peek returns a signed value sign-extended from the requested width.
+    if(nBits > 0 && nBits < 32)
+    {
+        std::uint64_t sign = std::uint64_t{1} << (nBits - 1);
+        if(value & sign)
+            value |= ~((std::uint64_t{1} << nBits) - 1);
+    }
     return static_cast<std::int32_t>(value);
 }
 
@@ -387,9 +395,18 @@ void Materializer::emitNode(NodeId id)
         {
             const IntFieldData& data = intData(node);
             std::int32_t width = graph.forceInt(data.width);
-            if(width < 0 || width > 64)
+            if(width < 1 || width > 32)
                 fail("invalid integer width", node.loc);
             std::int64_t value = graph.forceInt(data.value);
+            std::int64_t minimum = -(std::int64_t{1} << (width - 1));
+            std::int64_t maximum = (std::int64_t{1} << width) - 1;
+            if(value < minimum || value > maximum)
+            {
+                std::ostringstream msg;
+                msg << "The value " << value << " is too big to fit in "
+                    << width << " bits";
+                fail(msg.str(), node.loc);
+            }
             writer.writeBits(static_cast<std::uint64_t>(value),
                              static_cast<unsigned>(width));
             break;

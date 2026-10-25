@@ -329,7 +329,7 @@ bool LayoutDecoder::decodeSimple(const SimpleField& field, NodeId node,
     std::int32_t decoded;
     if(field.type == SimpleType::Boolean)
         decoded = static_cast<std::int32_t>(value & 1);
-    else if(field.type == SimpleType::BitString)
+    else if(field.attrs & AttrUnsigned)
         decoded = static_cast<std::int32_t>(value);
     else
         decoded = signExtend(value, static_cast<unsigned>(signedWidth));

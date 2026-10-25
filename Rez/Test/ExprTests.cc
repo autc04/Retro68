@@ -3,6 +3,7 @@
 #define BOOST_TEST_MAIN
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -90,6 +91,53 @@ BOOST_AUTO_TEST_CASE(arithmeticAndConcat)
 
     BOOST_CHECK_THROW(applyBinary(BinOp::Div, Value{1}, Value{0}, loc),
                       EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(signedArithmetic)
+{
+    yy::location loc;
+    auto bin = [&loc](BinOp op, std::int32_t a, std::int32_t b) {
+        return asInt(applyBinary(op, Value{a}, Value{b}, loc));
+    };
+
+    // Division and remainder truncate toward zero.
+    BOOST_CHECK_EQUAL(bin(BinOp::Div, -7, 2), -3);
+    BOOST_CHECK_EQUAL(bin(BinOp::Mod, -7, 2), -1);
+    BOOST_CHECK_EQUAL(bin(BinOp::Div, 7, -2), -3);
+    BOOST_CHECK_EQUAL(bin(BinOp::Mod, 7, -2), 1);
+    BOOST_CHECK_EQUAL(bin(BinOp::Div, -1, 2), 0);
+    BOOST_CHECK_EQUAL(bin(BinOp::Mod, -1, 2), -1);
+    BOOST_CHECK_THROW(bin(BinOp::Mod, 1, 0), EvalError);
+
+    // Comparisons are signed and produce 0/1.
+    BOOST_CHECK_EQUAL(bin(BinOp::Eq, -1, -1), 1);
+    BOOST_CHECK_EQUAL(bin(BinOp::Gt, -1, 0), 0);
+    BOOST_CHECK_EQUAL(bin(BinOp::Lt, -1, 0), 1);
+
+    // `>>` is arithmetic; counts >= 32 saturate to the sign.
+    BOOST_CHECK_EQUAL(bin(BinOp::Shr, -1, 1), -1);
+    BOOST_CHECK_EQUAL(bin(BinOp::Shr, -8, 2), -2);
+    BOOST_CHECK_EQUAL(bin(BinOp::Shr, -1, 32), -1);
+    BOOST_CHECK_EQUAL(bin(BinOp::Shr, 1, 32), 0);
+
+    // `<<` shifts in zeroes; out-of-range counts yield 0.
+    BOOST_CHECK_EQUAL(bin(BinOp::Shl, 1, 31),
+                      std::numeric_limits<std::int32_t>::min());
+    BOOST_CHECK_EQUAL(bin(BinOp::Shl, 1, 32), 0);
+    BOOST_CHECK_EQUAL(bin(BinOp::Shl, 1, -1), 0);
+
+    // Arithmetic wraps modulo 2^32.
+    BOOST_CHECK_EQUAL(bin(BinOp::Add,
+                          std::numeric_limits<std::int32_t>::max(), 1),
+                      std::numeric_limits<std::int32_t>::min());
+    BOOST_CHECK_EQUAL(bin(BinOp::Mul, 0x10000, 0x10000), 0);
+    BOOST_CHECK_EQUAL(bin(BinOp::Mul, -1, 2), -2);
+
+    BOOST_CHECK_EQUAL(
+        asInt(applyUnary(UnOp::Neg,
+                         Value{std::numeric_limits<std::int32_t>::min()}, loc)),
+        std::numeric_limits<std::int32_t>::min());
+    BOOST_CHECK_EQUAL(asInt(applyUnary(UnOp::Complement, Value{0}, loc)), -1);
 }
 
 BOOST_AUTO_TEST_CASE(loweringCountOf)
@@ -255,7 +303,7 @@ BOOST_AUTO_TEST_CASE(loweringArithmetic)
 BOOST_AUTO_TEST_CASE(literalAndWidths)
 {
     RezWorld world;
-    parse(world, "type 'WIDT' { bitstring[4]; boolean; };");
+    parse(world, "type 'WIDT' { bitstring[4]; boolean; bitstring[33]; bitstring[0]; };");
 
     Program& program = world.getProgram();
     const TypeDefinition& type = typeDefinition(world, "WIDT");
@@ -273,6 +321,10 @@ BOOST_AUTO_TEST_CASE(literalAndWidths)
         std::get<SimpleField>(program.field(program.fieldAt(type.fields, 0)));
     const SimpleField& flag =
         std::get<SimpleField>(program.field(program.fieldAt(type.fields, 1)));
+    const SimpleField& tooWide =
+        std::get<SimpleField>(program.field(program.fieldAt(type.fields, 2)));
+    const SimpleField& zeroWidth =
+        std::get<SimpleField>(program.field(program.fieldAt(type.fields, 3)));
 
     auto bitsWidth = fieldWidth(program, bits);
     auto flagWidth = fieldWidth(program, flag);
@@ -284,6 +336,10 @@ BOOST_AUTO_TEST_CASE(literalAndWidths)
     BOOST_CHECK_EQUAL(*bitsWidth, 4u);
     BOOST_CHECK_EQUAL(*flagWidth, 1u);
     BOOST_CHECK_EQUAL(*longWidth, 32u);
+
+    // Apple limits bitstrings to 1..32 bits.
+    BOOST_CHECK(!fieldWidth(program, tooWide));
+    BOOST_CHECK(!fieldWidth(program, zeroWidth));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
