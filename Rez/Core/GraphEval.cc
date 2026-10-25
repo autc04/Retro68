@@ -223,18 +223,79 @@ void GraphEvaluator::tryEvaluate(const CPeek&,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1] || !in[2] || !in[3])
+    if(!in[1] || !in[2] || !in[3])
         return;
+
+    std::int32_t width = toInt(*in[3], loc);
+    if(width < 1 || width > 32)
+        fail("peek width out of range", loc);
 
     std::int32_t address = toInt(*in[1], loc);
     std::int32_t offset = toInt(*in[2], loc);
-    std::int32_t width = toInt(*in[3], loc);
 
-    // The bit source reads layout state that is not in the operand list. When
-    // it cannot, the UnknownValue names the sym that blocked it, and
-    // evaluateEquation records that as this equation's dependency.
-    out[0] = Value{bits.readBits(
-        static_cast<std::int64_t>(address) + offset, width, loc)};
+    // Peek reads raw bits and sign-extends from the requested width.
+    std::int32_t raw = bits.readBits(
+        static_cast<std::int64_t>(address) + offset, width, loc);
+    std::int32_t value = signExtend(static_cast<std::uint32_t>(raw),
+                                    static_cast<unsigned>(width));
+
+    if(in[0])
+    {
+        if(toInt(*in[0], loc) != value)
+            fail("value does not match the resource", loc);
+        return;
+    }
+    out[0] = Value{value};
+}
+
+void GraphEvaluator::tryEvaluate(const CFieldValue& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    // operands: [stored, value, width]
+    if(!in[2])
+        return;
+
+    std::int32_t width = toInt(*in[2], loc);
+    if(width < 1 || width > 32)
+        fail("field width out of range", loc);
+    std::uint32_t mask =
+        width >= 32 ? std::uint32_t{0xFFFFFFFFu}
+                    : ((std::uint32_t{1} << width) - 1);
+
+    // Unfold: the field value from the stored pattern. `unsigned` only changes
+    // how the pattern is displayed.
+    if(!in[1])
+    {
+        if(!in[0])
+            return;
+        std::uint32_t stored = static_cast<std::uint32_t>(toInt(*in[0], loc));
+        out[1] = Value{data.isUnsigned
+                           ? static_cast<std::int32_t>(stored & mask)
+                           : signExtend(stored & mask,
+                                        static_cast<unsigned>(width))};
+        return;
+    }
+
+    // Fold: the stored pattern from the schema value, range-checked.
+    std::int32_t value = toInt(*in[1], loc);
+    std::int64_t minimum = -(std::int64_t{1} << (width - 1));
+    std::int64_t maximum = (std::int64_t{1} << width) - 1;
+    if(value < minimum || value > maximum)
+        fail("the value " + std::to_string(value) + " is too big to fit in "
+                 + std::to_string(width) + " bits",
+             loc);
+
+    std::int32_t folded = signExtend(
+        static_cast<std::uint32_t>(value) & mask, static_cast<unsigned>(width));
+    if(in[0])
+    {
+        if(toInt(*in[0], loc) != folded)
+            fail("value does not match the resource", loc);
+        return;
+    }
+    out[0] = Value{folded};
 }
 
 void GraphEvaluator::tryEvaluate(const CFillSize& data,

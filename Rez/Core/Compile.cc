@@ -120,13 +120,7 @@ std::int32_t RezBitSource::readBits(std::int64_t pos, std::int32_t nBits,
         remaining -= take;
     }
 
-    // A peek returns a signed value sign-extended from the requested width.
-    if(nBits > 0 && nBits < 32)
-    {
-        std::uint64_t sign = std::uint64_t{1} << (nBits - 1);
-        if(value & sign)
-            value |= ~((std::uint64_t{1} << nBits) - 1);
-    }
+    // The value is raw; CPeek's evaluation applies the width's sign extension.
     return static_cast<std::int32_t>(value);
 }
 

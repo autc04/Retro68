@@ -256,11 +256,18 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
     NodeId id = addFieldNode(std::move(node), start, end);
 
     // DeRez: a field whose value comes from the type schema is also read from
-    // the resource. The value symbol then has two definitions - the schema
-    // expression and the field's bits - which a later conflict check compares.
-    if(resourceBits && f.value.valid() && value.valid() && staticWidth(f.type))
-        addEquationTo(journal, value, CPeek{},
+    // the resource. `stored` is the pattern the bits hold; CFieldValue relates
+    // it to the schema value and rejects a mismatch. The field's own value sym
+    // stays the schema value, so the two directions meet in `stored`.
+    if(resourceBits && f.value.valid() && value.valid())
+    {
+        SymId stored = bareSym(f.loc);
+        addEquationTo(journal, stored, CPeek{},
                       {start, constantInt(0, f.loc), width}, f.loc);
+        addEquationTo(journal, stored,
+                      CFieldValue{(f.attrs & AttrUnsigned) != 0}, {value, width},
+                      f.loc);
+    }
 
     return id;
 }

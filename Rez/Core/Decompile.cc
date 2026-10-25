@@ -27,21 +27,6 @@ namespace
 // Helpers
 // ---------------------------------------------------------------------------
 
-std::int32_t signExtend(std::uint64_t value, unsigned width)
-{
-    if(width == 0)
-        return 0;
-    if(width >= 32)
-        return static_cast<std::int32_t>(value);
-
-    std::uint32_t mask = (std::uint32_t{1} << width) - 1;
-    std::uint32_t result = static_cast<std::uint32_t>(value) & mask;
-    if(result & (std::uint32_t{1} << (width - 1)))
-        result |= ~mask;
-    return static_cast<std::int32_t>(result);
-}
-
-
 const IntFieldData& intData(const Node& node)
 {
     if(const auto *data = std::get_if<IntFieldData>(&node.payload))

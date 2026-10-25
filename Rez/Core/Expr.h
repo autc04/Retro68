@@ -11,6 +11,9 @@
 std::int32_t toInt(const Value& v, yy::location loc);
 const std::string& toString(const Value& v, yy::location loc);
 
+// Sign-extend the low `width` bits of `value` to a 32-bit signed value.
+std::int32_t signExtend(std::uint64_t value, unsigned width);
+
 Value applyBinary(BinOp op, Value a, Value b, yy::location loc);
 Value applyUnary(UnOp op, Value a, yy::location loc);
 

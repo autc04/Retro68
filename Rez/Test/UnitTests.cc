@@ -187,6 +187,20 @@ struct NoBits : BitSource
     }
 };
 
+// A bit source that returns the same pattern for every read.
+struct FixedBits : BitSource
+{
+    explicit FixedBits(std::int32_t value = 0) : value(value) {}
+
+    std::int32_t readBits(std::int64_t, std::int32_t,
+                          const yy::location&) override
+    {
+        return value;
+    }
+
+    std::int32_t value;
+};
+
 static void parseType(RezWorld& world, const std::string& source)
 {
     RezLexer lexer(world, "test", source);
@@ -392,7 +406,7 @@ BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)
     ResourceInstance inst;
     inst.program = &program;
     Journal journal(inst);
-    NoBits bits;
+    FixedBits bits(5);
     GraphEvaluator graph(inst, bits, journal);
 
     // DeRez mode: a root end is anchored, and the field value is checked
@@ -405,15 +419,73 @@ BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)
     const auto& data = std::get<IntFieldData>(inst.nodes[field].payload);
     BOOST_REQUIRE(data.value.valid());
 
-    // One incidence is the schema expression, one is the field read.
+    // One incidence is the schema expression, one is the field-value relation;
+    // the resource read is attached to the stored sym instead.
     std::uint32_t incidences = 0;
     for(IncidenceId incidence = inst.syms[data.value].incidences;
         incidence.valid(); incidence = inst.incidences[incidence].next)
         ++incidences;
     BOOST_CHECK_EQUAL(incidences, 2u);
 
-    // The schema value wins because it is known before the field read runs.
+    // The field's value sym stays the schema value.
     BOOST_CHECK_EQUAL(graph.forceInt(data.value), 5);
+
+    // The stored sym is the folded value and agrees with the resource.
+    SymId stored = noSym;
+    for(IncidenceId incidence = inst.syms[data.value].incidences;
+        incidence.valid(); incidence = inst.incidences[incidence].next)
+    {
+        const Equation& equation =
+            inst.equations[inst.incidences[incidence].equation];
+        if(std::get_if<CFieldValue>(&equation.data))
+            stored = inst.operands[equation.operands[0]];
+    }
+    BOOST_REQUIRE(stored.valid());
+    BOOST_CHECK_EQUAL(graph.forceInt(stored), 5);
+}
+
+BOOST_AUTO_TEST_CASE(schemaValuedFieldRejectsAResourceMismatch)
+{
+    RezWorld world;
+    parseType(world, "type 'CNST' { integer = 5; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "CNST");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    FixedBits bits(6);
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal, 16);
+    builder.build(type);
+
+    // The mismatch surfaces during propagation, before any data tree exists.
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(fieldValueUnfoldsTheStoredPattern)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // Peeking a byte holding 0xFF sign-extends to -1.
+    SymId stored = constantSym(journal, -1);
+    SymId width = constantSym(journal, 8);
+
+    SymId signedValue = journal.addSym(Sym{});
+    journal.addEquation(CFieldValue{false}, {stored, signedValue, width},
+                        yy::location());
+    SymId unsignedValue = journal.addSym(Sym{});
+    journal.addEquation(CFieldValue{true}, {stored, unsignedValue, width},
+                        yy::location());
+
+    graph.apply(journal.takePendingEquations());
+
+    BOOST_CHECK_EQUAL(graph.forceInt(signedValue), -1);
+    BOOST_CHECK_EQUAL(graph.forceInt(unsignedValue), 255);
 }
 
 BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)

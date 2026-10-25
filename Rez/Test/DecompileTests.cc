@@ -273,7 +273,7 @@ BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
     BOOST_CHECK(result.error.find("array") != std::string::npos);
 }
 
-BOOST_AUTO_TEST_CASE(rejectsRoundTripMismatch)
+BOOST_AUTO_TEST_CASE(rejectsSchemaValueMismatch)
 {
     RezWorld world;
     parse(world, "type 'CNST' { integer = 5; };");
@@ -282,8 +282,40 @@ BOOST_AUTO_TEST_CASE(rejectsRoundTripMismatch)
     DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "CNST"), data);
 
+    // The field's schema value is checked against its bits during propagation,
+    // so the mismatch is reported before the round-trip gate.
     BOOST_CHECK(!result.ok);
-    BOOST_CHECK(result.error.find("round-trip") != std::string::npos);
+    BOOST_CHECK(result.error.find("does not match") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(byteFieldAcceptsBothSpellingsOfAPattern)
+{
+    std::string data("\xFF", 1);
+
+    RezWorld positive;
+    parse(positive, "type 'BITS' { byte = 0xFF; };");
+    BOOST_CHECK(decodeResource(positive.getProgram(),
+                               typeDefinition(positive, "BITS"), data)
+                    .ok);
+
+    RezWorld negative;
+    parse(negative, "type 'BITS' { byte = -1; };");
+    BOOST_CHECK(decodeResource(negative.getProgram(),
+                               typeDefinition(negative, "BITS"), data)
+                    .ok);
+}
+
+BOOST_AUTO_TEST_CASE(rejectsSchemaValueOutsideTheFieldWidth)
+{
+    RezWorld world;
+    parse(world, "type 'BITS' { byte = 256; };");
+
+    std::string data("\x00", 1);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "BITS"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK(result.error.find("too big to fit") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

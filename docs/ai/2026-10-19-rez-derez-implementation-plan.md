@@ -61,7 +61,8 @@ Status values:
 | Current plan Step 11: three string-size cases + Rez width fallback | Done | Declared vs content vs none; ppat works again |
 | Current plan Step 12: structural equations in the builder | Done | Boundaries are parameters; no post-pass |
 | Current plan Step 13: equations are the work item | Done | Per-kind `tryEvaluate` over operand spans; errors belong to equations |
-| Current plan Step 14: schema-value check equations in DeRez | Done | Value sym also defined by a field peek; verification is next |
+| Current plan Step 14: schema-value check equations in DeRez | Done | Value sym also defined by a field peek; refined by Step 15 |
+| Current plan Step 15: bit-faithful field-value equations | Done | `CFieldValue` fold/unfold; a mismatch fails propagation |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1595,6 +1596,78 @@ conflict check is in place.
   creating the field node.
 - `GraphSuite/schemaValuedFieldIsAlsoReadFromTheResource` covers it.
 - 11/11 tests pass.
+- Divergence: attaching the read to the value sym compares raw, sign-extended
+  bits with the schema expression. That cannot express Rez's folding rules, so
+  Step 15 replaces it with a stored sym and a `CFieldValue` equation.
+
+### Step 15: bit-faithful field-value equations (done)
+
+#### Goal
+
+Make the schema-value check honour Rez's numeric rules instead of comparing raw
+bits, so `-1` and `255` are both accepted for `0xFF` in a byte field, `unsigned`
+is respected when unfolding, and out-of-range schema values are rejected as
+Rez rejects them.
+
+#### Shape
+
+For a numeric field with a schema value in DeRez, instantiation allocates a
+**stored** symbol and attaches two equations to it:
+
+```
+stored == CPeek(start, 0, width)
+stored == CFieldValue{isUnsigned}[value, width]
+```
+
+The field's `IntFieldData::value` stays the schema expression. `stored` is the
+canonical pattern a peek returns (sign-extended from `width`); `CFieldValue`
+relates it to the schema value:
+
+```
+fold(value, width)    = signExtend(value & mask(width), width)
+unfold(stored, width) = isUnsigned ? (stored & mask(width))
+                                    : signExtend(stored & mask(width), width)
+```
+
+Folding rejects a value outside `-(2^(width-1)) .. 2^width-1`. Both directions
+are allowed: the equation derives whichever side is unknown and verifies when
+both are known. Width is an operand, so `bitstring[expr]` participates.
+
+`CPeek` now performs the sign extension for both drivers; the bit sources return
+raw bits. A peek whose value is already known verifies instead of silently
+ignoring the equation.
+
+#### In scope
+
+- `CFieldValue` equation kind and `tryEvaluate` overload.
+- Separate `stored` sym per schema-valued numeric field, covering `boolean`,
+  `byte`, `integer`, `longint`, and `bitstring`.
+- Fold/unfold, range rejection, and mismatch detection during propagation.
+- Tests for: agreement, mismatch, both spellings of a byte pattern, unfold with
+  and without `unsigned`, and range rejection.
+
+#### Out of scope
+
+- Reversing `CBinary`, so unfold cannot yet reach a layout-derived schema
+  expression (`labelB - labelA`).
+- Field-read semantics for strings, `char`, `point`/`rect`, and named-value
+  output.
+- General verification for the structural equation kinds.
+
+#### As built
+
+- `LayoutBuilder::instantiateSimpleField` emits both equations, scoped by
+  `resourceBits` so Rez is unaffected.
+- `GraphSuite/schemaValuedFieldIsAlsoReadFromTheResource` checks that the value
+  sym keeps the schema value and that the stored sym agrees with the bits.
+- `GraphSuite/schemaValuedFieldRejectsAResourceMismatch` and
+  `GraphSuite/fieldValueUnfoldsTheStoredPattern` cover the new directions.
+- `DecompileSuite/rejectsSchemaValueMismatch` now expects the early "does not
+  match" error rather than the round-trip gate;
+  `byteFieldAcceptsBothSpellingsOfAPattern` and
+  `rejectsSchemaValueOutsideTheFieldWidth` cover the byte rules.
+- 12/12 ctest entries pass; `Dialog`, `SharedLibrary`, and `LauncherIcon` still
+  compile with `Rez`.
 
 ## Test strategy
 
@@ -2078,6 +2151,35 @@ value semantics (masking, sign extension) rather than comparing raw bits.
 Scope: `boolean`, `byte`, `integer`, `longint`. 11/11 tests pass; a new
 `GraphSuite` case checks the second incidence and the resolved value.
 
+### 2026-10-25: field-value checks are bit-faithful
+
+Step 14 attached the field read directly to the value symbol, which compares
+raw bits with the schema expression and cannot express Rez's folding rules.
+Step 15 replaces that with a separate **stored** symbol per schema-valued
+numeric field:
+
+```
+stored == CPeek(start, 0, width)
+stored == CFieldValue{isUnsigned}[value, width]
+```
+
+`value` remains the schema expression, so the two directions meet in `stored`.
+`CFieldValue` folds with `signExtend(value & mask, width)`, rejects values
+outside Rez's write range, and unfolds with `unsigned` selecting zero extension
+instead of sign extension. Width is an operand, so `bitstring[expr]` is covered.
+Both directions are allowed; no direction is special-cased by what the other
+operand denotes.
+
+`CPeek` now sign-extends the bits it reads in both drivers (the bit sources
+return raw bits), which makes Rez and DeRez agree on `$$Word`-style peeks.
+
+Consequences: `DecompileSuite/rejectsRoundTripMismatch` becomes
+`rejectsSchemaValueMismatch` because the mismatch is caught during propagation
+with "does not match the resource" instead of at the round-trip gate. Still
+unverified: strings, `char`, `point`/`rect`, named-value output, and general
+verification of the structural kinds. Unfold into a layout-derived schema
+expression waits for `CBinary` reversal. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2251,3 +2353,13 @@ At the end of Step 14:
   their value, read from the resource.
 - Verification of complete equations is the next step; until then the second
   definition is inert.
+
+At the end of Step 15:
+
+- `ctest` passes 12/12.
+- A schema-valued numeric field in DeRez relates its schema value to the
+  resource bits through `CFieldValue`, so a mismatch is an `EvalError` during
+  propagation rather than a round-trip failure.
+- Both spellings of a bit pattern are accepted, `unsigned` controls unfolding,
+  and out-of-range schema values are rejected with Rez's message.
+- `CPeek` sign-extends in both drivers; bit sources return raw bits.

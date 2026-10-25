@@ -452,13 +452,16 @@ using EquationData = std::variant<
     CAlignSize,          // operands: [out, start(node)] + boundaryBits
     CStringSize,         // operands: [out, value] + type (content-derived)
     CDeclaredStringSize, // operands: [out, declared] + type
+    CFieldValue,         // operands: [stored, value, width] + isUnsigned
     CDeclaredWidth       // operands: [out, width]
 >;
 ```
 
 - `operands[0]` is the conventional output. Nothing in the data structure
   enforces that: an equation is a relation, and a future solver may solve for
-  any operand. The current equation set solves only `operands[0]`.
+  any operand. The structural kinds produce `operands[0]` only; `CPeek` also
+  verifies `operands[0]` when it is already known, and `CFieldValue` derives
+  whichever of `stored` and `value` is still undecided.
 - Structural relations are plain arithmetic. A field's end is its start plus
   its size (`CBinary` Add); a sequence's size is the distance between its
   boundaries (`CBinary` Sub). There are no position-specific equation kinds.
@@ -507,7 +510,31 @@ attributed to a sym, so a sym is only `Unknown` or `Known`.
 `CPeek` is the one equation that reads state outside its operands. Its bit
 source throws `UnknownValue` carrying the sym it was querying; the evaluator
 records that sym as an incidence on the equation, and the sym's future
-transition queues the equation again.
+transition queues the equation again. A peek always sign-extends the bits it
+read from the requested width to the 32-bit signed value domain; the bit source
+itself returns raw bits. This is what `$$Word` over `0xFFFF` sees as `-1`.
+
+`CFieldValue` relates a numeric field's stored bit pattern to the value the
+schema denotes, so a schema-supplied field can be checked against the resource
+without inventing a separate comparison pass:
+
+```text
+CFieldValue [stored, value, width], isUnsigned
+
+fold(value, width)   = signExtend(value & mask(width), width)     // rejects out-of-range
+unfold(stored, width) = isUnsigned ? (stored & mask(width))
+                                    : signExtend(stored & mask(width), width)
+```
+
+`stored` is the canonical pattern a peek returns (already sign-extended), so
+both `-1` and `255` are accepted spellings of `0xFF` in a byte field. Folding
+rejects a value outside `-(2^(width-1)) .. 2^width-1`, matching Rez's write
+check. `value` is the field's schema value; `unsigned` changes only how the
+pattern is unfolded, never how it is stored. Width is an operand, so a
+`bitstring[n]` with a symbolic `n` participates like any fixed-width type. When
+both sides are known and disagree, `tryEvaluate` throws `EvalError`; when one
+side is unknown, the known side determines the other. No direction is
+privileged and the equation never inspects what its operands *mean*.
 
 `force(sym)` is then a plain query, valid once the pending list is empty:
 
@@ -1151,19 +1178,29 @@ means the move sequence was wrong; the search continues with another candidate
 or the resource falls back to `data`.
 
 Backtracking is much cheaper when a bad branch dies early. DeRez therefore
-emits the check at instantiation rather than waiting for the final comparison:
-when a simple field's schema supplies a value (a constant or an expression),
-the field's value symbol gets a second definition — a peek of the field's bits
-at its own start, for its width. The value is then produced both by the schema
-expression and by the field read. Once equations verify a complete set of
-operands, a disagreement surfaces during propagation, before the data-tree
-attempt and the `data` fallback.
+checks a schema-supplied field value against the field's own bits at
+instantiation, rather than waiting for the final comparison: for a numeric
+field with a schema value, instantiation allocates a **stored** symbol and
+emits two equations on it:
 
-This currently covers the fixed-width scalar types (`boolean`, `byte`,
-`integer`, `longint`). Strings, `char`, compounds, and bitstrings with symbolic
-width need a field-read form that carries the field's own value semantics rather
-than a raw bit peek; that is a companion to the peek, not a special case in the
-decoder.
+```text
+stored == CPeek(start, 0, width)          // the bits, sign-extended
+stored == CFieldValue(value, width)       // the schema value, folded
+```
+
+The field's own value symbol stays the schema expression; the two directions
+meet in `stored`. When the schema value and the resource disagree the folded
+value and the peek collide during propagation, so the error surfaces before
+the data-tree attempt and the `data` fallback. This is a field-read form that
+carries the field's numeric semantics, not a raw bit comparison.
+
+This covers every numeric field in the instantiation path: `boolean`, `byte`,
+`integer`, `longint`, and `bitstring` (whose width may itself be symbolic).
+Strings, `char`, `point`/`rect`, and named-value output still need their own
+field-read semantics, so their schema values are not checked yet. Reversal into
+an unknown schema expression is wired but only becomes effective for
+layout-derived expressions once `CBinary` learns to solve for its other
+operands.
 
 The final render/compile comparison remains authoritative.
 
@@ -1181,7 +1218,9 @@ cursor-based left-to-right decoder.
   match a named value or emit a numeric literal in the declared radix. The next
   field is its sibling in the layout.
 - **Constant/default field**: its width contributes to the layout; it emits
-  nothing. Verification against the observed bits is deferred.
+  nothing. A numeric field's value is checked against its bits through
+  `CFieldValue` as soon as the layout is instantiated; strings, `char`, and
+  compounds defer that check.
 - **`key` field**: constant; used for switch selection.
 - **`char`**: read 8 bits; emit a one-character string or named string value.
 - **`pstring`/`wstring`**: read the length header and content; respect a

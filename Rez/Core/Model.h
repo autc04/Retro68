@@ -201,13 +201,31 @@ struct CDeclaredStringSize
     SimpleType type;
 };
 
+// Relates a numeric field's stored bit pattern to its value.
+//
+// operands: [stored, value, width]
+//
+// `stored` is the canonical stored pattern as a signed 32-bit value (what a
+// peek returns); `value` is the field's value as the schema denotes it. The
+// relation is `stored = signExtend(value & mask(width), width)`; the reverse
+// direction honours `unsigned`, which only affects the value's display form.
+//
+// Folding rejects a value outside -(2^(width-1)) .. 2^width-1, matching Rez's
+// write check. When both sides are known the folded value must match `stored`,
+// so both spellings of a bit pattern (e.g. -1 and 255 for a byte) are accepted.
+struct CFieldValue
+{
+    bool isUnsigned = false;
+};
+
 // out = declared width, validated to be non-negative. The width expression is
 // the operand; emission uses the result to normalize the content.
 struct CDeclaredWidth {};
 
 using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
-                                  CDeclaredStringSize, CDeclaredWidth>;
+                                  CDeclaredStringSize, CFieldValue,
+                                  CDeclaredWidth>;
 
 // A relation over syms. operands[0] is the conventional output; nothing in the
 // data structure enforces that, and a future equation may be solved for any
