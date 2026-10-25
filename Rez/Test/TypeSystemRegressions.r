@@ -84,6 +84,12 @@ resource 'E024' (1) { };
 type 'E025' { longint = 2147483648; };
 resource 'E025' (1) { };
 
+type 'E026' { longint = -2147483648 / -1; };
+resource 'E026' (1) { };
+
+type 'E027' { longint = -2147483648 % -1; };
+resource 'E027' (1) { };
+
 /* Field widths and signed/unsigned spellings of the same bits. */
 
 type 'W001' { byte = 255; };

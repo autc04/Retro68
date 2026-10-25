@@ -5,6 +5,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
@@ -85,10 +86,18 @@ Value applyBinary(BinOp op, Value a, Value b, yy::location loc)
         case BinOp::Div:
             if(y == 0)
                 evalFail("division by zero", loc);
+            // Apple Rez returns INT_MIN for the one overflowing signed
+            // quotient. Computing it directly would be undefined behavior.
+            if(x == std::numeric_limits<std::int32_t>::min() && y == -1)
+                return Value{std::numeric_limits<std::int32_t>::min()};
             return Value{static_cast<std::int32_t>(x / y)};
         case BinOp::Mod:
             if(y == 0)
                 evalFail("division by zero", loc);
+            // The corresponding remainder is mathematical zero; evaluating
+            // INT_MIN % -1 directly would be undefined behavior.
+            if(x == std::numeric_limits<std::int32_t>::min() && y == -1)
+                return Value{0};
             return Value{static_cast<std::int32_t>(x % y)};
         case BinOp::Concat:
             break;

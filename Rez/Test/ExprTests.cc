@@ -109,6 +109,12 @@ BOOST_AUTO_TEST_CASE(signedArithmetic)
     BOOST_CHECK_EQUAL(bin(BinOp::Mod, -1, 2), -1);
     BOOST_CHECK_THROW(bin(BinOp::Mod, 1, 0), EvalError);
 
+    // Apple Rez wraps the one overflowing signed quotient to INT_MIN and
+    // reports a zero remainder; neither may be computed directly.
+    constexpr auto intMin = std::numeric_limits<std::int32_t>::min();
+    BOOST_CHECK_EQUAL(bin(BinOp::Div, intMin, -1), intMin);
+    BOOST_CHECK_EQUAL(bin(BinOp::Mod, intMin, -1), 0);
+
     // Comparisons are signed and produce 0/1.
     BOOST_CHECK_EQUAL(bin(BinOp::Eq, -1, -1), 1);
     BOOST_CHECK_EQUAL(bin(BinOp::Gt, -1, 0), 0);

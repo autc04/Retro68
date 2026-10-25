@@ -72,6 +72,8 @@ expect_data(E022 FFFFFFFF)  # 4294967295 % 2
 expect_data(E023 00000001)  # 4294967295 / -1
 expect_data(E024 00000000)  # 0xFFFFFFFF / 2
 expect_data(E025 80000000)  # 2147483648
+expect_data(E026 80000000)  # INT_MIN / -1 wraps to INT_MIN
+expect_data(E027 00000000)  # INT_MIN % -1 is zero
 
 # Field widths and both spellings of a bit pattern.
 expect_data(W001 FF)        # byte 255
