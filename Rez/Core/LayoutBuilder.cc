@@ -246,7 +246,16 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
     Node node{IntFieldData{f.type, f.attrs, width, value}};
     node.loc = f.loc;
     node.size = width;
-    return addFieldNode(std::move(node), start, end);
+    NodeId id = addFieldNode(std::move(node), start, end);
+
+    // DeRez: a field whose value comes from the type schema is also read from
+    // the resource. The value symbol then has two definitions - the schema
+    // expression and the field's bits - which a later conflict check compares.
+    if(resourceBits && f.value.valid() && value.valid() && staticWidth(f.type))
+        addEquationTo(journal, value, CPeek{},
+                      {start, constantInt(0, f.loc), width}, f.loc);
+
+    return id;
 }
 
 NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId,

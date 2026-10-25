@@ -61,6 +61,7 @@ Status values:
 | Current plan Step 11: three string-size cases + Rez width fallback | Done | Declared vs content vs none; ppat works again |
 | Current plan Step 12: structural equations in the builder | Done | Boundaries are parameters; no post-pass |
 | Current plan Step 13: equations are the work item | Done | Per-kind `tryEvaluate` over operand spans; errors belong to equations |
+| Current plan Step 14: schema-value check equations in DeRez | Done | Value sym also defined by a field peek; verification is next |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -1543,6 +1544,58 @@ live.
   `std::vector<EquationId> worklist`.
 - 11/11 tests pass.
 
+### Step 14: schema-value check equations in DeRez (done)
+
+#### Goal
+
+Make the graph able to compare a field's schema value with the resource bits, so
+a mismatch can be detected during propagation instead of only by the final
+round-trip gate.
+
+#### Shape
+
+The base `LayoutBuilder::instantiateSimpleField` runs for DeRez when
+`resourceBits` is set. For a fixed-width scalar field whose schema supplies a
+value (`f.value.valid()`), the value symbol gets a second equation:
+
+```
+CPeek [value, start(field), 0, width(field)]
+```
+
+The first definition is the lowered schema expression; the second read comes
+from the resource. No new symbol is needed: `value` is the `X` of the design,
+with `X == field expression` already present and `X == peek(field address)`
+added.
+
+The equation is queued like any other and is inert while the value is already
+known, which is the common case for constants. It becomes observable once the
+conflict check is in place.
+
+#### In scope
+
+- Emission for `boolean`, `byte`, `integer`, `longint` (the types with a static
+  width), scoped by `resourceBits` so Rez is unaffected.
+- A `GraphSuite` test that builds a schema-valued field in DeRez mode and checks
+  that the value symbol has two incidences and still resolves to the schema
+  value.
+
+#### Out of scope
+
+- Verification when all operands are known (the next step).
+- Strings, `char`, compounds, and bitstrings with symbolic width: they need a
+  field-read form that carries the field's value semantics, not a raw bit peek.
+
+#### Validation
+
+- All host tests pass.
+
+#### As built
+
+- `LayoutBuilder::instantiateSimpleField` adds the `CPeek` equation after
+  creating the field node.
+- `GraphSuite/schemaValuedFieldIsAlsoReadFromTheResource` covers it.
+- 11/11 tests pass.
+
 ## Test strategy
 
 ### Compile regression tests
@@ -2008,6 +2061,23 @@ rejection. With `RootEnd` as a known anchor, `size(root)` equals the resource
 size by construction, so the extra byte surfaces as a contradiction (or, now,
 the round-trip mismatch) rather than in the size comparison. 11/11 tests pass.
 
+### 2026-10-25: DeRez reads schema-valued fields into the graph
+
+A fixed-width scalar field whose schema supplies a value now has two
+definitions for its value symbol: the lowered schema expression and a `CPeek`
+of the field's bits at its start for its width. `resourceBits` scopes this to
+DeRez, so Rez is untouched. No extra symbol is introduced: the field's value is
+the shared `X` of the two sides.
+
+The equation is inert while the value is known, which covers constants and any
+expression that resolves first. It becomes observable when equations verify a
+complete operand set; that verification is the next step, and it is also what a
+field-specific companion to `CPeek` would need in order to apply the field's
+value semantics (masking, sign extension) rather than comparing raw bits.
+
+Scope: `boolean`, `byte`, `integer`, `longint`. 11/11 tests pass; a new
+`GraphSuite` case checks the second incidence and the resolved value.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2173,3 +2243,11 @@ At the end of Step 13:
 - One `tryEvaluate` overload per equation kind, with the dispatcher sharing the
   name and contract; no `solvesFor`, no `Failed`.
 - `Dialog`, `SharedLibrary`, and `LauncherIcon` still compile.
+
+At the end of Step 14:
+
+- `ctest` passes 11/11.
+- Schema-valued fixed-width scalar fields in DeRez carry a second definition of
+  their value, read from the resource.
+- Verification of complete equations is the next step; until then the second
+  definition is inert.

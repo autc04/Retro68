@@ -1150,18 +1150,22 @@ the completed tree and comparing the result with the input bytes. A mismatch
 means the move sequence was wrong; the search continues with another candidate
 or the resource falls back to `data`.
 
-Backtracking is much cheaper when a bad branch dies early. The first
-implementation deliberately relies only on the final render/compile
-comparison, because that keeps the decode path simple. A later step, not yet
-scheduled, adds immediate checks to prune the search tree:
+Backtracking is much cheaper when a bad branch dies early. DeRez therefore
+emits the check at instantiation rather than waiting for the final comparison:
+when a simple field's schema supplies a value (a constant or an expression),
+the field's value symbol gets a second definition — a peek of the field's bits
+at its own start, for its width. The value is then produced both by the schema
+expression and by the field read. Once equations verify a complete set of
+operands, a disagreement surfaces during propagation, before the data-tree
+attempt and the `data` fallback.
 
-- a constant field is verified against the observed bits as soon as it is
-  matched;
-- an expression-valued field is verified as soon as its expression becomes
-  evaluable.
+This currently covers the fixed-width scalar types (`boolean`, `byte`,
+`integer`, `longint`). Strings, `char`, compounds, and bitstrings with symbolic
+width need a field-read form that carries the field's own value semantics rather
+than a raw bit peek; that is a companion to the peek, not a special case in the
+decoder.
 
-Those early checks are an optimization, not a second source of truth; the
-final render/compile comparison remains authoritative.
+The final render/compile comparison remains authoritative.
 
 The layout-first Step 6 driver has replaced the direct Step 3 decoder. It
 reuses the same lowering pass, `Sym` graph, and round-trip oracle.

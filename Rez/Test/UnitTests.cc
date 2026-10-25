@@ -382,6 +382,40 @@ BOOST_AUTO_TEST_CASE(rootEndAnchorsTheLastBoundary)
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
 }
 
+BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)
+{
+    RezWorld world;
+    parseType(world, "type 'CNST' { integer = 5; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "CNST");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // DeRez mode: a root end is anchored, and the field value is checked
+    // against the resource.
+    LayoutBuilder builder(inst, journal, 16);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    NodeId field = inst.child(root, 0);
+    const auto& data = std::get<IntFieldData>(inst.nodes[field].payload);
+    BOOST_REQUIRE(data.value.valid());
+
+    // One incidence is the schema expression, one is the field read.
+    std::uint32_t incidences = 0;
+    for(IncidenceId incidence = inst.syms[data.value].incidences;
+        incidence.valid(); incidence = inst.incidences[incidence].next)
+        ++incidences;
+    BOOST_CHECK_EQUAL(incidences, 2u);
+
+    // The schema value wins because it is known before the field read runs.
+    BOOST_CHECK_EQUAL(graph.forceInt(data.value), 5);
+}
+
 BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
 {
     ResourceInstance inst;
