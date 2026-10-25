@@ -82,8 +82,12 @@ private:
 
     // The abstract operation on an equation. `in[i]` is operand i's value, or
     // nullptr if it is not decided; `out[i]` is parallel and receives whatever
-    // the equation can derive from that state. Throws EvalError on a
-    // contradiction. The dispatcher overload forwards to the per-kind ones.
+    // the equation can derive from that state, including a value for an
+    // operand that is already known. The applier compares such a value with the
+    // known one and reports a contradiction, so bodies do not inspect the
+    // target's state. Throws EvalError when the relation's own rules fail
+    // (range, width, ...). The dispatcher overload forwards to the per-kind
+    // ones.
     void tryEvaluate(const EquationData& data, std::span<const Value* const> in,
                      std::span<std::optional<Value>> out,
                      const yy::location& loc);

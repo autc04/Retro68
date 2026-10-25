@@ -24,6 +24,14 @@
     throw UnknownValue(std::move(message), std::move(loc), sym);
 }
 
+// A value as it appears in a contradiction message.
+static std::string showValue(const Value& value)
+{
+    if(isInt(value))
+        return std::to_string(asInt(value));
+    return "\"" + asString(value) + "\"";
+}
+
 static const StringFieldData& stringData(const Node& node)
 {
     if(const auto *data = std::get_if<StringFieldData>(&node.payload))
@@ -113,6 +121,11 @@ void GraphEvaluator::enqueueIncidentEquations(SymId id)
 // Evaluate one equation from its operand values and write back what it derives.
 // The equation owns the decision of what it can produce; nothing is attributed
 // to a particular sym.
+//
+// A derived value for an operand that is already known is a consistency check:
+// the equation must reproduce the known value, otherwise the relation does not
+// hold. This is the single place where contradictions are detected, so bodies
+// derive values without inspecting the target's state.
 void GraphEvaluator::evaluateEquation(EquationId equationId)
 {
     const Equation& equation = inst.equations[equationId];
@@ -149,7 +162,14 @@ void GraphEvaluator::evaluateEquation(EquationId equationId)
         SymId symId = inst.operands[equation.operands[i]];
         Sym& sym = inst.syms[symId];
         if(sym.state == SymState::Known)
-            continue;   // duplicate operand, or already produced elsewhere
+        {
+            if(sym.value != *out[i])
+                fail("contradiction: operand " + std::to_string(i) + " is "
+                         + showValue(sym.value) + ", but the equation implies "
+                         + showValue(*out[i]),
+                     equation.loc);
+            continue;
+        }
 
         journal.recordSym(symId, sym);
         sym.value = std::move(*out[i]);
@@ -184,18 +204,17 @@ void GraphEvaluator::tryEvaluate(const EquationData& data,
 // ---------------------------------------------------------------------------
 // Equation kinds
 //
-// The bodies are forward-only for now: each produces operands[0] when it is
-// unknown and the other operands are known. Verifying an already-complete
-// equation, and solving for other operands, come later.
+// Each body derives what the operand values determine, whether or not the
+// target operand is already known; evaluateEquation compares a derived value
+// with the known one. Deriving other operands comes later.
 // ---------------------------------------------------------------------------
 
 void GraphEvaluator::tryEvaluate(const CConstant& data,
-                                 std::span<const Value* const> in,
+                                 std::span<const Value* const>,
                                  std::span<std::optional<Value>> out,
                                  const yy::location&)
 {
-    if(!in[0])
-        out[0] = data.value;
+    out[0] = data.value;
 }
 
 void GraphEvaluator::tryEvaluate(const CBinary& data,
@@ -203,7 +222,7 @@ void GraphEvaluator::tryEvaluate(const CBinary& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1] || !in[2])
+    if(!in[1] || !in[2])
         return;
     out[0] = applyBinary(data.op, *in[1], *in[2], loc);
 }
@@ -213,7 +232,7 @@ void GraphEvaluator::tryEvaluate(const CUnary& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1])
+    if(!in[1])
         return;
     out[0] = applyUnary(data.op, *in[1], loc);
 }
@@ -239,12 +258,6 @@ void GraphEvaluator::tryEvaluate(const CPeek&,
     std::int32_t value = signExtend(static_cast<std::uint32_t>(raw),
                                     static_cast<unsigned>(width));
 
-    if(in[0])
-    {
-        if(toInt(*in[0], loc) != value)
-            fail("value does not match the resource", loc);
-        return;
-    }
     out[0] = Value{value};
 }
 
@@ -264,8 +277,11 @@ void GraphEvaluator::tryEvaluate(const CFieldValue& data,
         width >= 32 ? std::uint32_t{0xFFFFFFFFu}
                     : ((std::uint32_t{1} << width) - 1);
 
-    // Unfold: the field value from the stored pattern. `unsigned` only changes
-    // how the pattern is displayed.
+    // Unfold: the field value from the stored pattern. This is only a
+    // definition when the schema supplies no value; with one, the field value
+    // wins and the folded pattern is checked. `unsigned` only changes how the
+    // pattern is displayed, so folding is many-to-one and unfolding must not
+    // be used to second-guess a known schema value.
     if(!in[1])
     {
         if(!in[0])
@@ -278,7 +294,8 @@ void GraphEvaluator::tryEvaluate(const CFieldValue& data,
         return;
     }
 
-    // Fold: the stored pattern from the schema value, range-checked.
+    // Fold: the stored pattern from the schema value, range-checked. The
+    // applier compares it with a known stored pattern.
     std::int32_t value = toInt(*in[1], loc);
     std::int64_t minimum = -(std::int64_t{1} << (width - 1));
     std::int64_t maximum = (std::int64_t{1} << width) - 1;
@@ -287,15 +304,8 @@ void GraphEvaluator::tryEvaluate(const CFieldValue& data,
                  + std::to_string(width) + " bits",
              loc);
 
-    std::int32_t folded = signExtend(
-        static_cast<std::uint32_t>(value) & mask, static_cast<unsigned>(width));
-    if(in[0])
-    {
-        if(toInt(*in[0], loc) != folded)
-            fail("value does not match the resource", loc);
-        return;
-    }
-    out[0] = Value{folded};
+    out[0] = Value{signExtend(static_cast<std::uint32_t>(value) & mask,
+                              static_cast<unsigned>(width))};
 }
 
 void GraphEvaluator::tryEvaluate(const CFillSize& data,
@@ -303,7 +313,7 @@ void GraphEvaluator::tryEvaluate(const CFillSize& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1])
+    if(!in[1])
         return;
 
     std::int32_t count = toInt(*in[1], loc);
@@ -320,7 +330,7 @@ void GraphEvaluator::tryEvaluate(const CAlignSize& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1])
+    if(!in[1])
         return;
     if(data.boundaryBits <= 0)
         fail("invalid alignment", loc);
@@ -336,7 +346,7 @@ void GraphEvaluator::tryEvaluate(const CStringSize& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1])
+    if(!in[1])
         return;
 
     std::string prepared =
@@ -351,7 +361,7 @@ void GraphEvaluator::tryEvaluate(const CDeclaredStringSize& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    if(in[0] || !in[1])
+    if(!in[1])
         return;
     out[0] = Value{
         declaredStringBits(data.type, toInt(*in[1], loc), inst.maxBits, loc)};

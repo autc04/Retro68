@@ -129,10 +129,9 @@ BOOST_AUTO_TEST_CASE(rejectsTrailingBytes)
         world.getProgram(), typeDefinition(world, "TEST"), data);
 
     BOOST_CHECK(!result.ok);
-    // The implicit padding ends at the resource size, so `size(root)` cannot
-    // see the extra byte; the round-trip comparison rejects it until equations
-    // are checked against known results.
-    BOOST_CHECK(result.error.find("round-trip") != std::string::npos);
+    // The implicit trailing `align byte` ends where the resource ends, so a
+    // resource with extra bytes contradicts the padding relation.
+    BOOST_CHECK(result.error.find("contradiction") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(decodePointAndRect)
@@ -298,7 +297,7 @@ BOOST_AUTO_TEST_CASE(rejectsSchemaValueMismatch)
     // The field's schema value is checked against its bits during propagation,
     // so the mismatch is reported before the round-trip gate.
     BOOST_CHECK(!result.ok);
-    BOOST_CHECK(result.error.find("does not match") != std::string::npos);
+    BOOST_CHECK(result.error.find("contradiction") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(byteFieldAcceptsBothSpellingsOfAPattern)

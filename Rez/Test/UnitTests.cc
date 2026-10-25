@@ -475,6 +475,42 @@ BOOST_AUTO_TEST_CASE(schemaValuedFieldRejectsAResourceMismatch)
     BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
 }
 
+BOOST_AUTO_TEST_CASE(aKnownValueIsCheckedAgainstEveryProducer)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // A second literal for an already-known sym contradicts the first.
+    SymId value = constantSym(journal, 1);
+    journal.addEquation(CConstant{Value{2}}, {value}, yy::location());
+
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(aForwardEquationIsCheckedAgainstAKnownResult)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    SymId a = constantSym(journal, 1);
+    SymId b = constantSym(journal, 2);
+
+    SymId consistent = constantSym(journal, 3);
+    journal.addEquation(CBinary{BinOp::Add}, {consistent, a, b},
+                        yy::location());
+    graph.apply(journal.takePendingEquations());
+    BOOST_CHECK_EQUAL(graph.forceInt(consistent), 3);
+
+    // The same relation with a result that does not hold.
+    SymId wrong = constantSym(journal, 4);
+    journal.addEquation(CBinary{BinOp::Add}, {wrong, a, b}, yy::location());
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
+}
+
 BOOST_AUTO_TEST_CASE(fieldValueUnfoldsTheStoredPattern)
 {
     ResourceInstance inst;

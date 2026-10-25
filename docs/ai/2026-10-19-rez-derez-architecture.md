@@ -460,9 +460,10 @@ using EquationData = std::variant<
 
 - `operands[0]` is the conventional output. Nothing in the data structure
   enforces that: an equation is a relation, and a future solver may solve for
-  any operand. The structural kinds produce `operands[0]` only; `CPeek` also
-  verifies `operands[0]` when it is already known, and `CFieldValue` derives
-  whichever of `stored` and `value` is still undecided.
+  any operand. Today every kind derives `operands[0]` from the others, except
+  `CFieldValue`, which may instead derive `value` from `stored`. A derived
+  value for an operand that is already known is a consistency check performed
+  by the caller.
 - Structural relations are plain arithmetic. A field's end is its start plus
   its size (`CBinary` Add); a sequence's size is the distance between its
   boundaries (`CBinary` Sub). There are no position-specific equation kinds.
@@ -486,9 +487,12 @@ tryEvaluate(kind, operand values) -> writes derived values | throws
 
 The caller passes the current value of every operand (`const Value*` per
 operand, `nullptr` when undecided) and a parallel span of result slots. The
-implementation fills in whatever it can derive from that state and may throw
-`EvalError` on a contradiction. There is one overload per equation kind; the
-`EquationData` overload is a `std::visit` dispatcher with the same contract.
+implementation fills in whatever it can derive from that state, including a
+value for an operand that is already known, and may throw `EvalError` when the
+relation's own rules fail. The caller compares a derived value with the known
+one; a mismatch means the relation does not hold. There is one overload per
+equation kind; the `EquationData` overload is a `std::visit` dispatcher with
+the same contract.
 
 Evaluation is propagation over a worklist of **equations**, not on-demand
 recursion. The journal collects work: `addEquation` queues the new equation (so
@@ -497,11 +501,13 @@ every equation that mentions the sym. `GraphEvaluator::apply()` drains the list
 and propagates to a fixpoint.
 
 Evaluating an equation builds the operand values, calls `tryEvaluate`, and
-writes each derived value into the sym that is still unknown. A newly known sym
-queues its incident equations, so the transition that makes an operand known is
-what re-checks every equation that depends on it. Because a complete equation
-is re-evaluated when its operands change, "all operands known" is where a
-mismatch is detected.
+writes each derived value into its sym. If the sym is already known, the
+derived value is compared with it instead; a difference throws `EvalError` with
+the equation's location. Bodies therefore derive whatever the known operands
+determine without inspecting the target's state, and there is exactly one
+place where a contradiction is detected. A newly known sym queues its incident
+equations, so the transition that makes an operand known is what re-checks
+every equation that depends on it.
 
 An error belongs to the equation: `tryEvaluate` throws `EvalError` with the
 equation's location, and it escapes `apply`. The driver reports it (Rez) or

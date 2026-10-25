@@ -63,6 +63,7 @@ Status values:
 | Current plan Step 13: equations are the work item | Done | Per-kind `tryEvaluate` over operand spans; errors belong to equations |
 | Current plan Step 14: schema-value check equations in DeRez | Done | Value sym also defined by a field peek; refined by Step 15 |
 | Current plan Step 15: bit-faithful field-value equations | Done | `CFieldValue` fold/unfold; a mismatch fails propagation |
+| Current plan Step 16: the applier checks derived values | Done | Bodies derive; one comparison point; inversion is next |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2231,6 +2232,26 @@ equations are not yet checked against known results.
 case, and `DecompileSuite/rejectsNonZeroPadding` checks the padding bits.
 12/12 ctest entries pass.
 
+### 2026-10-25: the applier checks derived values
+
+`evaluateEquation` no longer ignores an output for an operand that is already
+known: it compares the derived value with the known one and throws
+`EvalError("contradiction: operand i is ..., but the equation implies ...")` at
+the equation's location. The kind bodies lost their `in[0]` guards and the
+hand-written comparisons in `CPeek`/`CFieldValue`, so every kind derives
+whatever its known operands determine. `CFieldValue` still only unfolds when
+the schema supplies no value, because folding is many-to-one and unfolding
+must not second-guess a known spelling.
+
+With the implicit padding in place, this makes `end = start + size` on the
+padding node a real check: trailing bytes and too-short resources now
+contradict it instead of waiting for the round-trip comparison. The ppat
+fallback keeps working because the declared and content-derived string sizes
+agree, so comparing them is a tautology rather than a false contradiction.
+
+Deriving other operands (Add/Sub inversion, `CUnary` involution) is the next
+step and stays out of this change. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2414,3 +2435,13 @@ At the end of Step 15:
 - Both spellings of a bit pattern are accepted, `unsigned` controls unfolding,
   and out-of-range schema values are rejected with Rez's message.
 - `CPeek` sign-extends in both drivers; bit sources return raw bits.
+
+At the end of Step 16:
+
+- `ctest` passes 12/12.
+- A derived value for an already-known operand is compared with it, so every
+  equation kind is checked, not just the field-value pair.
+- A contradiction reports `contradiction: operand i is X, but the equation
+  implies Y` at the equation's location.
+- Trailing bytes and too-short resources fail through the implicit padding's
+  `end = start + size` relation.
