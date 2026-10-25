@@ -116,10 +116,6 @@ private:
                      std::span<const Value* const> in,
                      std::span<std::optional<Value>> out,
                      const yy::location& loc);
-    void tryEvaluate(const CDeclaredWidth& data,
-                     std::span<const Value* const> in,
-                     std::span<std::optional<Value>> out,
-                     const yy::location& loc);
 
     std::string normalizeString(SimpleType type, std::string str,
                                 int declared, yy::location loc) const;

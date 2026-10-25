@@ -189,15 +189,9 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
             declaredValue = constantWidth(*inst.program, f, inst.scopes[scope]);
         }
 
-        // The declared length is its own symbol so that the self-referential
-        // fallback is a memoized decision and is covered by rollback. A char
-        // width is constant and cannot cycle, so it is used directly.
-        SymId declared = noSym;
-        if(width.valid())
-            declared = f.type == SimpleType::Char
-                           ? width
-                           : addEquationSym(journal, CDeclaredWidth{}, {width},
-                                            f.loc);
+        // The declared width expression is used directly; CDeclaredStringSize
+        // validates it and turns it into the field's size.
+        SymId declared = width;
 
         Node node{StringFieldData{f.type, f.attrs, value, declared}};
         node.loc = f.loc;

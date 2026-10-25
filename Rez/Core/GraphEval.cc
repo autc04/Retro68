@@ -357,20 +357,6 @@ void GraphEvaluator::tryEvaluate(const CDeclaredStringSize& data,
         declaredStringBits(data.type, toInt(*in[1], loc), inst.maxBits, loc)};
 }
 
-void GraphEvaluator::tryEvaluate(const CDeclaredWidth&,
-                                 std::span<const Value* const> in,
-                                 std::span<std::optional<Value>> out,
-                                 const yy::location& loc)
-{
-    if(in[0] || !in[1])
-        return;
-
-    std::int32_t width = toInt(*in[1], loc);
-    if(width < 0)
-        fail("negative string length", loc);
-    out[0] = Value{width};
-}
-
 std::uint64_t GraphEvaluator::startOf(NodeId node)
 {
     return static_cast<std::uint32_t>(forceInt(inst.nodes[node].start));

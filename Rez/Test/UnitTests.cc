@@ -488,7 +488,7 @@ BOOST_AUTO_TEST_CASE(fieldValueUnfoldsTheStoredPattern)
     BOOST_CHECK_EQUAL(graph.forceInt(unsignedValue), 255);
 }
 
-BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
+BOOST_AUTO_TEST_CASE(declaredStringSizeValidatesTheWidth)
 {
     ResourceInstance inst;
     Journal journal(inst);
@@ -496,12 +496,15 @@ BOOST_AUTO_TEST_CASE(declaredWidthValidatesAndMemoizes)
     GraphEvaluator graph(inst, bits, journal);
 
     SymId width = constantSym(journal, 3);
-    SymId declared = compSym(journal, CDeclaredWidth{}, {width});
+    SymId size = compSym(journal, CDeclaredStringSize{SimpleType::String},
+                         {width});
     graph.apply(journal.takePendingEquations());
-    BOOST_CHECK_EQUAL(graph.forceInt(declared), std::int32_t{3});
+    BOOST_CHECK_EQUAL(graph.forceInt(size), std::int32_t{24});
 
+    // Validation lives in the size equation now that the declared width is
+    // used directly.
     SymId negative = constantSym(journal, -1);
-    compSym(journal, CDeclaredWidth{}, {negative});
+    compSym(journal, CDeclaredStringSize{SimpleType::String}, {negative});
 
     // The error belongs to the equation, so it surfaces during propagation
     // instead of being recorded on a sym.
@@ -554,16 +557,15 @@ BOOST_AUTO_TEST_CASE(selfReferentialStringWidthStalls)
     journal.addEquation(CBinary{BinOp::Add}, {width, width, width},
                         yy::location());
 
-    SymId declared = compSym(journal, CDeclaredWidth{}, {width});
     NodeId node = testNode(inst,
-        StringFieldData{SimpleType::String, 0, valueSym, declared});
+        StringFieldData{SimpleType::String, 0, valueSym, width});
     inst.nodes[node].size =
-        compSym(journal, CDeclaredStringSize{SimpleType::String}, {declared});
+        compSym(journal, CDeclaredStringSize{SimpleType::String}, {width});
 
     graph.apply(journal.takePendingEquations());
 
-    BOOST_CHECK(inst.syms[declared].state == SymState::Unknown);
-    BOOST_CHECK_THROW(graph.force(declared), UnknownValue);
+    BOOST_CHECK(inst.syms[width].state == SymState::Unknown);
+    BOOST_CHECK_THROW(graph.force(width), UnknownValue);
     BOOST_CHECK_THROW(graph.sizeOf(node), UnknownValue);
     BOOST_CHECK_THROW(graph.prepareString(node), UnknownValue);
 }

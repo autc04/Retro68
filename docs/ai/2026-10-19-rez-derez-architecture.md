@@ -453,7 +453,6 @@ using EquationData = std::variant<
     CStringSize,         // operands: [out, value] + type (content-derived)
     CDeclaredStringSize, // operands: [out, declared] + type
     CFieldValue,         // operands: [stored, value, width] + isUnsigned
-    CDeclaredWidth       // operands: [out, width]
 >;
 ```
 
@@ -667,7 +666,7 @@ struct StringFieldData {
     SimpleType type;
     std::uint8_t attrs = 0;
     SymId value = noSym;
-    SymId declared = noSym;   // CDeclaredWidth, or a constant for char
+    SymId declared = noSym;   // declared width expression, or a constant for char
 };
 
 struct FillData {

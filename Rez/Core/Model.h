@@ -158,44 +158,83 @@ enum class SymState
     Known
 };
 
+// A literal value from the payload.
+//
+// operands: [out]
+// out == payload.value
 struct CConstant
 {
     Value value;
 };
 
+// A binary arithmetic or comparison operation.
+//
+// operands: [out, a, b]
+// out == a op b
 struct CBinary
 {
     BinOp op = BinOp::Add;
 };
 
+// A unary operation.
+//
+// operands: [out, a]
+// out == op a
 struct CUnary
 {
     UnOp op = UnOp::Neg;
 };
 
-// out = read bits at address + offset.
+// Reads bits from the resource.
+//
+// operands: [out, address, offset, width]
+// out == signExtend(peek(address + offset, width), width)
+//
+// The separate address and offset operands mirror the source-level
+// `$$BitField(label, startingPosition, numberOfBits)`, which takes the label
+// and the starting position as two arguments; `$$Word`/`$$Byte`/`$$Long`
+// desugar to it with a zero starting position. Evaluation only sums the two,
+// so the split exists to lower the source arguments one-to-one, not because
+// they mean different things to a bit source.
 struct CPeek {};
 
+// The size of a fill run, in bits.
+//
+// operands: [out, count]
+// out == count * unitBits, count >= 0
 struct CFillSize
 {
     int unitBits = 8;
 };
 
+// The padding needed to reach an alignment boundary.
+//
+// operands: [out, start]
+// out == (boundaryBits - start % boundaryBits) % boundaryBits
 struct CAlignSize
 {
     int boundaryBits = 8;
 };
 
-// out = size of the string content after the type's cap, plus the type's
-// prefix. Operands are [out, value]; used when the field has no declared width.
+// The size of a string without a declared length, derived from its content.
+//
+// operands: [out, content]
+// out == 8 * len(normalize(type, content)) + prefixBits(type)
+//
+// `normalize` applies the type's cap and terminator rules: pstring and wstring
+// cap the content, and cstring gains a terminator if it lacks one.
 struct CStringSize
 {
     SimpleType type;
 };
 
-// out = declared width in bits, capped per type and including the prefix.
-// Operands are [out, declared]. The content is deliberately not an operand:
-// the declared size does not depend on it.
+// The size of a string from its declared length.
+//
+// operands: [out, declared]
+// out == (declared + prefixBytes(type)) * 8
+//
+// `declared` is validated against the type's length range. The content is
+// deliberately not an operand: the declared size does not depend on it.
 struct CDeclaredStringSize
 {
     SimpleType type;
@@ -204,28 +243,22 @@ struct CDeclaredStringSize
 // Relates a numeric field's stored bit pattern to its value.
 //
 // operands: [stored, value, width]
+// stored == signExtend(value & mask(width), width)
 //
-// `stored` is the canonical stored pattern as a signed 32-bit value (what a
-// peek returns); `value` is the field's value as the schema denotes it. The
-// relation is `stored = signExtend(value & mask(width), width)`; the reverse
-// direction honours `unsigned`, which only affects the value's display form.
-//
-// Folding rejects a value outside -(2^(width-1)) .. 2^width-1, matching Rez's
-// write check. When both sides are known the folded value must match `stored`,
-// so both spellings of a bit pattern (e.g. -1 and 255 for a byte) are accepted.
+// `stored` is the canonical pattern a peek returns, as a signed 32-bit value;
+// `value` is the field's value as the schema denotes it. Folding rejects a
+// value outside -(2^(width-1)) .. 2^width-1, matching Rez's write check. The
+// reverse direction unfolds a known stored pattern into `value`; `isUnsigned`
+// selects zero extension there (255 for a byte holding 0xFF) instead of sign
+// extension (-1). Both spellings therefore satisfy the same stored pattern.
 struct CFieldValue
 {
     bool isUnsigned = false;
 };
 
-// out = declared width, validated to be non-negative. The width expression is
-// the operand; emission uses the result to normalize the content.
-struct CDeclaredWidth {};
-
 using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
-                                  CDeclaredStringSize, CFieldValue,
-                                  CDeclaredWidth>;
+                                  CDeclaredStringSize, CFieldValue>;
 
 // A relation over syms. operands[0] is the conventional output; nothing in the
 // data structure enforces that, and a future equation may be solved for any
@@ -298,7 +331,7 @@ struct StringFieldData
     SimpleType type;
     std::uint8_t attrs = 0;
     SymId value = noSym;
-    SymId declared = noSym;   // CDeclaredWidth, or a constant for char
+    SymId declared = noSym;   // declared width expression, or a constant for char
 };
 
 struct FillData

@@ -2180,6 +2180,28 @@ unverified: strings, `char`, `point`/`rect`, named-value output, and general
 verification of the structural kinds. Unfold into a layout-derived schema
 expression waits for `CBinary` reversal. 12/12 ctest entries pass.
 
+### 2026-10-25: `CDeclaredWidth` removed
+
+`CDeclaredWidth` was introduced while evaluation was demand-driven: it caught
+the cycle error while forcing a self-referential string width and returned
+`-1`, so the ppat fallback was a memoized symbol. Propagation removed
+`CycleError`, and the fallback is now `Materializer::fallBackUnresolvedString-
+Widths`, which adds the content-size equation and clears
+`StringFieldData::declared`. What remained was an identity equation whose only
+other effect, rejecting a negative width, `declaredStringBits` already performs:
+at instantiation for constant widths, and in `CDeclaredStringSize` for symbolic
+ones.
+
+`StringFieldData::declared` now holds the width expression's symbol directly (a
+constant for `char`, as before). Validation is a property of
+`CDeclaredStringSize`, not of a separate symbol. `normalizeString` still reads a
+negative declared width as "no declared width"; that is only reachable while the
+size equation is still pending, and that equation reports the error before the
+graph settles, so no accepted result depends on it. Removed: the
+`CDeclaredWidth` variant alternative, its `tryEvaluate` overload, and
+`GraphSuite/declaredWidthValidatesAndMemoizes`, replaced by
+`GraphSuite/declaredStringSizeValidatesTheWidth`.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
