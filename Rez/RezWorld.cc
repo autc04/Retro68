@@ -398,6 +398,8 @@ void RezWorld::addData(ResSpec spec, const std::string& data, yy::location loc)
 
 void RezWorld::problem(Diagnostic d)
 {
-    hadErrors = true;
+    // Warnings are reported but do not fail the compilation.
+    if(d.isError())
+        hadErrors = true;
     std::cerr << d << std::endl;
 }

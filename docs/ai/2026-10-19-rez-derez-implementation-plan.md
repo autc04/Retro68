@@ -66,6 +66,7 @@ Status values:
 | Current plan Step 16: the applier checks derived values | Done | Bodies derive; one comparison point; inversion is next |
 | Current plan Step 17: Add/Sub and unary inversion | Done | Length fields can determine later labels and sizes |
 | Current plan Step 18: multiplication inversion | Done | Exact products; derivation only, no-overflow assumption |
+| Current plan Step 19: string prefixes and warnings | Done | Logical prefix, cstring terminators, Apple-style warnings |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2296,6 +2297,32 @@ Division inversion is not implemented; `(End - Start) / 8` still cannot be
 reversed. `GraphSuite/multiplicationIsInvertibleOnlyForExactProducts` covers
 the exact, non-exact, and zero-factor cases. 12/12 ctest entries pass.
 
+### 2026-10-25: string prefixes, cstring terminators, warnings
+
+Apple probes showed that a declared string width is the content area and that
+a pstring/wstring prefix stores the logical length: `pstring[5] = "abc"`
+emits `03 61 62 63 00 00`, not `05 ...`. `normalizeString` now returns the
+emitted bytes, the logical length, and the truncation facts; emission writes
+the prefix from the logical length and pads the content to the declared area.
+
+`pstring[5] = ""` confirmed that the prefix is 0 while the field still occupies
+its declared six bytes, and `wstring[5] = "abc"` confirmed the same with a
+16-bit prefix.
+
+The same probes corrected the cstring rule. A `cstring[n]` field is n bytes;
+the content is truncated to n and a NUL is appended only when the content is
+shorter than n. If it fills the field exactly, there is no terminator and Rez
+warns. That changes `Step1b`'s `cstring[2] = "abc"` fixture from `61 00` to
+`61 62`.
+
+Truncation now produces Apple's warnings (Pascal/Word/String/C string too
+large, and a missing cstring terminator). Diagnostics already carried a
+severity, but `RezWorld::problem` marked every diagnostic as an error, so a
+warning would have failed the compile and suppressed the output; it now only
+does so for severity >= error. New fixtures `S001`-`S014` in
+`TypeSystemRegressions` cover the byte table and the warning texts. 12/12 ctest
+entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2511,3 +2538,12 @@ At the end of Step 18:
   instead of deriving.
 - The reverse direction never rejects a known factor, so wrapped products still
   compile (`E019`).
+
+At the end of Step 19:
+
+- `ctest` passes 12/12.
+- `pstring[5] = "abc"` emits prefix 3, not 5; `wstring` prefixes are the
+  logical length as a 16-bit value.
+- A cstring terminator is written only when the content leaves room for it.
+- Truncation and a missing cstring terminator produce Apple-style warnings, and
+  warnings do not fail the compile or suppress the output.

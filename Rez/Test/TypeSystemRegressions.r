@@ -151,3 +151,52 @@ resource 'A002' (1) { 0x11, 0x22 };
 
 type 'C001' { char = "A"; };
 resource 'C001' (1) { };
+
+/*
+ * String prefixes, padding, and truncation (observed with Apple Rez).
+ * A declared width is the content area; a pstring/wstring prefix holds the
+ * logical length, not the padded width. Over-long content truncates with a
+ * warning; a cstring only gains a terminator when there is room for it.
+ */
+
+type 'S001' { pstring[5]; };
+resource 'S001' (1) { "abc" };
+
+type 'S002' { pstring; };
+resource 'S002' (1) { "abc" };
+
+type 'S003' { pstring[2]; };
+resource 'S003' (1) { "abc" };
+
+type 'S004' { pstring[5]; };
+resource 'S004' (1) { "" };
+
+type 'S005' { wstring[5]; };
+resource 'S005' (1) { "abc" };
+
+type 'S006' { cstring[5]; };
+resource 'S006' (1) { "abc" };
+
+type 'S007' { pstring[5]; };
+resource 'S007' (1) { "ab" };
+
+type 'S008' { pstring[5]; };
+resource 'S008' (1) { "abcdefg" };
+
+type 'S009' { pstring[5]; };
+resource 'S009' (1) { "abcde" };
+
+type 'S010' { cstring[2]; };
+resource 'S010' (1) { "abc" };
+
+type 'S011' { cstring[2]; };
+resource 'S011' (1) { "ab" };
+
+type 'S012' { cstring[3]; };
+resource 'S012' (1) { "ab" };
+
+type 'S013' { string[2]; };
+resource 'S013' (1) { "abc" };
+
+type 'S014' { wstring[2]; };
+resource 'S014' (1) { "abc" };

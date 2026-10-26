@@ -17,9 +17,9 @@ execute_process(
     COMMAND "${REZ}" -o "${WORK}/regressions.rsrc" "${SOURCE}"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output_text
-    ERROR_VARIABLE error_text)
+    ERROR_VARIABLE rez_error_text)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "Rez failed (${result}):\n${output_text}\n${error_text}")
+    message(FATAL_ERROR "Rez failed (${result}):\n${output_text}\n${rez_error_text}")
 endif()
 
 execute_process(
@@ -43,6 +43,14 @@ function(expect_data code hex)
     if(position EQUAL -1)
         message(FATAL_ERROR
             "expected ${code} to be ${hex}; generated output:\n${generated_text}")
+    endif()
+endfunction()
+
+function(expect_warning needle)
+    string(FIND "${rez_error_text}" "${needle}" position)
+    if(position EQUAL -1)
+        message(FATAL_ERROR
+            "expected a Rez warning containing \"${needle}\";\nstderr:\n${rez_error_text}")
     endif()
 endfunction()
 
@@ -100,6 +108,30 @@ expect_data(A002 1122)
 
 # char takes a string.
 expect_data(C001 41)
+
+# String prefixes, padding, and truncation.
+expect_data(S001 036162630000)  # pstring[5] "abc": prefix 3, padded to 5
+expect_data(S002 03616263)      # pstring "abc"
+expect_data(S003 026162)        # pstring[2] "abc": truncated
+expect_data(S004 000000000000)  # pstring[5] "": prefix 0, five NULs
+expect_data(S005 00036162630000) # wstring[5] "abc": 16-bit prefix 3
+expect_data(S006 6162630000)    # cstring[5] "abc"
+expect_data(S007 026162000000)  # pstring[5] "ab": prefix 2, padded
+expect_data(S008 056162636465)  # pstring[5] "abcdefg": truncated to 5
+expect_data(S009 056162636465)  # pstring[5] "abcde": exact
+expect_data(S010 6162)          # cstring[2] "abc": no room for '\0'
+expect_data(S011 6162)          # cstring[2] "ab": fills exactly
+expect_data(S012 616200)        # cstring[3] "ab": terminator fits
+expect_data(S013 6162)          # string[2] "abc": truncated
+expect_data(S014 00026162)      # wstring[2] "abc": truncated
+
+# Truncation warnings (warnings must not fail the compile).
+expect_warning("Pascal string too large, 1 characters truncated.")
+expect_warning("Pascal string too large, 2 characters truncated.")
+expect_warning("Word string too large, 1 characters truncated.")
+expect_warning("String too large, 1 bytes truncated.")
+expect_warning("C string too large, 1 characters truncated.")
+expect_warning("the terminating ")
 
 # Invalid schemas: Rez must reject them. The optional third argument is a
 # substring of the expected diagnostic.

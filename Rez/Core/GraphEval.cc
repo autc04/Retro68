@@ -414,9 +414,9 @@ void GraphEvaluator::tryEvaluate(const CStringSize& data,
     if(!in[1])
         return;
 
-    std::string prepared =
+    PreparedString prepared =
         normalizeString(data.type, toString(*in[1], loc), -1, loc);
-    std::uint64_t bits = static_cast<std::uint64_t>(prepared.size()) * 8
+    std::uint64_t bits = static_cast<std::uint64_t>(prepared.text.size()) * 8
                          + stringPrefixBits(data.type);
     out[0] = Value{int32Value(bits, loc)};
 }
@@ -459,65 +459,73 @@ unsigned GraphEvaluator::stringPrefixBits(SimpleType type)
     }
 }
 
-std::string GraphEvaluator::normalizeString(SimpleType type, std::string str,
-                                            int declared,
-                                            yy::location loc) const
+PreparedString GraphEvaluator::normalizeString(SimpleType type,
+                                               std::string str, int declared,
+                                               yy::location loc) const
 {
-    if(declared < 0)
-        declared = -1;
+    PreparedString result;
+    std::size_t original = str.size();
 
-    if(declared >= 0)
+    // pstring and wstring have an implicit content cap; the others do not.
+    std::size_t cap = std::numeric_limits<std::size_t>::max();
+    if(type == SimpleType::PString)
+        cap = 255;
+    else if(type == SimpleType::WString)
+        cap = 65535;
+
+    bool hasWidth = declared >= 0;
+    std::size_t area =
+        hasWidth ? std::min<std::size_t>(static_cast<std::size_t>(declared), cap)
+                 : 0;
+
+    if(type == SimpleType::CString)
     {
-        // pstring/wstring cap their content; do not pad beyond the cap.
-        std::size_t effective = static_cast<std::size_t>(declared);
-        if(type == SimpleType::PString)
-            effective = std::min<std::size_t>(effective, 255);
-        else if(type == SimpleType::WString)
-            effective = std::min<std::size_t>(effective, 65535);
-
-        std::uint64_t totalBits =
-            (static_cast<std::uint64_t>(effective) + stringPrefixBits(type) / 8)
-            * 8;
-        if(totalBits > inst.maxBits)
-            fail("string length exceeds the resource size limit", std::move(loc));
-
-        if(effective < str.size())
-            str.erase(str.begin() + effective, str.end());
-        else
-            str.append(effective - str.size(), '\0');
-    }
-
-    switch(type)
-    {
-        case SimpleType::PString:
-            if(str.size() > 255)
-                str.erase(str.begin() + 255, str.end());
-            break;
-        case SimpleType::WString:
-            if(str.size() > 65535)
-                str.erase(str.begin() + 65535, str.end());
-            break;
-        case SimpleType::CString:
-            if(declared >= 0)
+        if(hasWidth)
+        {
+            std::size_t kept = std::min<std::size_t>(original, area);
+            result.truncated = static_cast<std::int32_t>(original - kept);
+            result.length = static_cast<std::int32_t>(kept);
+            result.text = str.substr(0, kept);
+            if(original < area)
             {
-                if(str.empty())
-                {
-                    // A zero-length cstring has no terminator.
-                }
-                else
-                    str.back() = '\0';
+                // There is room for the terminator and for NUL padding.
+                result.text.push_back('\0');
+                result.text.append(area - kept - 1, '\0');
             }
-            else if(str.empty() || str.back() != '\0')
-                str.push_back('\0');
-            break;
-        default:
-            break;
+            else
+                result.missingTerminator = (original == area);
+        }
+        else
+        {
+            result.length = static_cast<std::int32_t>(original);
+            result.text = std::move(str);
+            if(result.text.empty() || result.text.back() != '\0')
+                result.text.push_back('\0');
+        }
+    }
+    else
+    {
+        std::size_t kept =
+            std::min<std::size_t>(original, hasWidth ? area : cap);
+        result.truncated = static_cast<std::int32_t>(original - kept);
+        result.length = static_cast<std::int32_t>(kept);
+        result.text = str.substr(0, kept);
+        if(hasWidth)
+            result.text.append(area - kept, '\0');
     }
 
-    return str;
+    // The bytes they occupy must fit the configured resource limit.
+    std::uint64_t bits =
+        (static_cast<std::uint64_t>(result.text.size())
+         + stringPrefixBits(type) / 8)
+        * 8;
+    if(bits > inst.maxBits)
+        fail("string length exceeds the resource size limit", std::move(loc));
+
+    return result;
 }
 
-std::string GraphEvaluator::prepareString(NodeId nodeId)
+PreparedString GraphEvaluator::prepareString(NodeId nodeId)
 {
     const Node& node = inst.nodes[nodeId];
     const StringFieldData& data = stringData(node);

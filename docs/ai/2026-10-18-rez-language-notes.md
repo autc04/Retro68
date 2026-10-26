@@ -279,7 +279,7 @@ Data types:
 | `string[n]` | n **bytes**, no length header, `1 <= n <= 2147483647`; `char` == `string[1]` |
 | `pstring[n]` | n **characters**, `1 <= n <= 255`; total n+1 bytes; over-long data is truncated with a warning |
 | `wstring[n]` | n characters, `1 <= n <= 65535`; total n+2 bytes; over-long data is truncated with a warning |
-| `cstring[n]` | n bytes total, n-1 characters + terminating NUL, `1 <= n <= 2147483647`; embedded NULs are stored but confuse DeRez/C; not implemented at time of research |
+| `cstring[n]` | n bytes total; the content is truncated to n bytes. A NUL terminator is appended only if the content is shorter than n; if it fills the field exactly, the terminator is missing (Rez warns). Embedded NULs are stored but confuse DeRez/C |
 | `hex string[n]` | n bytes; DeRez prints as `$"..."` |
 | `point` | 2 x 16-bit signed integers: `{v, h}` |
 | `rect` | 4 x 16-bit signed integers: `{top, left, bottom, right}` |
@@ -298,6 +298,31 @@ Length expressions are range-checked by type: `1..2147483647` for `string` and
 Padding is always NUL; over-long data is truncated with a warning. A literal
 cannot be assigned to a string type (`string[3] = 65` is rejected with
 `Expected string, but got number`).
+
+The declared width is the **content area**, and a `pstring`/`wstring` prefix
+holds the **logical** length, not the padded area. Observed with Apple Rez:
+
+| Declaration / body | Bytes |
+|---|---|
+| `pstring[5]` `"abc"` | `03 61 62 63 00 00` |
+| `pstring` `"abc"` | `03 61 62 63` |
+| `pstring[2]` `"abc"` | `02 61 62` (1 character truncated) |
+| `pstring[5]` `""` | `00 00 00 00 00 00` |
+| `wstring[5]` `"abc"` | `00 03 61 62 63 00 00` |
+| `cstring[5]` `"abc"` | `61 62 63 00 00` |
+| `cstring[2]` `"abc"` | `61 62` (1 character truncated; no terminator) |
+| `cstring[2]` `"ab"` | `61 62` (terminator missing) |
+| `cstring[3]` `"ab"` | `61 62 00` |
+| `string[2]` `"abc"` | `61 62` (1 byte truncated) |
+
+Truncation warnings: `Pascal string too large, N characters truncated.`,
+`Word string too large, N characters truncated.`, `String too large, N bytes
+truncated.`, `C string too large, N characters truncated.`; a `cstring` that
+fills its field exactly warns `the terminating '\0' byte will be missing`.
+
+Apple's DeRez clamps a `pstring`/`wstring` value to `min(prefix, declared)` and
+reports bytes beyond the declared area as trailing data (probed with a prefix
+larger than the declared width).
 
 Strings and escapes (Appendix E):
 

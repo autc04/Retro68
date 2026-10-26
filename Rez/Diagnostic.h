@@ -18,6 +18,8 @@ public:
     Diagnostic();
     Diagnostic(Severity sev, std::string msg, yy::location loc);
 
+    bool isError() const { return severity >= error; }
+
 private:
     Severity severity;
     std::string message;

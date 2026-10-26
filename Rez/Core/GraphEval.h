@@ -49,6 +49,15 @@ class Journal;
 std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
                                 std::uint64_t maxBits, yy::location loc);
 
+// The bytes of a string field and the two facts emission needs about them.
+struct PreparedString
+{
+    std::string text;              // emitted bytes, including NUL padding
+    std::int32_t length = 0;       // logical content length; the pstring/wstring prefix
+    std::int32_t truncated = 0;    // characters/bytes dropped by the width or cap
+    bool missingTerminator = false; // cstring filled exactly, so no room for '\0'
+};
+
 // Graph evaluator: propagates values through the equation graph and answers
 // queries about them. Evaluation is a worklist fixpoint started by apply();
 // force() is a plain read once the graph is settled.
@@ -71,7 +80,7 @@ public:
     std::uint64_t endOf(NodeId node);
     std::uint64_t sizeOf(NodeId node);
 
-    std::string prepareString(NodeId nodeId);
+    PreparedString prepareString(NodeId nodeId);
     static unsigned stringPrefixBits(SimpleType type);
 
 private:
@@ -121,8 +130,8 @@ private:
                      std::span<std::optional<Value>> out,
                      const yy::location& loc);
 
-    std::string normalizeString(SimpleType type, std::string str,
-                                int declared, yy::location loc) const;
+    PreparedString normalizeString(SimpleType type, std::string str,
+                                   int declared, yy::location loc) const;
 
     ResourceInstance& inst;
     BitSource& bits;

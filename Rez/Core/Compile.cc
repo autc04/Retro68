@@ -36,6 +36,11 @@ struct Context
         sink(Diagnostic(Diagnostic::error, std::move(message), std::move(loc)));
     }
 
+    void warning(std::string message, yy::location loc)
+    {
+        sink(Diagnostic(Diagnostic::warning, std::move(message), std::move(loc)));
+    }
+
     DiagnosticSink sink;
     bool hadError = false;
 };
@@ -58,6 +63,45 @@ const StringFieldData& stringData(const Node& node)
     if(const auto *data = std::get_if<StringFieldData>(&node.payload))
         return *data;
     fail("expected a string field node", node.loc);
+}
+
+// Report content dropped or a cstring terminator that could not be written,
+// matching the diagnostics Apple's Rez emits for each type.
+void warnAboutString(Context& ctx, SimpleType type, const PreparedString& str,
+                     yy::location loc)
+{
+    if(type == SimpleType::CString)
+    {
+        if(str.truncated > 0)
+            ctx.warning("C string too large, " + std::to_string(str.truncated)
+                            + " characters truncated.",
+                        std::move(loc));
+        else if(str.missingTerminator)
+            ctx.warning(
+                "C string too large, the terminating '\\0' byte will be "
+                "missing.",
+                std::move(loc));
+        return;
+    }
+
+    if(str.truncated <= 0)
+        return;
+
+    const char* message = "String too large, ";
+    const char* unit = " bytes truncated.";
+    if(type == SimpleType::PString)
+    {
+        message = "Pascal string too large, ";
+        unit = " characters truncated.";
+    }
+    else if(type == SimpleType::WString)
+    {
+        message = "Word string too large, ";
+        unit = " characters truncated.";
+    }
+
+    ctx.warning(std::string(message) + std::to_string(str.truncated) + unit,
+                std::move(loc));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,11 +215,11 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
         case NodeKind::StringField:
         {
             const StringFieldData& data = stringData(node);
-            std::string str = eval->prepareString(nodeId);
+            PreparedString str = eval->prepareString(nodeId);
             unsigned prefix = GraphEvaluator::stringPrefixBits(data.type);
             if(offset < prefix)
             {
-                std::uint64_t len = str.size();
+                std::uint64_t len = static_cast<std::uint64_t>(str.length);
                 return (len >> (prefix - offset - nBits)) & mask(nBits);
             }
             std::size_t byteOffset = (offset - prefix) / 8;
@@ -185,8 +229,10 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
             {
                 std::size_t bit = bitInByte + i;
                 std::size_t byte = byteOffset + bit / 8;
-                unsigned b = byte < str.size()
-                                ? (static_cast<unsigned char>(str[byte]) >> (7 - bit % 8)) & 1u
+                unsigned b = byte < str.text.size()
+                                ? (static_cast<unsigned char>(str.text[byte])
+                                   >> (7 - bit % 8))
+                                      & 1u
                                 : 0u;
                 value = (value << 1) | b;
             }
@@ -409,12 +455,13 @@ void Materializer::emitNode(NodeId id)
         case NodeKind::StringField:
         {
             const StringFieldData& data = stringData(node);
-            std::string str = graph.prepareString(id);
+            PreparedString str = graph.prepareString(id);
+            warnAboutString(ctx, data.type, str, node.loc);
             if(data.type == SimpleType::PString)
-                writer.writeBits(str.size(), 8);
+                writer.writeBits(static_cast<std::uint64_t>(str.length), 8);
             else if(data.type == SimpleType::WString)
-                writer.writeBits(str.size(), 16);
-            for(unsigned char c : str)
+                writer.writeBits(static_cast<std::uint64_t>(str.length), 16);
+            for(unsigned char c : str.text)
                 writer.writeBits(c, 8);
             break;
         }

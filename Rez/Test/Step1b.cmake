@@ -1,7 +1,8 @@
 # Regression test for Step 1b semantics:
 #
 #   - cstring without a declared length appends a NUL;
-#   - cstring[n] truncates/pads to n bytes including the NUL;
+#   - cstring[n] truncates/pads to n bytes, adding the terminator only when
+#     there is room for it;
 #   - relational and modulo operators evaluate correctly;
 #   - keyword identifiers can be used as named values.
 #
@@ -42,6 +43,6 @@ function(expect_bytes type_code expected)
 endfunction()
 
 expect_bytes("CSTR" "6162 6300")
-expect_bytes("CST2" "6100")
+expect_bytes("CST2" "6162")
 expect_bytes("OPS " "000B 0003")
 expect_bytes("KWID" "00")

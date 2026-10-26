@@ -947,6 +947,14 @@ references.
     content after the type's caps, plus the prefix.
   - **Neither**: no equation; the size comes from the structural `end =
     start + size` relation.
+  - A declared width is the **content area**, not the logical length. A
+    `pstring`/`wstring` prefix holds `min(content length, declared)`, and the
+    content is NUL-padded to the declared area; the field still occupies
+    `declared` bytes plus the prefix. A `cstring` gains its terminator only
+    when the content is shorter than the declared area; if it fills the area
+    exactly, the terminator is missing. Truncation and a missing terminator
+    are warnings, not errors. Without a declared width, the `pstring`/`wstring`
+    prefix holds the content length after the type's cap.
   - A width expression that is a compile-time constant becomes a constant size
     at instantiation, using the same `declaredStringBits` helper as the declared
     equation.
@@ -1242,8 +1250,9 @@ cursor-based left-to-right decoder.
   compounds defer that check.
 - **`key` field**: constant; used for switch selection.
 - **`char`**: read 8 bits; emit a one-character string or named string value.
-- **`pstring`/`wstring`**: read the length header and content; respect a
-  declared length if present; warn or fall back if it disagrees.
+- **`pstring`/`wstring`**: read the length header and content. A declared
+  width bounds the value: the logical length is `min(prefix, declared)` and
+  bytes beyond the declared content area are trailing data.
 - **`cstring`**: scan for the terminator, bounded by the enclosing sequence's
   end. The field's size follows from the terminator.
 - **`string[n]`**: read n bytes.
