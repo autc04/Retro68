@@ -172,8 +172,11 @@ struct CConstant
 // operands: [out, a, b]
 // out == a op b
 //
-// Add and Sub also derive `a` or `b` from the other two; the remaining
-// operators are computed forward and checked.
+// Add and Sub also derive `a` or `b` from the other two. Mul derives a factor
+// while it is still unknown, when the product is an exact multiple of the
+// other one; that reverse direction assumes the product did not overflow and
+// is never used to check a known factor. The remaining operators are computed
+// forward and checked.
 struct CBinary
 {
     BinOp op = BinOp::Add;

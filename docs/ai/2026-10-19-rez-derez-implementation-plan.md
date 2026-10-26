@@ -65,6 +65,7 @@ Status values:
 | Current plan Step 15: bit-faithful field-value equations | Done | `CFieldValue` fold/unfold; a mismatch fails propagation |
 | Current plan Step 16: the applier checks derived values | Done | Bodies derive; one comparison point; inversion is next |
 | Current plan Step 17: Add/Sub and unary inversion | Done | Length fields can determine later labels and sizes |
+| Current plan Step 18: multiplication inversion | Done | Exact products; derivation only, no-overflow assumption |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2276,6 +2277,25 @@ content end; end-derived positions have to come from the declared fields. The
 `$$CountOf` count map is still materialised at lowering time and is not a
 symbol, so arrays and counts are unchanged. 12/12 ctest entries pass.
 
+### 2026-10-25: multiplication inversion
+
+`CBinary` Mul derives an unknown factor from the product and the other factor
+when the division is exact: `6 = a * 3` gives `a = 2`. The reverse direction
+assumes the original product did not overflow and that the quotient fits the
+32-bit range. A non-exact quotient, a zero factor, or an unrepresentable
+quotient derives nothing rather than failing.
+
+Unlike Add/Sub and the unary operations, this inverse is a guess, not a law, so
+it runs only while the target factor is unknown and is never used to check a
+known one. The distinction matters: a wrapped product such as
+`65536 * 65536 == 0` is a legal forward computation (fixture `E019`), and
+comparing the mathematical quotient of 0 by 65536 against the known factor
+would have rejected it. The forward direction remains the check.
+
+Division inversion is not implemented; `(End - Start) / 8` still cannot be
+reversed. `GraphSuite/multiplicationIsInvertibleOnlyForExactProducts` covers
+the exact, non-exact, and zero-factor cases. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2481,3 +2501,13 @@ At the end of Step 17:
 - A length that would put the string past the resource end is a contradiction.
 - `CAlignSize` is not invertible; solving from `RootEnd` through the implicit
   padding is still not possible.
+
+At the end of Step 18:
+
+- `ctest` passes 12/12.
+- An unknown factor of Mul is derived when the product is an exact multiple of
+  the other factor and the quotient is representable.
+- A non-exact product, a zero factor, or an unrepresentable quotient stalls
+  instead of deriving.
+- The reverse direction never rejects a known factor, so wrapped products still
+  compile (`E019`).

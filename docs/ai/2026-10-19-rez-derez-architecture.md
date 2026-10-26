@@ -460,10 +460,16 @@ using EquationData = std::variant<
 
 - `operands[0]` is the conventional output. Nothing in the data structure
   enforces that: an equation is a relation. `CBinary` solves Add and Sub for
-  any operand, and `CUnary` solves both of its operations for the input;
-  `CFieldValue` derives `stored` or `value`. The remaining kinds derive
-  `operands[0]` only. A derived value for an operand that is already known is
-  a consistency check performed by the caller.
+  any operand and derives an unknown factor of Mul when the product is an exact
+  multiple, assuming no overflow; `CUnary` solves both of its operations for
+  the input; `CFieldValue` derives `stored` or `value`. The remaining kinds
+  derive `operands[0]` only. A derived value for an operand that is already
+  known is a consistency check performed by the caller.
+- Inverses differ in strength. Add, Sub, and the unary operations are exact, so
+  their reverse directions are ordinary derivations whose results are checked
+  like any other. Mul's reverse direction is a guess under "the product did not
+  overflow": it runs only while the factor is unknown and never contradicts a
+  known one. Division and the remaining lossy operators are not inverted.
 - Structural relations are plain arithmetic. A field's end is its start plus
   its size (`CBinary` Add); a sequence's size is the distance between its
   boundaries (`CBinary` Sub). There are no position-specific equation kinds.
@@ -1032,10 +1038,10 @@ implemented in a given milestone:
 2. **Anchored reads** for fields whose position is determined by a known
    anchor even though the preceding region has unknown size.
 3. **Equation solving** over labels and array counts, including
-   `$$CountOf` inversion. Add, Sub, and the unary operations are solved for any
-   operand, so a length field can determine a later label (implemented).
-   `$$CountOf` inversion and multiple unknowns are future work and fall back to
-   `data` until then.
+   `$$CountOf` inversion. Add, Sub, exact Mul, and the unary operations are
+   solved for their operands, so a length field can determine a later label
+   (implemented). Division, `$$CountOf` inversion, and multiple unknowns are
+   future work and fall back to `data` until then.
 4. **Bounded search** for open-ended arrays and ambiguous cuts, with
    deterministic candidate order. Memoization on `(schema node, bit position)`
    is an open design question; the journal provides no memo table.

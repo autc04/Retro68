@@ -47,6 +47,27 @@ static std::int32_t int32Value(std::uint64_t value, yy::location loc)
     return static_cast<std::int32_t>(value);
 }
 
+// One factor of a product, or nothing when the product is not an exact multiple
+// of the other factor. Reversing multiplication assumes the original product
+// did not overflow, so a quotient outside the 32-bit range is not a candidate.
+static std::optional<Value> exactFactor(const Value& product,
+                                        const Value& factor)
+{
+    if(!isInt(product) || !isInt(factor))
+        return std::nullopt;
+
+    std::int64_t p = asInt(product);
+    std::int64_t f = asInt(factor);
+    if(f == 0 || p % f != 0)
+        return std::nullopt;
+
+    std::int64_t q = p / f;
+    if(q < std::numeric_limits<std::int32_t>::min()
+       || q > std::numeric_limits<std::int32_t>::max())
+        return std::nullopt;
+    return Value{static_cast<std::int32_t>(q)};
+}
+
 std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
                                 std::uint64_t maxBits, yy::location loc)
 {
@@ -223,9 +244,13 @@ void GraphEvaluator::tryEvaluate(const CBinary& data,
                                  std::span<std::optional<Value>> out,
                                  const yy::location& loc)
 {
-    // Add and Sub are invertible: wrapping 32-bit arithmetic is total, so any
-    // operand follows from the other two. The remaining operators are computed
-    // forward and checked.
+    // Add, Sub, and Mul are invertible. Wrapping 32-bit arithmetic is total
+    // for Add and Sub, so any operand follows from the other two and the
+    // inverse directions double as checks. Mul only reverses through an exact
+    // quotient, assuming the product did not overflow; that is a guess, so a
+    // factor is only derived while it is still unknown and never used to
+    // check a known one. The remaining operators are computed forward and
+    // checked.
     switch(data.op)
     {
         case BinOp::Add:
@@ -244,6 +269,17 @@ void GraphEvaluator::tryEvaluate(const CBinary& data,
                 out[1] = applyBinary(BinOp::Add, *in[0], *in[2], loc);
             if(in[0] && in[1])
                 out[2] = applyBinary(BinOp::Sub, *in[1], *in[0], loc);
+            return;
+
+        case BinOp::Mul:
+            if(in[1] && in[2])
+                out[0] = applyBinary(BinOp::Mul, *in[1], *in[2], loc);
+            if(!in[1] && in[0] && in[2])
+                if(auto factor = exactFactor(*in[0], *in[2]))
+                    out[1] = std::move(*factor);
+            if(!in[2] && in[0] && in[1])
+                if(auto factor = exactFactor(*in[0], *in[1]))
+                    out[2] = std::move(*factor);
             return;
 
         default:

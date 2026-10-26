@@ -561,6 +561,45 @@ BOOST_AUTO_TEST_CASE(binaryAndUnaryEquationsAreInvertible)
     BOOST_CHECK_EQUAL(graph.forceInt(complemented), -1); // ~0
 }
 
+BOOST_AUTO_TEST_CASE(multiplicationIsInvertibleOnlyForExactProducts)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // 6 = a * 3 and 6 = 2 * b.
+    SymId a = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Mul},
+                        {constantSym(journal, 6), a, constantSym(journal, 3)},
+                        yy::location());
+    SymId b = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Mul},
+                        {constantSym(journal, 6), constantSym(journal, 2), b},
+                        yy::location());
+
+    // 5 is not a multiple of 2: no factor is derived.
+    SymId inexact = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Mul},
+                        {constantSym(journal, 5), inexact,
+                         constantSym(journal, 2)},
+                        yy::location());
+
+    // A zero factor does not determine the other one.
+    SymId arbitrary = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Mul},
+                        {constantSym(journal, 0), arbitrary,
+                         constantSym(journal, 0)},
+                        yy::location());
+
+    graph.apply(journal.takePendingEquations());
+
+    BOOST_CHECK_EQUAL(graph.forceInt(a), 2);
+    BOOST_CHECK_EQUAL(graph.forceInt(b), 3);
+    BOOST_CHECK_THROW(graph.forceInt(inexact), UnknownValue);
+    BOOST_CHECK_THROW(graph.forceInt(arbitrary), UnknownValue);
+}
+
 BOOST_AUTO_TEST_CASE(fieldValueUnfoldsTheStoredPattern)
 {
     ResourceInstance inst;
