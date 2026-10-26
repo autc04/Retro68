@@ -322,6 +322,28 @@ BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
     BOOST_CHECK_EQUAL(graph.forceInt(holeSize), 16);
 }
 
+BOOST_AUTO_TEST_CASE(applyDropsQueuedWorkAfterAFailure)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // The batch is processed last-to-first. The last equation contradicts a
+    // known value; the earlier one must not survive the abort in the worklist.
+    SymId later = journal.addSym(Sym{});
+    journal.addEquation(CConstant{Value{7}}, {later}, yy::location());
+
+    SymId known = constantSym(journal, 1);
+    journal.addEquation(CConstant{Value{2}}, {known}, yy::location());
+
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
+
+    // Nothing is left to evaluate, so `later` never becomes known.
+    graph.apply({});
+    BOOST_CHECK_THROW(graph.forceInt(later), UnknownValue);
+}
+
 BOOST_AUTO_TEST_CASE(unknownPropagatesThroughAdd)
 {
     ResourceInstance inst;
@@ -900,6 +922,23 @@ BOOST_AUTO_TEST_CASE(rollbackTruncatesEquationsAndIncidences)
     BOOST_CHECK_EQUAL(inst.operands.size(), 0u);
     BOOST_CHECK(!inst.syms[out].incidences.valid());
     BOOST_CHECK(!inst.syms[in].incidences.valid());
+}
+
+BOOST_AUTO_TEST_CASE(rollbackDoesNotResurrectTakenPendingWork)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    journal.checkpoint();
+    SymId out = journal.addSym(Sym{});
+    journal.addEquation(CConstant{Value{1}}, {out}, yy::location());
+    BOOST_REQUIRE(!journal.pendingEquations().empty());
+
+    // The evaluator takes the list; rollback must not grow it back with
+    // default-constructed (invalid) equation ids.
+    journal.takePendingEquations();
+    journal.rollback();
+    BOOST_CHECK(journal.pendingEquations().empty());
 }
 
 BOOST_AUTO_TEST_CASE(rollbackRestoresObjectsAndTables)

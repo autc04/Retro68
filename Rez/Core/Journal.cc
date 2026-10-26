@@ -21,7 +21,13 @@ void Journal::rollback()
         undo(entries.back());
         entries.pop_back();
     }
-    pending.resize(target.pending);
+
+    // GraphEvaluator::apply consumes the list through takePendingEquations(),
+    // so a checkpoint is only meaningful when the graph was settled first.
+    // Never grow the list back: the missing entries are gone, and re-adding
+    // holes would enqueue invalid equation ids.
+    if(pending.size() > target.pending)
+        pending.resize(target.pending);
 }
 
 SymId Journal::addSym(Sym sym)

@@ -26,6 +26,13 @@ public:
 
     NodeId build(const TypeDefinition& type);
 
+    // Instantiate one case body of a switch on the given boundaries. The
+    // resulting sequence records the case index, which is how the decoder
+    // names the branch it decoded.
+    NodeId instantiateSwitchCase(const SwitchField& field,
+                                 std::uint32_t caseIndex, SymId start,
+                                 SymId end);
+
 protected:
     // --- data hooks; the defaults are the schema-only behaviour ---
 
@@ -83,5 +90,12 @@ protected:
     // exactly at the root end. Requires an anchored root end (DeRez).
     bool assumeByteAlignedEnd = false;
 };
+
+// Replace `hole` among `parent`'s children with `replacement`, rewriting the
+// parent's journaled child run. The old node stays in the arena, unreferenced;
+// its equations remain consistent because the replacement reuses its
+// boundaries.
+void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
+                  NodeId hole, NodeId replacement);
 
 #endif // REZ_CORE_LAYOUTBUILDER_H

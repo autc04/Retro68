@@ -744,7 +744,8 @@ mutation invalidates earlier states, since there is no immutable snapshot.
 
 `Sequence` is the only grouping kind. There is no `Compound`, `Array`, or
 `Switch` node: `point`/`rect` values, array elements, and the selected switch
-case all instantiate as sequences. Arrays and switches remain schema
+case all instantiate as sequences. A case sequence records its `caseIndex`, so
+the decoder can name the branch it decoded. Arrays and switches remain schema
 constructs (`ArrayField`, `SwitchField`), but their structure is resolved
 during instantiation. An unresolved array is an `ArrayElementsHole` child and
 an unresolved switch is a `SwitchHole` child; choosing a branch replaces the
@@ -896,8 +897,11 @@ rollback needs no separate snapshot of the arenas.
 
 The journal also collects evaluation work. A new equation is queued, and
 `setSym` queues every equation that mentions the sym.
-`takePendingEquations()` hands the list to the evaluator; a checkpoint records
-its depth, so rollback drops work for equations that were undone.
+`takePendingEquations()` moves the list to the evaluator, so a checkpoint is
+only meaningful when the graph was settled first: at that point nothing is
+pending, and rollback only has to drop the work the rolled-back move created.
+`GraphEvaluator::apply` clears its own worklist before propagating a failure,
+so a rolled-back equation id is never evaluated.
 
 The journal is not optional: Rez journals every mutation too, although it never
 takes a checkpoint and never rolls back. This keeps the journaled and
@@ -1051,7 +1055,8 @@ been removed; the layout-first driver is the only DeRez path.
 Decoding is a constraint problem over the schema, the blob, and the anchors:
 
 - The blob provides observed field values and fixed content.
-- Schema constants and switch keys provide checks and case selection.
+- Schema constants provide checks; the constant `key` field inside a switch
+  case is what selects a branch.
 - Labels are zero-size nodes placed at boundaries; their positions are derived
   from the anchors.
 - `$$CountOf` and computed fields relate observed values to unknowns.
@@ -1074,9 +1079,10 @@ implemented in a given milestone:
    operations are solved for their operands, so a length field can determine a
    later label (implemented). `$$CountOf` inversion and multiple unknowns are
    future work and fall back to `data` until then.
-4. **Bounded search** for open-ended arrays and ambiguous cuts, with
-   deterministic candidate order. Memoization on `(schema node, bit position)`
-   is an open design question; the journal provides no memo table.
+4. **Bounded search** with a deterministic candidate order. Implemented for
+   switch branches; open-ended arrays and ambiguous cuts remain future work.
+   Memoization on `(schema node, bit position)` is an open design question; the
+   journal provides no memo table.
 5. **Verification**: every typed result is recompiled and compared with the
    input bytes.
 
@@ -1101,7 +1107,9 @@ A hole is an ordinary child node. Realized elements are siblings before and
 after an array hole in source order, so the number realized on each side is the
 hole's position in the parent's child list, not payload state. A hole has no
 children and no count range. Its `size` symbol has no equation, so it is
-unknown until the hole is removed.
+unknown until the hole is removed. A switch hole that a move fills is replaced
+by a sequence node that records the chosen case index; the old hole node and
+its now-unreferenced size symbol stay in the arenas.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
 appear only where an array or a switch has to be decided. Once element
@@ -1112,76 +1120,64 @@ uses `LayoutBuilder` directly: its data hooks default to the schema-only
 behaviour, so arrays and switches become holes; the lowering pass, `Scope`, and
 the label/count tables are the same ones Rez uses.
 
-Holes express uncertainty, not failure. When no holes remain, the layout is a
-complete, ordinary layout ready for sizing, emission, and printing. Nothing is
-encoded as zero: an unresolved hole makes its own size, its parent's size, and
-every following position unknown.
+Holes express uncertainty, not failure. When no moves remain the layout is
+complete for the decoder; that is not the same as "no holes": arrays still
+have holes and no moves, so a resource that reaches the decoder with one falls
+back to `data`. Nothing is encoded as zero: an unresolved hole makes its own
+size, its parent's size, and every following position unknown.
 
 ### Moves
 
-A move is an in-place, journaled edit of one hole. The caller takes a
-checkpoint, applies the move, and either continues the search or rolls back.
-Acceptance is decided by the data-tree attempt after the move sequence is
-complete; a move never silently overwrites existing information, and a conflict
-fails the move. There is no binding store and no binding delta: everything a
-move records is a journaled change to the layout, symbols, scopes, or
-label/count tables.
+A move is one decision that advances the layout, recorded as a journaled
+mutation of the instance. It is not necessarily a hole fill: a later kind may
+choose a value for an under-determined symbol. The driver takes a checkpoint,
+applies a move, settles the graph, and either continues the search or rolls
+back. Acceptance is decided by the data-tree attempt and the recompilation
+check once no moves remain; a move never silently overwrites existing
+information, and a conflict fails the move.
+
+Implemented: **choose a switch branch.** The hole is replaced by the selected
+case's fields on the hole's own boundaries, and the replacement sequence
+records the case index (`SequenceData::caseIndex`). Every case is an
+alternative, so the set is complete. No key field is read: the convention in
+the type definitions is that each branch declares its key as a constant-valued
+field, so a wrong branch contradicts `CFieldValue` during propagation and is
+rolled back.
+
+Planned array moves (not implemented):
 
 1. **Instantiate an element at the front.** Decode the next element of an
    `ArrayElementsHole` and insert it immediately before the hole. The element
-   and its labels get concrete indices. (Tentative for an open-ended hole: it
-   assumes one more element.)
+   and its labels get concrete indices.
 2. **Instantiate an element at the back.** Decode one element whose end is
-   anchored by the array's end and insert it immediately after the hole,
-   keeping source order. Its index is `total - rightElements`, where
-   `rightElements` is the number already realized to its right; until the total
-   is known, its index and labels are symbolic. This requires solving the
-   chain's `end = start + size` equation for `start`, which the current
-   forward-only evaluator cannot do; back decoding waits for operand solving.
-   Variable-size back decoding is out of scope. (Tentative.)
+   anchored by the array's end and insert it immediately after the hole. Its
+   index is `total - rightElements`; until the total is known, its index and
+   labels are symbolic.
 3. **Decide the count and instantiate everything.** Replace an
-   `ArrayElementsHole` with all remaining elements at once. This is the
-   preferred move when the count is known or has been decided. (Safe when the
-   state entails the count; tentative otherwise.)
-4. **Choose a switch branch.** Replace a `SwitchHole` with a sequence of the
-   selected case's fields. Selection uses the decoded key when available and is
-   verified by recompilation otherwise. (Safe when a decoded key selects
-   exactly one case; tentative otherwise.)
-5. **Resolve a symbol.** Query a size, count, or position. A resolved count
-   enables move 3; a resolved size enables a front or back move or makes the
-   enclosing size known. (Safe: it only propagates values the recorded state
-   already determines.)
-6. **Normalize.** Without consuming input: remove an array hole that the
-   recorded state shows has no remaining elements, remove a switch hole whose
-   branch is determined, and drop zero-size markers that are no longer needed.
-   (Safe.)
+   `ArrayElementsHole` with all remaining elements at once.
 
-At most one array hole exists per array, and it stays between the realized left
-and right groups; front and back moves therefore never consume the same
-element. There is no remaining-count invariant to maintain because the count is
-not stored: an open-ended array is explored by trying front moves and the
-decide/close move as competing branches, verified by the final comparison.
+Safe and tentative are properties of the move being taken, not of the hole. A
+move is **safe** when its decision has exactly one alternative *and* the
+enumeration is complete; it is taken without a choice frame, so a failure below
+it fails the enclosing decision. Otherwise it is **tentative** and opens a
+choice frame. When failed attempts reduce a complete set to one remaining
+alternative, that alternative is forced and is taken safe. An incomplete set
+never becomes safe by elimination: its last attempt is still a guess.
 
-Each move is either **safe** or **tentative** in a given state. A safe move is
-entailed by the current state: the field, element, or case is known to exist,
-or the rewrite is equivalence-preserving. It does not guess a size, count, or
-case. A tentative move selects one of several possible completions and must be
-verifiable and undoable through the journal.
+The loop is: settle; collect the alternatives of every decision from the
+current state; apply a safe move if there is one (this is propagation, and it
+can force other decisions); otherwise try one tentative decision's
+alternatives in deterministic order, recursing after each. A contradiction
+aborts the branch and rolls it back. A stall (an unknown value) does not
+disprove the branch, although for control flow it also ends the attempt; only
+the message differs. When no moves remain the driver builds and verifies the
+data tree.
 
-A search strategy should apply safe moves to a fixpoint before trying any
-tentative move, then apply the safe closure again after each tentative step.
-This is the usual propagation phase of a constraint search: resolved work is
-shared by all branches. Safe does not mean infallible; a safe move can fail on
-contradictory input, which kills the current state and backtracks to the
-nearest tentative branch. When two safe moves are symmetric alternatives (for
-example, peeling the last element from the left or the right), a deterministic
-priority picks one and the other is only revisited if that path fails.
-
-The search policy prefers the left/forward branch and instantiates at the
-back when a right anchor makes it necessary; it backtracks when a branch
-fails. The whole-resource `data` fallback is considered only after safe and
-tentative moves are exhausted. The evaluator answers only what the current
-state implies.
+The move budget (`maxSearchMoves`) bounds finite but exponential layouts. It is
+not a termination measure for zero-size elements, which are simply not
+supported. Holes are not independent decisions: equations can collapse another
+decision's alternatives to a single forced move, which is why the move set is
+re-derived after every accepted move rather than fixed per hole.
 
 ### Labels during decoding
 
@@ -1272,7 +1268,8 @@ cursor-based left-to-right decoder.
   nothing. A numeric field's value is checked against its bits through
   `CFieldValue` as soon as the layout is instantiated; strings, `char`, and
   compounds defer that check.
-- **`key` field**: constant; used for switch selection.
+- **`key` field**: a constant-valued field inside a case body. It is not read
+  specially; the value check above is what makes a wrong branch fail.
 - **`char`**: read 8 bits; emit a one-character string or named string value.
 - **`pstring`/`wstring`**: read the length header and content. A declared
   width bounds the value: the logical length is `min(prefix, declared)` and
@@ -1314,9 +1311,11 @@ cursor-based left-to-right decoder.
   - open-ended: leave a hole and let the search instantiate elements from the
     front or the back, with a continuation check;
   - each instantiated element gets its scope with its index.
-- **`switch`**: the key is read at the case's derived position; selecting a
-  branch is a move that replaces the `SwitchHole` with that case's fields.
-  Nested switches recurse.
+- **`switch`**: every case is a move alternative; the branch that fits is the
+  one whose constant key field agrees with the stored bits. The selected case's
+  sequence records its index, so the decoder emits a `Case` item (tag plus
+  body) without inferring the branch from the data. Nested switches are
+  separate holes filled by their own moves.
 
 ### Data tree and output
 

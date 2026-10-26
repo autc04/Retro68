@@ -354,7 +354,12 @@ enum class NodeKind
     SwitchHole
 };
 
-struct SequenceData {};
+struct SequenceData
+{
+    // Set when the sequence is a selected switch case, so the decoder can name
+    // the branch it decoded. noCase for every other sequence.
+    std::uint32_t caseIndex = noCase;
+};
 struct LabelData {};
 
 struct IntFieldData

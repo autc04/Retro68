@@ -610,4 +610,90 @@ BOOST_AUTO_TEST_CASE(rejectsSchemaValueOutsideTheFieldWidth)
     BOOST_CHECK(result.error.find("too big to fit") != std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(decodeSwitchPicksTheBranchWhoseKeyMatches)
+{
+    RezWorld world;
+    // Both cases are four bytes, so only the key constant can select one.
+    // `low` is tried first and must be rolled back.
+    parse(world,
+          "type 'SWT1' { switch { case low: integer = 1; integer;"
+          " case high: integer = 2; integer; }; };");
+
+    std::string data("\x00\x02\x00\x2A", 4);   // key 2, value 42
+    const TypeDefinition& type = typeDefinition(world, "SWT1");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("SWT1"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'SWT1' (1) {high {42}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeSwitchUsesTheBranchThatFits)
+{
+    RezWorld world;
+    // `small` is only four bytes, so the six-byte resource rules it out on
+    // size alone.
+    parse(world,
+          "type 'SWT2' { switch { case small: integer = 1; integer;"
+          " case big: integer = 2; longint; }; };");
+
+    std::string data("\x00\x02\x00\x00\x00\x2A", 6);   // key 2, value 42
+    const TypeDefinition& type = typeDefinition(world, "SWT2");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("SWT2"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'SWT2' (1) {big {42}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeNestedSwitch)
+{
+    RezWorld world;
+    parse(world,
+          "type 'SWT3' { switch { case outer: integer = 1;"
+          " switch { case inner: integer = 2; byte; }; }; };");
+
+    std::string data("\x00\x01\x00\x02\x05", 5);
+    const TypeDefinition& type = typeDefinition(world, "SWT3");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("SWT3"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'SWT3' (1) {outer {inner {5}}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeEmptySwitchCase)
+{
+    RezWorld world;
+    parse(world, "type 'SWT4' { integer; switch { case none: ; }; };");
+
+    std::string data("\x00\x04", 2);
+    const TypeDefinition& type = typeDefinition(world, "SWT4");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("SWT4"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'SWT4' (1) {4, none {\n    }};\n");
+}
+
+BOOST_AUTO_TEST_CASE(rejectsSwitchWithoutAFittingBranch)
+{
+    RezWorld world;
+    parse(world, "type 'SWT5' { switch { case only: integer = 9; }; };");
+
+    // The stored key is 1, but the only case declares 9.
+    std::string data("\x00\x01", 2);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "SWT5"), data);
+    BOOST_CHECK(!result.ok);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

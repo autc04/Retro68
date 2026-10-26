@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -97,6 +98,8 @@ private:
                       const Scope& scope, DataCompound& compound);
     bool decodeCompound(const SimpleField& field, NodeId node,
                         DataCompound& compound);
+    bool decodeSwitch(const SwitchField& field, NodeId node,
+                      DataCompound& compound);
 
     Program& program;
     ResourceInstance& inst;
@@ -258,8 +261,8 @@ bool LayoutDecoder::decodeFields(IdList<FieldTag> fields, NodeId parent,
         }
         else if(auto sw = std::get_if<SwitchField>(&field))
         {
-            return fail("switch fields are not supported by the layout decoder",
-                        sw->loc);
+            if(!decodeSwitch(*sw, node, compound))
+                return false;
         }
     }
     return true;
@@ -410,6 +413,204 @@ bool LayoutDecoder::decodeCompound(const SimpleField& field, NodeId node,
     return true;
 }
 
+bool LayoutDecoder::decodeSwitch(const SwitchField& field, NodeId node,
+                                 DataCompound& compound)
+{
+    // The selected case is part of the layout node: a switch move replaced the
+    // hole with a sequence that records which case it is.
+    std::uint32_t index = noCase;
+    if(const auto *seq = std::get_if<SequenceData>(&inst.nodes[node].payload))
+        index = seq->caseIndex;
+    if(index >= field.cases.size())
+        return fail("switch branch was not selected", field.loc);
+
+    const SwitchCase& selected = field.cases[index];
+    DataCompound body;
+    if(!decodeFields(selected.fields, node, body))
+        return false;
+
+    DataItem item;
+    item.kind = DataItemKind::Case;
+    item.tag = selected.name;
+    item.caseBody = program.data.add(std::move(body));
+    item.loc = selected.loc;
+
+    DataToken token;
+    token.kind = DataTokenKind::Item;
+    token.item = std::move(item);
+    compound.tokens.push_back(std::move(token));
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Move search
+//
+// A move is one decision that advances the layout. The only kind so far fills
+// a switch hole with one of its cases. A switch's alternatives are complete:
+// every case is known from the schema, so exhausting them for a decision
+// proves that no branch of it fits.
+//
+// The search is translation-local: the driver constructs one per resource run.
+// It is not an architectural component.
+// ---------------------------------------------------------------------------
+
+struct SwitchMove
+{
+    NodeId hole = noNode;
+    std::uint32_t caseIndex = 0;
+};
+
+struct Move
+{
+    std::variant<SwitchMove> payload;
+};
+
+// The alternatives of one decision point, in deterministic (schema) order.
+struct Choice
+{
+    std::vector<Move> alternatives;
+};
+
+// Every executed move is one step. The limit exists for finite but
+// exponential layouts, not to bound ordinary schemas.
+constexpr std::size_t maxSearchMoves = 4096;
+
+struct SearchLimit : std::runtime_error
+{
+    SearchLimit() : std::runtime_error("switch search limit reached") {}
+};
+
+class Search
+{
+public:
+    Search(ResourceInstance& inst, Journal& journal, GraphEvaluator& graph,
+           LayoutBuilder& builder);
+
+    // Fill every hole a move can decide, recursing through the choices. False
+    // means no branch of some decision fits and error() holds the last failure;
+    // a throw is a failure outside any decision, or the budget.
+    bool run();
+
+    const std::string& error() const { return lastError; }
+
+private:
+    void collectChoices(NodeId node, std::vector<Choice>& choices) const;
+    void execute(const Move& move);
+
+    ResourceInstance& inst;
+    Journal& journal;
+    GraphEvaluator& graph;
+    LayoutBuilder& builder;
+    std::size_t moves = 0;
+    std::string lastError;
+};
+
+Search::Search(ResourceInstance& inst, Journal& journal, GraphEvaluator& graph,
+               LayoutBuilder& builder)
+    : inst(inst), journal(journal), graph(graph), builder(builder)
+{}
+
+bool Search::run()
+{
+    for(;;)
+    {
+        // Settle after the previous move. A contradiction aborts this branch; a
+        // stalled value does not disprove it, though for control flow it ends
+        // the attempt the same way. The difference is what the final message
+        // claims.
+        graph.apply(journal.takePendingEquations());
+
+        std::vector<Choice> choices;
+        collectChoices(inst.root, choices);
+
+        const Choice* forced = nullptr;
+        const Choice* branching = nullptr;
+        for(const Choice& choice : choices)
+        {
+            if(choice.alternatives.empty())
+                continue;
+            if(choice.alternatives.size() == 1)
+            {
+                if(!forced)
+                    forced = &choice;
+            }
+            else if(!branching)
+                branching = &choice;
+        }
+
+        if(forced)
+        {
+            // Forced by the current facts, and the set is complete: no choice
+            // frame. Its failure propagates to the enclosing decision.
+            if(++moves > maxSearchMoves)
+                throw SearchLimit();
+            execute(forced->alternatives.front());
+            continue;
+        }
+
+        if(!branching)
+            return true;   // no moves left: the layout is complete
+
+        for(const Move& move : branching->alternatives)
+        {
+            if(++moves > maxSearchMoves)
+                throw SearchLimit();
+
+            journal.checkpoint();
+            try
+            {
+                execute(move);
+                if(run())
+                    return true;
+            }
+            catch(const EvalError& e)
+            {
+                lastError = e.what();
+            }
+            journal.rollback();
+        }
+        return false;
+    }
+}
+
+void Search::collectChoices(NodeId node, std::vector<Choice>& choices) const
+{
+    const Node& current = inst.nodes[node];
+    if(const auto *hole = std::get_if<SwitchHoleData>(&current.payload))
+    {
+        const auto& field = std::get<SwitchField>(inst.field(hole->sw));
+
+        Choice choice;
+        choice.alternatives.reserve(field.cases.size());
+        for(std::uint32_t i = 0; i < field.cases.size(); ++i)
+            choice.alternatives.push_back(Move{SwitchMove{node, i}});
+        choices.push_back(std::move(choice));
+        return;
+    }
+
+    for(std::uint32_t i = 0; i < current.children.count; ++i)
+        collectChoices(inst.child(node, i), choices);
+}
+
+void Search::execute(const Move& move)
+{
+    const SwitchMove& sw = std::get<SwitchMove>(move.payload);
+
+    // Instantiating the case allocates nodes, which may reallocate the arena:
+    // copy everything taken from the hole first. The field lives in the
+    // program, which a move never mutates.
+    const Node& hole = inst.nodes[sw.hole];
+    NodeId parent = hole.parent;
+    SymId start = hole.start;
+    SymId end = hole.end;
+    FieldId fieldId = std::get<SwitchHoleData>(hole.payload).sw;
+    const SwitchField& field = std::get<SwitchField>(inst.field(fieldId));
+
+    NodeId replacement =
+        builder.instantiateSwitchCase(field, sw.caseIndex, start, end);
+    replaceChild(inst, journal, parent, sw.hole, replacement);
+}
+
 } // namespace
 
 DecodeResult decodeResource(Program& program, const TypeDefinition& type,
@@ -450,8 +651,16 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         BitReader reader(data);
         BlobBitSource bits(reader);
         GraphEvaluator graph(inst, bits, journal);
-        graph.apply(journal.takePendingEquations());
         LayoutDecoder decoder(program, inst, graph, data, reader);
+
+        Search search(inst, journal, graph, builder);
+        if(!search.run())
+        {
+            result.error = search.error().empty()
+                               ? "no switch branch fits the resource"
+                               : search.error();
+            return result;
+        }
 
         if(!decoder.decode(type, compound))
         {

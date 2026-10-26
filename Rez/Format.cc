@@ -387,6 +387,82 @@ const DataItem& nextItem(const DataCompound& compound, std::size_t& pos,
     return compound.tokens[pos++].item;
 }
 
+DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
+                      const DataCompound& compound, DocArena& arena);
+
+// A selected switch case: the tag from the data item, the body formatted
+// against the case's field list.
+DocId formatCaseItem(const Program& program, const SwitchField& field,
+                     const DataItem& item, DocArena& arena)
+{
+    if(item.kind != DataItemKind::Case)
+        throw std::logic_error("expected a switch case");
+
+    const SwitchCase* selected = nullptr;
+    for(const SwitchCase& c : field.cases)
+        if(c.name == item.tag)
+        {
+            selected = &c;
+            break;
+        }
+    if(!selected)
+        throw std::logic_error("switch case is not declared by the type");
+
+    DocId body = formatFieldList(program, selected->fields,
+                                 program.data[item.caseBody], arena);
+    return concat(arena,
+                  {text(arena, item.tag), text(arena, " "), body});
+}
+
+DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
+                      const DataCompound& compound, DocArena& arena)
+{
+    std::size_t pos = 0;
+    std::vector<DocId> items;
+
+    for(std::uint32_t i = 0; i < fields.count; ++i)
+    {
+        FieldId fieldId = program.fieldAt(fields, i);
+        const Field& field = program.field(fieldId);
+        if(auto simple = std::get_if<SimpleField>(&field))
+        {
+            if(simple->value.valid())
+                continue;
+            const DataItem& item = nextItem(
+                compound, pos, "typed resource is missing a value");
+
+            Scope scope;
+            scope.field = fieldId;
+            items.push_back(
+                formatSimpleItem(program, *simple, scope, item, arena));
+        }
+        else if(std::holds_alternative<LabelField>(field)
+             || std::holds_alternative<FillField>(field))
+        {
+            continue;
+        }
+        else if(auto sw = std::get_if<SwitchField>(&field))
+        {
+            const DataItem& item = nextItem(
+                compound, pos, "typed resource is missing a switch case");
+            items.push_back(formatCaseItem(program, *sw, item, arena));
+        }
+        else
+        {
+            throw std::logic_error(
+                "typed resource contains an unsupported field");
+        }
+    }
+
+    while(pos < compound.tokens.size()
+          && compound.tokens[pos].kind != DataTokenKind::Item)
+        ++pos;
+    if(pos != compound.tokens.size())
+        throw std::logic_error("typed resource has unused values");
+
+    return bracedList(arena, items);
+}
+
 } // namespace
 
 DocId empty(DocArena& arena)
@@ -625,47 +701,12 @@ std::string formatTypedResource(const Program& program,
                                 const RenderOptions& options)
 {
     DocArena arena;
-    const DataCompound& compound = program.data[body];
-    std::size_t pos = 0;
-    std::vector<DocId> items;
-
-    for(std::uint32_t i = 0; i < type.fields.count; ++i)
-    {
-        FieldId fieldId = program.fieldAt(type.fields, i);
-        const Field& field = program.field(fieldId);
-        if(auto simple = std::get_if<SimpleField>(&field))
-        {
-            if(simple->value.valid())
-                continue;
-            const DataItem& item = nextItem(
-                compound, pos, "typed resource is missing a value");
-
-            Scope scope;
-            scope.field = fieldId;
-            items.push_back(
-                formatSimpleItem(program, *simple, scope, item, arena));
-        }
-        else if(std::holds_alternative<LabelField>(field)
-             || std::holds_alternative<FillField>(field))
-        {
-            continue;
-        }
-        else
-        {
-            throw std::logic_error(
-                "typed resource contains an unsupported field");
-        }
-    }
-
-    while(pos < compound.tokens.size()
-          && compound.tokens[pos].kind != DataTokenKind::Item)
-        ++pos;
-    if(pos != compound.tokens.size())
-        throw std::logic_error("typed resource has unused values");
+    DocId fields = formatFieldList(program, type.fields, program.data[body],
+                                   arena);
 
     DocId statement = concat(arena, {
         text(arena, resourceSpec(resource, "resource")),
-        bracedList(arena, items),
+        fields,
         text(arena, ";")
     });
     return render(arena, statement, options);

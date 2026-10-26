@@ -5,6 +5,7 @@
  * align, constants, and labels.
  * VARI exercises an undeclared pstring and CSTR/VARC exercise cstrings, whose
  * sizes come from their prefix and terminator respectively.
+ * SWCH selects a branch by the key constant declared inside each case.
  * ARRY deliberately falls outside the Step 3 subset.
  */
 
@@ -36,6 +37,17 @@ type 'VARC' {
 type 'TAIL' {
     integer;
     string;
+};
+
+type 'SWCH' {
+    switch {
+        case one:
+            integer = 1;
+            integer;
+        case two:
+            integer = 2;
+            longint;
+    };
 };
 
 type 'ARRY' {

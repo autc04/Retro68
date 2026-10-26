@@ -4,6 +4,7 @@
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace
@@ -91,7 +92,43 @@ NodeId LayoutBuilder::build(const TypeDefinition& type)
     inst.rootSize = inst.nodes[root].size;
 
     lowerExpressions(inst, journal, pending);
+    pending.clear();
     return root;
+}
+
+NodeId LayoutBuilder::instantiateSwitchCase(const SwitchField& field,
+                                            std::uint32_t caseIndex,
+                                            SymId start, SymId end)
+{
+    if(caseIndex >= field.cases.size())
+        fail("switch case index out of range", field.loc);
+
+    const SwitchCase& c = field.cases[caseIndex];
+
+    // The case body is ordinary instantiation, so its expressions lower here,
+    // not in build(). Restore the pending list on every exit: a failed move is
+    // rolled back, and stale targets would point at truncated symbol slots.
+    std::size_t saved = pending.size();
+    NodeId id = noNode;
+    try
+    {
+        id = instantiateFields(c.fields, false, start, end, c.loc);
+        lowerExpressions(inst, journal, pending);
+    }
+    catch(...)
+    {
+        pending.resize(saved);
+        throw;
+    }
+    pending.resize(saved);
+
+    Node node = inst.nodes[id];
+    if(auto *seq = std::get_if<SequenceData>(&node.payload))
+    {
+        seq->caseIndex = caseIndex;
+        journal.setNode(id, std::move(node));
+    }
+    return id;
 }
 
 // ---------------------------------------------------------------------------
@@ -475,4 +512,26 @@ ScopeId LayoutBuilder::makeScope(FieldId field, yy::location loc)
 yy::location LayoutBuilder::fieldLoc(FieldId field) const
 {
     return std::visit([](const auto& f) { return f.loc; }, inst.field(field));
+}
+
+void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
+                  NodeId hole, NodeId replacement)
+{
+    Node parentNode = inst.nodes[parent];
+    std::vector<NodeId> children;
+    children.reserve(parentNode.children.count);
+    for(std::uint32_t i = 0; i < parentNode.children.count; ++i)
+        children.push_back(inst.child(parent, i));
+
+    auto it = std::find(children.begin(), children.end(), hole);
+    if(it == children.end())
+        fail("hole is not a child of its parent", inst.nodes[hole].loc);
+    *it = replacement;
+
+    parentNode.children = journal.addChildIds(children);
+    journal.setNode(parent, std::move(parentNode));
+
+    Node replaced = inst.nodes[replacement];
+    replaced.parent = parent;
+    journal.setNode(replacement, std::move(replaced));
 }

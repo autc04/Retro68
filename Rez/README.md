@@ -114,7 +114,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 `Sequence`, `IntField`, `StringField`, `Label`, `Fill`, `Align`, `ArrayElementsHole`, `SwitchHole` — `Rez/Core/Model.h`.
 
-`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes. The two hole payloads are DeRez-only; each stores a `FieldId` and nothing else, and a hole's size symbol has no equation until the hole is replaced.
+`Sequence` is the only grouping kind. `point`/`rect` values, array elements, and the selected switch case all instantiate as sequences; there are no `Compound`, `Array`, or `Switch` layout nodes. A sequence that is a selected switch case records its `caseIndex`, so the decoder can name the branch. The two hole payloads are DeRez-only; each stores a `FieldId` and nothing else, and a hole's size symbol has no equation until the hole is replaced.
 
 ### Algorithms
 
@@ -123,6 +123,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 | `LayoutBuilder` | Schema → layout; nodes, symbols, scopes, boundary assignment, lowering | `Rez/Core/LayoutBuilder.{h,cc}` |
 | `DataCompoundLayoutBuilder` | Rez hooks: values, arrays, switches, counts | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
 | `Journal` | Undo log for every `ResourceInstance` mutation; internal checkpoint stack; `checkpoint()`/`rollback()`; collects equations that need re-evaluation and runtime dependencies | `Rez/Core/Journal.{h,cc}` |
+| Move search | DeRez driver search: collects switch-case alternatives, applies safe moves first, checkpoints and rolls back failed branches, then decodes | `Rez/Core/Decompile.cc` |
 | `Cursor` | Walks `DataToken` lists, handles element grouping | `Rez/Core/DataCompoundLayoutBuilder.{h,cc}` |
 | `GraphEvaluator` | Equation worklist (`apply`), per-kind `tryEvaluate` overloads over operand-value spans, positions/sizes, string preparation; `CPeek` via `BitSource`, recording the sym that blocked a read | `Rez/Core/GraphEval.cc` |
 | `Materializer` | Checks limits and array counts, emits bits, verifies the written size | `Rez/Core/Compile.cc` |
@@ -135,7 +136,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
-3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Rez's `DataCompoundLayoutBuilder` supplies values, array elements and switch cases; DeRez's plain `LayoutBuilder` leaves arrays and switches as holes. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez will.
+3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Rez's `DataCompoundLayoutBuilder` supplies values, array elements and switch cases; DeRez's plain `LayoutBuilder` leaves arrays and switches as holes. DeRez then fills switch holes by a journaled search over the case alternatives before decoding. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez does.
 4. The driver calls `GraphEvaluator::apply(journal.takePendingEquations())` to propagate values to a fixpoint; `Materializer` then reads `rootSize`, checks array counts and the 16 MB limit, and emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 

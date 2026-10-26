@@ -73,6 +73,7 @@ Status values:
 | Current plan Step 23: cstring decoding | Done | Declared width strips trailing NULs; undeclared scans to the first NUL |
 | Current plan Step 24: division inversion | Done | The dividend follows from an exact product; the divisor never does |
 | Current plan Step 25: `--force-byte-alignment` | Done | Defer right-anchoring through the implicit trailing align |
+| Current plan Step 26: switch moves and the search loop | Done | All cases tried; the key constant picks the branch |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2485,6 +2486,60 @@ absorbs the rest of its byte), plus an end-to-end `TAIL` resource in
 `DeRezStep3` that falls back to `data` by default and decodes under the flag.
 12/12 ctest entries pass.
 
+### 2026-10-26: switch moves, and the first search loop
+
+DeRez now fills switch holes by search. `decodeResource` builds, then loops:
+settle, collect the alternatives of every decision, apply one, settle again,
+and recurse; a contradiction rolls the branch back and the next alternative is
+tried. A decision with one alternative (and a complete enumeration) is safe and
+uses no choice frame, so a failure below it fails the enclosing decision. The
+budget is `maxSearchMoves = 4096`, which bounds finite but exponential layouts.
+
+No key field is read. The corpus convention is that each branch declares its
+key as a constant-valued field (`key bitstring[7] = 1;`), so a wrong branch
+contradicts `CFieldValue` against the stored bits during the settle that
+follows the move and is rolled back. A same-size pair of branches therefore
+still selects correctly, which is how `decodeSwitchPicksTheBranchWhoseKey
+Matches` is written. `AttrKey` stays unused.
+
+Two rollback bugs surfaced by making failures routine:
+
+- `GraphEvaluator::apply` left its remaining worklist behind when an evaluation
+  threw, so the next settle could evaluate equation ids that rollback had
+  truncated. It now clears the worklist and rethrows.
+- `Journal::rollback` called `pending.resize(target.pending)`, which could grow
+  the list with invalid ids because `takePendingEquations()` moves it out. It
+  now truncates only, and the loop establishes the necessary invariant: settle
+  before checkpointing, so nothing is pending at a checkpoint.
+
+Both are pinned by `GraphSuite/applyDropsQueuedWorkAfterAFailure` and
+`JournalSuite/rollbackDoesNotResurrectTakenPendingWork`.
+
+Shape:
+
+- `LayoutBuilder::instantiateSwitchCase` instantiates a case body on the hole's
+  boundaries, lowers its expressions, and restores the pending list on every
+  exit so a rolled-back move leaves no stale targets.
+- `replaceChild` (free function next to the builder) rewrites the parent's
+  journaled child run. The replaced hole node and its size equation stay
+  behind, unreferenced and consistent.
+- `SequenceData::caseIndex` records the selected branch; it is the one piece of
+  instance state the decoder needs and it composes with nesting.
+- `LayoutDecoder::decodeSwitch` decodes the case's fields against the case node
+  and emits a `DataItemKind::Case` (tag plus body). `formatTypedResource` now
+  walks field lists recursively and renders a case as `tag { ... }`, matching
+  the parser's resource syntax.
+- `executeMove` copies the hole's boundaries and field id *before*
+  instantiating, because node allocation reallocates the arena.
+
+Coverage: `DecompileSuite/decodeSwitchPicksTheBranchWhoseKeyMatches`
+(same-size branches, first candidate must be rolled back),
+`decodeSwitchUsesTheBranchThatFits` (size disambiguates), `decodeNestedSwitch`,
+`decodeEmptySwitchCase`, and `rejectsSwitchWithoutAFittingBranch`. The two
+rollback fixes are pinned by `GraphSuite/applyDropsQueuedWorkAfterAFailure` and
+`JournalSuite/rollbackDoesNotResurrectTakenPendingWork`. `DeRezStep3` gained an
+`SWCH` resource that decodes and round-trips. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2763,3 +2818,16 @@ At the end of Step 25:
 - Unclaimed bytes under the flag contradict the last field's size instead of
   being accepted, and a schema ending mid-byte is rejected rather than
   zero-padded.
+
+At the end of Step 26:
+
+- `ctest` passes 12/12.
+- A switch decodes by trying its cases; the branch whose key constant matches
+  the stored bits is the one that survives the settle.
+- A wrong first candidate is rolled back and the next is tried; nested switches
+  and empty case bodies work.
+- A switch with no fitting branch falls back to `data`.
+- The selected branch is recorded on the layout node and printed as
+  `tag { ... }`, and the result recompiles byte-identically.
+- `GraphEvaluator::apply` and `Journal::rollback` are safe to use with repeated
+  failure/rollback cycles; both are covered by regression tests.

@@ -151,11 +151,22 @@ void GraphEvaluator::apply(std::span<const EquationId> pending)
     for(EquationId id : pending)
         worklist.push_back(id);
 
-    while(!worklist.empty())
+    // A failed evaluation aborts the current branch. Its caller may roll back
+    // the equations that are still queued, so never evaluate a stale id: drop
+    // the rest of the work before propagating.
+    try
     {
-        EquationId id = worklist.back();
-        worklist.pop_back();
-        evaluateEquation(id);
+        while(!worklist.empty())
+        {
+            EquationId id = worklist.back();
+            worklist.pop_back();
+            evaluateEquation(id);
+        }
+    }
+    catch(...)
+    {
+        worklist.clear();
+        throw;
     }
 }
 

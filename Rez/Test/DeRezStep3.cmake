@@ -82,6 +82,10 @@ expect_contains("${generated}" "resource 'VARC'")
 expect_missing("${generated}" "data 'CSTR'")
 expect_missing("${generated}" "data 'VARC'")
 
+# A switch case is selected by the key constant inside each branch.
+expect_contains("${generated}" "resource 'SWCH' (7) {two {42}};")
+expect_missing("${generated}" "data 'SWCH'")
+
 # Arrays are still outside the subset and fall back to data.
 expect_contains("${generated}" "data 'ARRY'")
 expect_missing("${generated}" "resource 'ARRY'")

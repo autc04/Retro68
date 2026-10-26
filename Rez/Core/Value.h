@@ -38,6 +38,9 @@ inline constexpr ScopeId noScope{};
 inline constexpr EquationId noEquation{};
 inline constexpr IncidenceId noIncidence{};
 
+// A switch case that has not been selected.
+inline constexpr std::uint32_t noCase = 0xFFFFFFFFu;
+
 // An integer (32-bit, as in Rez) or a byte string.
 using Value = std::variant<std::int32_t, std::string>;
 
