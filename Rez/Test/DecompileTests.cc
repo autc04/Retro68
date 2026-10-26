@@ -291,6 +291,38 @@ BOOST_AUTO_TEST_CASE(typedResourceOutput)
     BOOST_CHECK_EQUAL(text, "resource 'TYP ' (1) {one, $AB};\n");
 }
 
+BOOST_AUTO_TEST_CASE(typedStringOutput)
+{
+    RezWorld world;
+    parse(world, "type 'STR ' { string[3]; };");
+
+    std::string data("abc", 3);
+    const TypeDefinition& type = typeDefinition(world, "STR ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("STR "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'STR ' (1) {\"abc\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(typedHexStringOutput)
+{
+    RezWorld world;
+    parse(world, "type 'HSTR' { hex string[4]; };");
+
+    std::string data("\x00\x11\x22\x33", 4);
+    const TypeDefinition& type = typeDefinition(world, "HSTR");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("HSTR"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'HSTR' (1) {$\"0011 2233\"};\n");
+}
+
 BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
 {
     RezWorld world;

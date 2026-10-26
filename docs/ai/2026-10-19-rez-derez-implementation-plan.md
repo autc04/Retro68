@@ -67,6 +67,7 @@ Status values:
 | Current plan Step 17: Add/Sub and unary inversion | Done | Length fields can determine later labels and sizes |
 | Current plan Step 18: multiplication inversion | Done | Exact products; derivation only, no-overflow assumption |
 | Current plan Step 19: string prefixes and warnings | Done | Logical prefix, cstring terminators, Apple-style warnings |
+| Current plan Step 20: string fields in typed DeRez output | Done | String/hex literals; unblocks all string decoding |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2323,6 +2324,17 @@ does so for severity >= error. New fixtures `S001`-`S014` in
 `TypeSystemRegressions` cover the byte table and the warning texts. 12/12 ctest
 entries pass.
 
+### 2026-10-25: string fields in typed DeRez output
+
+`Format.cc::formatSimpleItem` had no string branch: any `StringLit` for a
+non-char field threw "expected an integer value", so even a plain string that
+decoded successfully forced the `data` fallback. It now formats
+`string`/`pstring`/`wstring`/`cstring` values as string literals (or `$"..."`
+when `AttrHex` is set), reusing the existing escaping. This is the precondition
+for all string decoding; it changed no bytes. `DecompileSuite/typedStringOutput`
+and `typedHexStringOutput` cover plain and hex strings. 12/12 ctest entries
+pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2547,3 +2559,9 @@ At the end of Step 19:
 - A cstring terminator is written only when the content leaves room for it.
 - Truncation and a missing cstring terminator produce Apple-style warnings, and
   warnings do not fail the compile or suppress the output.
+
+At the end of Step 20:
+
+- `ctest` passes 12/12.
+- A decoded plain or hex string is printed as a `resource` statement instead of
+  falling back to `data`.

@@ -329,6 +329,18 @@ DocId formatSimpleItem(const Program& program, const SimpleField& field,
         return text(arena, formatStringLiteral(e.text));
     }
 
+    if(isStringType(field.type))
+    {
+        if(item.kind != DataItemKind::Expr)
+            throw std::logic_error("expected a string value");
+        const Expr& e = program.exprs[item.expr];
+        if(e.kind != ExprKind::StringLit)
+            throw std::logic_error("expected a string literal");
+        if(field.attrs & AttrHex)
+            return text(arena, formatHexLine(e.text, 0, e.text.size()));
+        return text(arena, formatStringLiteral(e.text));
+    }
+
     if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
     {
         if(item.kind != DataItemKind::Compound)
