@@ -201,6 +201,28 @@ struct FixedBits : BitSource
     std::int32_t value;
 };
 
+// A bit source over a byte buffer, for equations that scan content.
+struct BufferBits : BitSource
+{
+    explicit BufferBits(std::string data) : data(std::move(data)) {}
+
+    std::int32_t readBits(std::int64_t pos, std::int32_t width,
+                          const yy::location&) override
+    {
+        std::uint64_t value = 0;
+        for(std::int32_t i = 0; i < width; ++i)
+        {
+            std::uint64_t bit = static_cast<std::uint64_t>(pos + i);
+            std::uint8_t byte =
+                static_cast<std::uint8_t>(data[static_cast<std::size_t>(bit / 8)]);
+            value = (value << 1) | ((byte >> (7 - bit % 8)) & 1);
+        }
+        return static_cast<std::int32_t>(value);
+    }
+
+    std::string data;
+};
+
 static void parseType(RezWorld& world, const std::string& source)
 {
     RezLexer lexer(world, "test", source);
@@ -664,6 +686,35 @@ BOOST_AUTO_TEST_CASE(prefixedStringSizeReadsThePrefix)
 
     BOOST_CHECK_EQUAL(graph.forceInt(pstring), 32);   // 1 prefix + 3 bytes
     BOOST_CHECK_EQUAL(graph.forceInt(wstring), 40);   // 2 prefix + 3 bytes
+}
+
+BOOST_AUTO_TEST_CASE(scannedStringSizeStopsAtTheTerminator)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    BufferBits bits(std::string("ab\0cd", 5));
+    GraphEvaluator graph(inst, bits, journal);
+
+    SymId start = constantSym(journal, 0);
+    SymId size = compSym(journal, CScannedStringSize{40}, {start});
+
+    graph.apply(journal.takePendingEquations());
+
+    // The field ends right after the first NUL: "ab" plus the terminator.
+    BOOST_CHECK_EQUAL(graph.forceInt(size), 24);
+}
+
+BOOST_AUTO_TEST_CASE(scannedStringSizeNeedsATerminator)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    BufferBits bits(std::string("abc", 3));
+    GraphEvaluator graph(inst, bits, journal);
+
+    SymId start = constantSym(journal, 0);
+    compSym(journal, CScannedStringSize{24}, {start});
+
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
 }
 
 BOOST_AUTO_TEST_CASE(peekDependsOnTheSymThatBlockedIt)

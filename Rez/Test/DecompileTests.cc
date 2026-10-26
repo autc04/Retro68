@@ -262,18 +262,88 @@ BOOST_AUTO_TEST_CASE(rejectsLengthBeyondTheResourceEnd)
     BOOST_CHECK(!result.ok);
 }
 
-BOOST_AUTO_TEST_CASE(rejectsCStringField)
+BOOST_AUTO_TEST_CASE(decodeCString)
 {
-    // cstring decoding (the scan) arrives in a later step.
     RezWorld world;
-    parse(world, "type 'VARC' { cstring; };");
+    parse(world, "type 'CSTR' { cstring[5]; };");
 
-    std::string data("hi\0", 3);
+    // A declared width is the content area; trailing NULs are padding.
+    std::string data("abc\0\0", 5);
+    const TypeDefinition& type = typeDefinition(world, "CSTR");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("CSTR"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CSTR' (1) {\"abc\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeCStringKeepsEmbeddedNul)
+{
+    RezWorld world;
+    parse(world, "type 'CSTR' { cstring[5]; };");
+
+    // Only trailing NULs are padding; an embedded one is content, as in
+    // Apple's DeRez (`61 00 62 00 00` renders as "a\0x00b").
+    std::string data("a\0b\0\0", 5);
+    const TypeDefinition& type = typeDefinition(world, "CSTR");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("CSTR"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CSTR' (1) {\"a\\0x00b\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeCStringWithoutRoomForTerminator)
+{
+    RezWorld world;
+    parse(world, "type 'CSTR' { cstring[2]; };");
+
+    // The content fills the declared width exactly, so there is no terminator.
+    std::string data("ab", 2);
+    const TypeDefinition& type = typeDefinition(world, "CSTR");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("CSTR"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CSTR' (1) {\"ab\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeUndeclaredCString)
+{
+    RezWorld world;
+    parse(world, "type 'CSTR' { cstring; };");
+
+    // Without a declared width the field ends after its terminator.
+    std::string data("ab\0", 3);
+    const TypeDefinition& type = typeDefinition(world, "CSTR");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("CSTR"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CSTR' (1) {\"ab\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(rejectsUndeclaredCStringWithoutTerminator)
+{
+    // Apple falls back to data when a follow-up field rules out treating the
+    // last byte as a terminator.
+    RezWorld world;
+    parse(world, "type 'CSTR' { cstring; integer; };");
+
+    std::string data("abc\x12\x34", 5);
     DecodeResult result = decodeResource(
-        world.getProgram(), typeDefinition(world, "VARC"), data);
+        world.getProgram(), typeDefinition(world, "CSTR"), data);
 
     BOOST_CHECK(!result.ok);
-    BOOST_CHECK(result.error.find("string") != std::string::npos);
+    BOOST_CHECK(result.error.find("terminator") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(decodePString)

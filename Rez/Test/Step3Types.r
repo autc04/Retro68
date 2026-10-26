@@ -3,7 +3,8 @@
  *
  * FIXD exercises scalars, named values, display attributes, point, fill,
  * align, constants, and labels.
- * VARI exercises an undeclared pstring, whose size comes from its prefix.
+ * VARI exercises an undeclared pstring and CSTR/VARC exercise cstrings, whose
+ * sizes come from their prefix and terminator respectively.
  * ARRY deliberately falls outside the Step 3 subset.
  */
 
@@ -22,6 +23,14 @@ type 'FIXD' {
 
 type 'VARI' {
     pstring;
+};
+
+type 'CSTR' {
+    cstring[6];
+};
+
+type 'VARC' {
+    cstring;
 };
 
 type 'ARRY' {

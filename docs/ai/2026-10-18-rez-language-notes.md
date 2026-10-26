@@ -324,6 +324,21 @@ Apple's DeRez clamps a `pstring`/`wstring` value to `min(prefix, declared)` and
 reports bytes beyond the declared area as trailing data (probed with a prefix
 larger than the declared width).
 
+DeRez cstring decoding (probed 2026-10-26):
+
+- A **declared width is the whole content area**. DeRez reads all n bytes and
+  strips *trailing* NULs; embedded NULs are content and print as `\0x00`.
+  `cstring[5]` over `61 00 62 00 00` prints `"a\0x00b"`, over `61 00 00 00 00`
+  prints `"a"`, over five NULs prints `""`.
+- Without a declared width the field **ends at its first NUL**. `cstring;` over
+  `61 62 00` prints `"ab"`. With a following field, `cstring; integer;` over
+  `61 62 00 34 12` prints `"ab", 13330`.
+- Without a declared width and **without any NUL**, a following field makes
+  Apple fall back to `data` (`cstring; integer;` over `61 62 63 34 12`). As the
+  last field Apple prints `"abcd"` for five bytes (`61 62 63 64 65`), i.e. it
+  drops the final byte; we treat a missing terminator as an error and fall back
+  to `data` instead.
+
 Strings and escapes (Appendix E):
 
 - Adjacent strings concatenate when separated only by whitespace (newlines and

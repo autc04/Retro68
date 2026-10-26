@@ -248,6 +248,24 @@ struct CPrefixedStringSize
     SimpleType type;
 };
 
+// The size of an undeclared cstring from its terminator: the bytes from the
+// field's start are scanned for the first NUL.
+//
+// operands: [out, start]
+// out == 8 * (index of the first NUL byte - start / 8 + 1)
+//
+// `limitBits` bounds the scan: the end of the resource. The field's own end is
+// not usable, since finding it is what this equation is for. A later field's
+// NUL cannot be mistaken for the terminator earlier than the terminator itself,
+// and the structural equations reject a size that does not fit the layout.
+//
+// Throws when the start is not byte-aligned or no NUL precedes the limit.
+// DeRez only: Rez knows the content and sizes the field from it.
+struct CScannedStringSize
+{
+    std::int32_t limitBits;
+};
+
 // The size of a string from its declared length.
 //
 // operands: [out, declared]
@@ -278,8 +296,8 @@ struct CFieldValue
 
 using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
-                                  CPrefixedStringSize, CDeclaredStringSize,
-                                  CFieldValue>;
+                                  CPrefixedStringSize, CScannedStringSize,
+                                  CDeclaredStringSize, CFieldValue>;
 
 // A relation over syms. operands[0] is the conventional output; nothing in the
 // data structure enforces that, and a future equation may be solved for any

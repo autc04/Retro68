@@ -441,6 +441,35 @@ void GraphEvaluator::tryEvaluate(const CPrefixedStringSize& data,
     out[0] = Value{int32Value(totalBits, loc)};
 }
 
+void GraphEvaluator::tryEvaluate(const CScannedStringSize& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    // operands: [out, start]
+    if(!in[1])
+        return;
+
+    std::int32_t start = toInt(*in[1], loc);
+    if(start < 0 || start % 8 != 0)
+        fail("string field is not byte-aligned", loc);
+    if(data.limitBits < start)
+        fail("cstring starts past the end of the resource", loc);
+
+    // The value is the bytes up to and including the first NUL. Anything after
+    // it belongs to a later field, so the structural equations reject a size
+    // that does not leave the rest of the layout intact.
+    for(std::int32_t pos = start; pos < data.limitBits; pos += 8)
+    {
+        if(bits.readBits(pos, 8, loc) == 0)
+        {
+            out[0] = Value{int32Value(pos + 8 - start, loc)};
+            return;
+        }
+    }
+    fail("cstring has no terminator", loc);
+}
+
 void GraphEvaluator::tryEvaluate(const CDeclaredStringSize& data,
                                  std::span<const Value* const> in,
                                  std::span<std::optional<Value>> out,

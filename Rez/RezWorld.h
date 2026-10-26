@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,8 +46,16 @@ class RezWorld
     };
     std::vector<FunctionCall> functionCalls;
 
+    // Locations point at their filename rather than owning it. Intern the
+    // names here so they outlive the lexer that produced them: stored
+    // locations (AST nodes, diagnostics) outlive it. Set nodes are stable, so
+    // interning once per token is cheap and the set does not grow.
+    std::set<std::string> filenames;
+
 public:
     RezWorld();
+
+    const std::string* internFilename(const std::string& name);
 
     // --- expressions ---
     ExprId addExpr(Expr e) { return program.exprs.add(std::move(e)); }

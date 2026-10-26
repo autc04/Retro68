@@ -333,6 +333,31 @@ bool LayoutDecoder::decodeSimple(const SimpleField& field, NodeId node,
             return true;
         }
 
+        if(field.type == SimpleType::CString)
+        {
+            // The field is the whole area. A declared width is the content
+            // area, so the value is the bytes up to the last non-NUL; an
+            // undeclared field was sized by its terminator, so this removes
+            // exactly the terminator. Embedded NULs are content, as in Apple's
+            // DeRez.
+            std::uint64_t bits = graph.sizeOf(node);
+            if(bits % 8 != 0)
+                return fail("string field is not byte-aligned", field.loc);
+
+            std::uint64_t position = graph.startOf(node);
+            std::string text;
+            text.reserve(static_cast<std::size_t>(bits / 8));
+            for(std::uint64_t i = 0; i < bits / 8; ++i)
+                text.push_back(static_cast<char>(
+                    readBitsAt(position + i * 8, 8, field.loc) & 0xFF));
+
+            while(!text.empty() && text.back() == '\0')
+                text.pop_back();
+            addValueItem(compound, addString(std::move(text), field.loc),
+                         field.loc);
+            return true;
+        }
+
         return fail("string type is not supported by the layout decoder",
                     field.loc);
     }

@@ -76,6 +76,12 @@ expect_contains("${generated}" "resource 'VARI'")
 expect_contains("${generated}" "\"hi\"")
 expect_missing("${generated}" "data 'VARI'")
 
+# cstrings are sized from their declared width or from their terminator.
+expect_contains("${generated}" "resource 'CSTR'")
+expect_contains("${generated}" "resource 'VARC'")
+expect_missing("${generated}" "data 'CSTR'")
+expect_missing("${generated}" "data 'VARC'")
+
 # Arrays are still outside the subset and fall back to data.
 expect_contains("${generated}" "data 'ARRY'")
 expect_missing("${generated}" "resource 'ARRY'")

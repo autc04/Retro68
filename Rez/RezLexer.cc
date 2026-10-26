@@ -110,7 +110,8 @@ RezLexer::RezLexer(RezWorld& world, std::string filename, Mode mode)
 
 RezLexer::RezLexer(RezWorld& world, std::string filename, const std::string &data,
                    Mode mode)
-    : world(world), curFile(filename), lastLocation(&curFile)
+    : world(world), curFile(world.internFilename(filename)),
+      lastLocation(curFile)
 {
     pImpl.reset(new Priv(preFilter(data), filename));
 
@@ -183,8 +184,8 @@ RezLexer::WaveToken RezLexer::nextWave()
     }
     catch(const preprocess_exception& e)
     {
-        curFile = e.file_name();
-        auto yypos = yy::position(&curFile, e.line_no(), e.column_no());
+        curFile = world.internFilename(e.file_name());
+        auto yypos = yy::position(curFile, e.line_no(), e.column_no());
         yy::location loc(yypos);
         lastLocation = loc;
 

@@ -13,6 +13,11 @@ RezWorld::RezWorld()
 {
 }
 
+const std::string* RezWorld::internFilename(const std::string& name)
+{
+    return &*filenames.insert(name).first;
+}
+
 // ---------------------------------------------------------------------------
 // Expressions
 // ---------------------------------------------------------------------------

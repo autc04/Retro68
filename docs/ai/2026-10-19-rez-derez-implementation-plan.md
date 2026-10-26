@@ -70,6 +70,7 @@ Status values:
 | Current plan Step 20: string fields in typed DeRez output | Done | String/hex literals; unblocks all string decoding |
 | Current plan Step 21: declared-width pstring/wstring decoding | Done | Prefix read and clamp; no new equation needed |
 | Current plan Step 22: prefix-derived pstring/wstring sizes | Done | Undeclared pstrings/wstrings decode in DeRez |
+| Current plan Step 23: cstring decoding | Done | Declared width strips trailing NULs; undeclared scans to the first NUL |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2376,6 +2377,51 @@ resource (`{"hi"}`) instead of `data`; the fixture and its expectations were
 updated. `cstring` remains the only string type without a DeRez sizing route.
 12/12 ctest entries pass.
 
+### 2026-10-26: cstring decoding, and filenames interned in the world
+
+Apple's DeRez behavior for cstrings was probed before implementing this, because
+the existing notes disagreed about embedded NULs. The rule is split by whether a
+width is declared:
+
+- **Declared** `cstring[n]`: the width is the whole content area. DeRez reads all
+  n bytes and strips *trailing* NULs only. Embedded NULs are content, so
+  `cstring[5]` over `61 00 62 00 00` prints `"a\0x00b"`, not `"a"`.
+- **Undeclared** `cstring`: the field ends at its first NUL, terminator included.
+
+Sizing follows the same split. A declared width already has a route in both
+drivers (constant, or `CDeclaredStringSize`). Undeclared is new:
+`CScannedStringSize{limitBits}` with operands `[out, start]` scans from the
+field's start for the first NUL and derives the size from it. The field's own
+end cannot be the scan bound — deriving that is the point of the equation, and
+using it makes the cycle deadlock — so the payload carries the resource end.
+That is the pragmatic bound the earlier notes anticipated. A later field's NUL
+cannot come before the cstring's own terminator, so it cannot shorten the field
+wrongly; a size that leaves the rest of the layout unfilled contradicts the
+structural equations, and no NUL at all is an error, which falls back to `data`
+(exactly what Apple does when a field follows). As the last field Apple instead
+drops the final byte and prints it as content; we fail the scan and fall back to
+`data`, which the round-trip oracle would reject anyway.
+
+Decoding reads `sizeOf(node)` and strips trailing NULs in one path for both
+routes: for an undeclared field the size ends at the terminator, so stripping
+removes exactly that; for a declared field it removes the padding and keeps
+embedded NULs.
+
+The new `cstring[2] = "ab"` test exposed a latent lifetime bug: `yy::location`
+holds a `const std::string*` to the lexer's `curFile`, so any diagnostic
+formatted after the lexer was destroyed read freed memory. The first such case
+was the missing-terminator warning during the round-trip compile. Filenames are
+now interned in `RezWorld` (`internFilename`, a `std::set` so the interning per
+token does not grow), and locations point at those stable strings.
+
+Coverage: `DecompileSuite/decodeCString` (padding), `decodeCStringKeepsEmbeddedNul`,
+`decodeCStringWithoutRoomForTerminator` (which now also covers the warning path),
+`decodeUndeclaredCString`, and `rejectsUndeclaredCStringWithoutTerminator`.
+`GraphSuite/scannedStringSizeStopsAtTheTerminator` and
+`scannedStringSizeNeedsATerminator` cover the equation; `rejectsCStringField` is
+gone. `DeRezStep3` gained `CSTR` (`cstring[6]`) and `VARC` (`cstring;`), both of
+which decode and round-trip. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2621,3 +2667,15 @@ At the end of Step 22:
   size from the prefix at the field's start.
 - `VARI` in the Step 3 fixture decodes as a typed resource.
 - `cstring` is the only remaining string type with no DeRez sizing route.
+
+At the end of Step 23:
+
+- `ctest` passes 12/12.
+- A `cstring` decodes in both forms: a declared width reads the whole content
+  area and strips trailing NULs (embedded NULs survive), and an undeclared one
+  is sized by `CScannedStringSize` from its first NUL.
+- A cstring with no terminator before the resource end falls back to `data`,
+  matching Apple when a field follows.
+- Filenames are interned in `RezWorld`, so a diagnostic formatted after the
+  lexer is gone no longer reads freed memory.
+- `CSTR` and `VARC` in the Step 3 fixture decode and round-trip.

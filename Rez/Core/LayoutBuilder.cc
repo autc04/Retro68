@@ -238,6 +238,15 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
             size = addEquationSym(journal, CPrefixedStringSize{f.type}, {start},
                                   f.loc);
         }
+        else if(resourceBits && f.type == SimpleType::CString)
+        {
+            // DeRez without a declared width: the field ends at its
+            // terminator, which the scan finds before the resource end.
+            size = addEquationSym(journal,
+                                  CScannedStringSize{
+                                      static_cast<std::int32_t>(*resourceBits)},
+                                  {start}, f.loc);
+        }
         else if(value.valid())
         {
             // Rez without a declared width: the content gives the size.

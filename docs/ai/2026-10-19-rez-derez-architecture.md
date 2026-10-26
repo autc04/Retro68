@@ -162,8 +162,11 @@ tree it decodes. Both use the same canonical output rules.
   names.
 - The full manual escape set and the missing operators (`%`, `<`, `<=`, `>`,
   `>=`, `!`, `&&`, `||`) belong to the front end when needed.
-- `cstring`, `decimal`, and `octal` are language features to add at the front
-  end when their consumers exist.
+- `decimal` and `octal` are language features to add at the front end when
+  their consumers exist.
+- Locations point at their filename rather than owning it, so filenames are
+  interned in the `RezWorld` and outlive the lexer. AST nodes and diagnostics
+  keep locations after parsing, so a lexer-owned string would dangle.
 
 ### Parser
 
@@ -454,6 +457,7 @@ using EquationData = std::variant<
     CAlignSize,          // operands: [out, start(node)] + boundaryBits
     CStringSize,         // operands: [out, value] + type (content-derived)
     CPrefixedStringSize, // operands: [out, start] + type (prefix-derived)
+    CScannedStringSize,  // operands: [out, start] + limitBits (terminator)
     CDeclaredStringSize, // operands: [out, declared] + type
     CFieldValue,         // operands: [stored, value, width] + isUnsigned
 >;
@@ -938,7 +942,7 @@ references.
 
 - Fixed ints/booleans/bitstrings: width.
 - `point`/`rect`: 2/4 times 16 bits.
-- Strings: four cases, decided at instantiation.
+- Strings: five cases, decided at instantiation.
   - **Declared width** (`CDeclaredStringSize [out, declared]`): the size is the
     declared width, capped per type, plus the type's prefix. The content is not
     an operand — the declared size does not depend on it. This is the only
@@ -948,6 +952,9 @@ references.
     `pstring`/`wstring` without a declared width): the size is the prefix read
     at the field's start, plus the prefix's own bytes. The content is not an
     operand either.
+  - **Terminator-derived** (`CScannedStringSize [out, start]`, DeRez only,
+    `cstring` without a declared width): the size is the first NUL found between
+    the field's start and the resource end, inclusive of the terminator.
   - **Content-derived** (`CStringSize [out, value]`, Rez only): the size is the
     content after the type's caps, plus the prefix.
   - **Neither**: no equation; the size comes from the structural `end =
@@ -1259,8 +1266,15 @@ cursor-based left-to-right decoder.
   width bounds the value: the logical length is `min(prefix, declared)` and
   bytes beyond the declared content area are trailing data. Without a declared
   width the prefix alone sizes the field (`CPrefixedStringSize`).
-- **`cstring`**: scan for the terminator, bounded by the enclosing sequence's
-  end. The field's size follows from the terminator.
+- **`cstring`**: a declared width is the whole content area; the value is
+  those bytes with trailing NULs stripped, and embedded NULs are content (as in
+  Apple's DeRez). Without a declared width the field ends at its first NUL
+  (`CScannedStringSize [out, start]`, DeRez only). The field's own end is not a
+  usable scan bound — finding it is what the equation is for — so the payload
+  carries the resource end. A later field's NUL cannot precede the terminator,
+  and a size that would leave the rest of the layout unfilled is a
+  contradiction. No NUL before the resource end is an error, so the resource
+  falls back to `data`, as in Apple when a field follows.
 - **`string[n]`**: read n bytes.
 - **`string`/`hex string` without a length**: the field has no size of its own;
   its extent is the layout's. It is decodable once both boundaries are known:

@@ -15,7 +15,7 @@ class RezLexer
     struct Priv;
     std::unique_ptr<Priv> pImpl;
 
-    std::string curFile;
+    const std::string* curFile;
     yy::location lastLocation;
 
     class WaveToken;

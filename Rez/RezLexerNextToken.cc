@@ -182,8 +182,8 @@ RezSymbol RezLexer::nextToken()
             //std::cout << "{" << std::hex << (token_id)tok << std::dec << "|" << tok.get_value() << "}\n";
 
             auto pos = tok.get_position();
-            curFile = pos.get_file().c_str();
-            auto yypos = yy::position(&curFile, pos.get_line(), pos.get_column());
+            curFile = world.internFilename(pos.get_file().c_str());
+            auto yypos = yy::position(curFile, pos.get_line(), pos.get_column());
             yy::location loc(yypos);
             lastLocation = loc;
 
