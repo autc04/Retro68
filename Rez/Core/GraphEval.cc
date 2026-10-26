@@ -68,6 +68,33 @@ static std::optional<Value> exactFactor(const Value& product,
     return Value{static_cast<std::int32_t>(q)};
 }
 
+// The dividend of a quotient, or nothing when the guess is not representative.
+// Division truncates, so `quotient * divisor` is only one of several dividends
+// that would produce the quotient; reversing therefore assumes the original
+// division was exact, and the candidate is confirmed by dividing it back.
+static std::optional<Value> exactDividend(const Value& quotient,
+                                          const Value& divisor,
+                                          const yy::location& loc)
+{
+    if(!isInt(quotient) || !isInt(divisor))
+        return std::nullopt;
+
+    std::int64_t q = asInt(quotient);
+    std::int64_t d = asInt(divisor);
+    if(d == 0)
+        return std::nullopt;
+
+    std::int64_t product = q * d;
+    if(product < std::numeric_limits<std::int32_t>::min()
+       || product > std::numeric_limits<std::int32_t>::max())
+        return std::nullopt;
+
+    Value dividend{static_cast<std::int32_t>(product)};
+    if(asInt(applyBinary(BinOp::Div, dividend, divisor, loc)) != q)
+        return std::nullopt;
+    return dividend;
+}
+
 std::int32_t declaredStringBits(SimpleType type, std::int32_t declared,
                                 std::uint64_t maxBits, yy::location loc)
 {
@@ -249,8 +276,9 @@ void GraphEvaluator::tryEvaluate(const CBinary& data,
     // inverse directions double as checks. Mul only reverses through an exact
     // quotient, assuming the product did not overflow; that is a guess, so a
     // factor is only derived while it is still unknown and never used to
-    // check a known one. The remaining operators are computed forward and
-    // checked.
+    // check a known one. Div reverses only the dividend, from an exact product;
+    // the divisor never follows, since many values produce the same quotient.
+    // The remaining operators are computed forward and checked.
     switch(data.op)
     {
         case BinOp::Add:
@@ -280,6 +308,14 @@ void GraphEvaluator::tryEvaluate(const CBinary& data,
             if(!in[2] && in[0] && in[1])
                 if(auto factor = exactFactor(*in[0], *in[1]))
                     out[2] = std::move(*factor);
+            return;
+
+        case BinOp::Div:
+            if(in[1] && in[2])
+                out[0] = applyBinary(BinOp::Div, *in[1], *in[2], loc);
+            if(!in[1] && in[0] && in[2])
+                if(auto dividend = exactDividend(*in[0], *in[2], loc))
+                    out[1] = std::move(*dividend);
             return;
 
         default:

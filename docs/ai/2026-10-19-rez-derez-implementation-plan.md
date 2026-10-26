@@ -71,6 +71,7 @@ Status values:
 | Current plan Step 21: declared-width pstring/wstring decoding | Done | Prefix read and clamp; no new equation needed |
 | Current plan Step 22: prefix-derived pstring/wstring sizes | Done | Undeclared pstrings/wstrings decode in DeRez |
 | Current plan Step 23: cstring decoding | Done | Declared width strips trailing NULs; undeclared scans to the first NUL |
+| Current plan Step 24: division inversion | Done | The dividend follows from an exact product; the divisor never does |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2422,6 +2423,34 @@ Coverage: `DecompileSuite/decodeCString` (padding), `decodeCStringKeepsEmbeddedN
 gone. `DeRezStep3` gained `CSTR` (`cstring[6]`) and `VARC` (`cstring;`), both of
 which decode and round-trip. 12/12 ctest entries pass.
 
+### 2026-10-26: division inversion
+
+`CBinary{Div}` now derives its dividend. The inverse is a guess, exactly like
+Mul's: `quotient * divisor` is only one of the dividends that truncate to the
+quotient, so the direction assumes the original division was exact. It runs
+only while the dividend is unknown, never to check or replace a known one, and
+the candidate is confirmed by dividing it back. The product is computed in 64
+bits and must fit 32, which is the no-overflow assumption; a zero divisor
+produces nothing. A divisor is never derived, because many values produce the
+same quotient, and it cannot be: only the dividend has a unique answer under the
+exactness assumption.
+
+This makes `{ integer = (End - Start) / 8; Start: string; End; }` decode: the
+stored 3 gives `End - Start = 24` through the inverse, and the existing Sub
+inversion then fixes both labels. Apple's DeRez falls back to `data` for this
+schema with two forward labels, so this is a deliberate capability difference,
+not a parity target. `DecompileSuite/decodeDividedLengthField` covers it.
+
+`GraphSuite/divisionInvertsOnlyTheDividend` covers the dividend direction, a
+divisor that must stay unknown, division by zero, and a known dividend that is
+not replaced by the guess. That last case is order-sensitive: equations are
+evaluated LIFO, so a guess can fire before a constant that defines the same sym
+(either kind of inversion has this property). The test settles the dividend with
+a separate `apply` so it exercises the `!in[1]` gate rather than evaluation
+order.
+
+12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2679,3 +2708,12 @@ At the end of Step 23:
 - Filenames are interned in `RezWorld`, so a diagnostic formatted after the
   lexer is gone no longer reads freed memory.
 - `CSTR` and `VARC` in the Step 3 fixture decode and round-trip.
+
+At the end of Step 24:
+
+- `ctest` passes 12/12.
+- Division derives its dividend from an exact product and confirms it by
+  dividing back; the divisor is never derived.
+- A known dividend is never replaced by the guess.
+- `{ integer = (End - Start) / 8; Start: string; End; }` decodes, which Apple
+  falls back to `data` for.

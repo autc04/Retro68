@@ -622,6 +622,53 @@ BOOST_AUTO_TEST_CASE(multiplicationIsInvertibleOnlyForExactProducts)
     BOOST_CHECK_THROW(graph.forceInt(arbitrary), UnknownValue);
 }
 
+BOOST_AUTO_TEST_CASE(divisionInvertsOnlyTheDividend)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // 3 = a / 2: the dividend follows from the quotient and the divisor.
+    SymId dividend = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Div},
+                        {constantSym(journal, 3), dividend,
+                         constantSym(journal, 2)},
+                        yy::location());
+
+    // The divisor never follows: many values produce the same quotient.
+    SymId divisor = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Div},
+                        {constantSym(journal, 3), constantSym(journal, 7),
+                         divisor},
+                        yy::location());
+
+    // Division by zero determines nothing.
+    SymId zeroDivisor = journal.addSym(Sym{});
+    journal.addEquation(CBinary{BinOp::Div},
+                        {constantSym(journal, 3), zeroDivisor,
+                         constantSym(journal, 0)},
+                        yy::location());
+
+    // A known dividend is never replaced by the guess: truncation means
+    // `a / 2 == 3` holds for 6 and 7 alike. The dividend is settled before the
+    // equation is added, and evaluation order is LIFO, so this cannot be
+    // confused with the unknown case.
+    SymId truncated = journal.addSym(Sym{});
+    resolveSym(inst, journal, truncated, 7);
+    graph.apply(journal.takePendingEquations());
+    journal.addEquation(CBinary{BinOp::Div},
+                        {constantSym(journal, 3), truncated,
+                         constantSym(journal, 2)},
+                        yy::location());
+    graph.apply(journal.takePendingEquations());
+
+    BOOST_CHECK_EQUAL(graph.forceInt(dividend), 6);
+    BOOST_CHECK_THROW(graph.forceInt(divisor), UnknownValue);
+    BOOST_CHECK_THROW(graph.forceInt(zeroDivisor), UnknownValue);
+    BOOST_CHECK_EQUAL(graph.forceInt(truncated), 7);
+}
+
 BOOST_AUTO_TEST_CASE(fieldValueUnfoldsTheStoredPattern)
 {
     ResourceInstance inst;

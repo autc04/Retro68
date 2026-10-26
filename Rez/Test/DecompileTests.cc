@@ -250,6 +250,27 @@ BOOST_AUTO_TEST_CASE(decodeLengthFieldBeforeVariableString)
     BOOST_CHECK_EQUAL(expr.text, "abc");
 }
 
+BOOST_AUTO_TEST_CASE(decodeDividedLengthField)
+{
+    RezWorld world;
+    parse(world,
+          "type 'DIV ' { integer = (End - Start) / 8; Start: string; End: };");
+
+    // The leading integer is the string length in bytes (3), so the string is
+    // 24 bits. Reaching it needs division inversion for `(End - Start) / 8`.
+    std::string data("\x00\x03" "abc", 5);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "DIV "), data);
+    BOOST_REQUIRE(result.ok);
+
+    const DataCompound& compound = world.getProgram().data[result.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 1u);
+    const Expr& expr =
+        world.getProgram().exprs[compound.tokens[0].item.expr];
+    BOOST_REQUIRE(expr.kind == ExprKind::StringLit);
+    BOOST_CHECK_EQUAL(expr.text, "abc");
+}
+
 BOOST_AUTO_TEST_CASE(rejectsLengthBeyondTheResourceEnd)
 {
     RezWorld world;
