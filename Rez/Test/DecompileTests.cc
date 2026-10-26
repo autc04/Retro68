@@ -262,17 +262,52 @@ BOOST_AUTO_TEST_CASE(rejectsLengthBeyondTheResourceEnd)
     BOOST_CHECK(!result.ok);
 }
 
-BOOST_AUTO_TEST_CASE(rejectsStringField)
+BOOST_AUTO_TEST_CASE(rejectsCStringField)
 {
+    // cstring decoding (the scan) arrives in a later step.
     RezWorld world;
-    parse(world, "type 'VARI' { pstring; };");
+    parse(world, "type 'VARC' { cstring; };");
 
-    std::string data("\x02hi", 3);
+    std::string data("hi\0", 3);
     DecodeResult result = decodeResource(
-        world.getProgram(), typeDefinition(world, "VARI"), data);
+        world.getProgram(), typeDefinition(world, "VARC"), data);
 
     BOOST_CHECK(!result.ok);
     BOOST_CHECK(result.error.find("string") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(decodePString)
+{
+    RezWorld world;
+    parse(world, "type 'PST ' { pstring[5]; };");
+
+    // Prefix 3, content padded to the declared five bytes.
+    std::string data("\x03" "abc\0\0", 6);
+    const TypeDefinition& type = typeDefinition(world, "PST ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("PST "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'PST ' (1) {\"abc\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeWString)
+{
+    RezWorld world;
+    parse(world, "type 'WST ' { wstring[5]; };");
+
+    // 16-bit prefix 3, content padded to the declared five bytes.
+    std::string data("\x00\x03" "abc\0\0", 7);
+    const TypeDefinition& type = typeDefinition(world, "WST ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("WST "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'WST ' (1) {\"abc\"};\n");
 }
 
 BOOST_AUTO_TEST_CASE(typedResourceOutput)

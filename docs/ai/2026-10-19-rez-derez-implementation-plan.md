@@ -68,6 +68,7 @@ Status values:
 | Current plan Step 18: multiplication inversion | Done | Exact products; derivation only, no-overflow assumption |
 | Current plan Step 19: string prefixes and warnings | Done | Logical prefix, cstring terminators, Apple-style warnings |
 | Current plan Step 20: string fields in typed DeRez output | Done | String/hex literals; unblocks all string decoding |
+| Current plan Step 21: declared-width pstring/wstring decoding | Done | Prefix read and clamp; no new equation needed |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2335,6 +2336,21 @@ for all string decoding; it changed no bytes. `DecompileSuite/typedStringOutput`
 and `typedHexStringOutput` cover plain and hex strings. 12/12 ctest entries
 pass.
 
+### 2026-10-25: declared-width pstring/wstring decoding
+
+The layout decoder rejected every string type except plain `String`. A declared
+width already gives the field size through `CDeclaredStringSize`, so pstring
+and wstring need no new equation: the decoder reads the 8/16-bit prefix at the
+field start, clamps it to the declared content area, reads that many bytes, and
+emits the logical string. A prefix of 0 and the `pstring[5] = ""` case work; a
+prefix larger than the declared width is clamped, matching Apple, rather than
+rejected.
+
+`DecompileSuite/decodePString` and `decodeWString` cover the normal and padded
+cases. Undeclared pstrings still fall back to `data` because their size has no
+equation yet; `rejectsStringField` became `rejectsCStringField`, which is the
+remaining unsupported type. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2565,3 +2581,10 @@ At the end of Step 20:
 - `ctest` passes 12/12.
 - A decoded plain or hex string is printed as a `resource` statement instead of
   falling back to `data`.
+
+At the end of Step 21:
+
+- `ctest` passes 12/12.
+- A `pstring` or `wstring` with a declared width decodes from its prefix and is
+  clamped to the declared content area.
+- A prefix larger than the declared width is clamped, not rejected.

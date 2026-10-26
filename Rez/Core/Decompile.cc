@@ -1,5 +1,6 @@
 #include "Core/Decompile.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -284,27 +285,56 @@ bool LayoutDecoder::decodeSimple(const SimpleField& field, NodeId node,
 
     if(isStringType(field.type))
     {
-        // Only a fixed-width string without a prefix is decoded from a known
-        // size. The length-prefixed types are rejected explicitly rather than
-        // by leaving their size unknown.
-        if(field.type != SimpleType::String)
-            return fail("string type is not supported by the layout decoder",
-                        field.loc);
+        if(field.type == SimpleType::String)
+        {
+            // A fixed-width string without a prefix is decoded from a known
+            // size.
+            std::uint64_t bits = graph.sizeOf(node);
+            if(bits % 8 != 0)
+                return fail("string field is not byte-aligned", field.loc);
 
-        std::uint64_t bits = graph.sizeOf(node);
-        if(bits % 8 != 0)
-            return fail("string field is not byte-aligned", field.loc);
+            std::uint64_t position = graph.startOf(node);
+            std::string text;
+            text.reserve(static_cast<std::size_t>(bits / 8));
+            for(std::uint64_t i = 0; i < bits / 8; ++i)
+                text.push_back(static_cast<char>(
+                    readBitsAt(position + i * 8, 8, field.loc) & 0xFF));
+            addValueItem(compound, addString(std::move(text), field.loc),
+                         field.loc);
+            return true;
+        }
 
-        std::uint64_t position = graph.startOf(node);
-        std::string text;
-        text.reserve(static_cast<std::size_t>(bits / 8));
-        for(std::uint64_t i = 0; i < bits / 8; ++i)
-            text.push_back(
-                static_cast<char>(readBitsAt(position + i * 8, 8, field.loc)
-                                  & 0xFF));
-        addValueItem(compound, addString(std::move(text), field.loc),
-                     field.loc);
-        return true;
+        if(field.type == SimpleType::PString
+           || field.type == SimpleType::WString)
+        {
+            unsigned prefixBits =
+                field.type == SimpleType::PString ? 8 : 16;
+            std::uint64_t bits = graph.sizeOf(node);
+            if(bits % 8 != 0 || bits < prefixBits)
+                return fail("string field is not byte-aligned", field.loc);
+
+            std::uint64_t position = graph.startOf(node);
+            std::uint64_t prefix =
+                readBitsAt(position, prefixBits, field.loc);
+            std::uint64_t area = bits / 8 - prefixBits / 8;
+
+            // A declared width bounds the value; a longer prefix is clamped.
+            std::uint64_t length = std::min<std::uint64_t>(prefix, area);
+            std::string text;
+            text.reserve(static_cast<std::size_t>(length));
+            for(std::uint64_t i = 0; i < length; ++i)
+            {
+                text.push_back(static_cast<char>(
+                    readBitsAt(position + prefixBits + i * 8, 8, field.loc)
+                    & 0xFF));
+            }
+            addValueItem(compound, addString(std::move(text), field.loc),
+                         field.loc);
+            return true;
+        }
+
+        return fail("string type is not supported by the layout decoder",
+                    field.loc);
     }
 
     const IntFieldData& data = intData(inst.nodes[node]);
