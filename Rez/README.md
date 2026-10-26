@@ -102,7 +102,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `Node` | `{size SymId, start SymId, end SymId, parent, children range, payload}`; sibling boundaries share one symbol | `Rez/Core/Model.h` |
 | `childIds` | `IdArena<NodeTag>`: direct child `NodeId`s, one run per parent | `Rez/Core/Model.h` |
 | `root`, `rootSize` | Root sequence (declared fields plus the implicit trailing `align byte`) and its size symbol | `Rez/Core/Model.h` |
-| `rootPadding` | The implicit trailing `align byte` node | `Rez/Core/Model.h` |
+| `rootPadding` | The implicit trailing `align byte` node (absent with DeRez's `--force-byte-alignment`) | `Rez/Core/Model.h` |
 | `rootEnd` | `RootEnd` anchor; the root's end symbol in DeRez | `Rez/Core/Model.h` |
 | `labels` | `(name, subscript path) → NodeId` position labels | `Rez/Core/Model.h` |
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |

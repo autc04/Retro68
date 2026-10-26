@@ -67,6 +67,7 @@ int main(int argc, const char *argv[])
 
     bool help = false;
     bool verbose = false;
+    bool forceByteAlignment = false;
     std::string output;
     std::vector<std::string> inputs;
     std::vector<std::string> defines, includePaths;
@@ -78,6 +79,9 @@ int main(int argc, const char *argv[])
         ("include,I", po::value(&includePaths), "add include file path")
         ("define,D", po::value(&defines), "predefine preprocessor symbol")
         ("verbose,v", po::bool_switch(&verbose), "verbose type-file parsing")
+        ("force-byte-alignment", po::bool_switch(&forceByteAlignment),
+         "assume schemas end exactly at the resource end instead of adding an "
+         "implicit trailing align byte")
         ;
 
     po::options_description hidden;
@@ -171,7 +175,8 @@ int main(int argc, const char *argv[])
             if(definition)
             {
                 DecodeResult decoded = decodeResource(
-                    typeWorld.getProgram(), *definition, resource.getData());
+                    typeWorld.getProgram(), *definition, resource.getData(),
+                    forceByteAlignment);
                 if(decoded.ok)
                 {
                     try

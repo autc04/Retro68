@@ -33,7 +33,7 @@ endfunction()
 
 function(run_derez input type_file output)
     execute_process(
-        COMMAND "${DEREZ}" "${input}" "${type_file}" -o "${output}"
+        COMMAND "${DEREZ}" "${input}" "${type_file}" -o "${output}" ${ARGN}
         RESULT_VARIABLE result
         OUTPUT_VARIABLE output_text
         ERROR_VARIABLE error_text)
@@ -85,6 +85,17 @@ expect_missing("${generated}" "data 'VARC'")
 # Arrays are still outside the subset and fall back to data.
 expect_contains("${generated}" "data 'ARRY'")
 expect_missing("${generated}" "resource 'ARRY'")
+
+# A schema whose last field has no size of its own cannot be decoded without an
+# implicit trailing align to reverse, so it falls back to data.
+expect_contains("${generated}" "data 'TAIL'")
+
+# --force-byte-alignment drops the implicit align, so the fields end at the
+# resource end and the trailing string is sized from it.
+run_derez("${WORK}/a.rsrc" "${TYPES}" "${WORK}/forced.r" --force-byte-alignment)
+file(READ "${WORK}/forced.r" forced)
+expect_contains("${forced}" "resource 'TAIL' (6) {3, \"abc\"};")
+expect_missing("${forced}" "data 'TAIL'")
 
 # The typed output must recompile byte-identically (the decoder's oracle
 # already checked this) and re-DeRez to the same text.

@@ -33,6 +33,11 @@ type 'VARC' {
     cstring;
 };
 
+type 'TAIL' {
+    integer;
+    string;
+};
+
 type 'ARRY' {
     array { integer; };
 };

@@ -36,8 +36,10 @@ std::optional<std::int32_t> constantWidth(const Program& program,
 } // namespace
 
 LayoutBuilder::LayoutBuilder(ResourceInstance& inst, Journal& journal,
-                             std::optional<std::uint64_t> resourceBits)
-    : inst(inst), journal(journal), resourceBits(resourceBits)
+                             std::optional<std::uint64_t> resourceBits,
+                             bool assumeByteAlignedEnd)
+    : inst(inst), journal(journal), resourceBits(resourceBits),
+      assumeByteAlignedEnd(assumeByteAlignedEnd)
 {}
 
 NodeId LayoutBuilder::build(const TypeDefinition& type)
@@ -55,21 +57,34 @@ NodeId LayoutBuilder::build(const TypeDefinition& type)
         inst.rootEnd = end =
             constantInt(static_cast<std::int32_t>(*resourceBits), loc);
 
-    // Resources are byte-granular, so every schema ends with an implicit
-    // `align byte`. The declared fields end at their own boundary and the
-    // padding covers the rest of the root's extent.
-    SymId contentEnd = bareSym(loc);
-    std::vector<NodeId> children =
-        instantiateFieldList(type.fields, false, start, contentEnd, loc);
-    if(children.empty())
-        addEquationTo(journal, contentEnd, CBinary{BinOp::Add},
-                      {start, constantInt(0, loc)}, loc);
+    std::vector<NodeId> children;
+    if(assumeByteAlignedEnd)
+    {
+        // The caller asserts that the declared fields fill the resource
+        // exactly, so no implicit trailing `align byte` is added and the
+        // fields end at the root end. This sidesteps right-anchoring through
+        // CAlignSize, which is not invertible.
+        children = instantiateFieldList(type.fields, false, start, end, loc);
+    }
+    else
+    {
+        // Resources are byte-granular, so every schema ends with an implicit
+        // `align byte`. The declared fields end at their own boundary and the
+        // padding covers the rest of the root's extent.
+        SymId contentEnd = bareSym(loc);
+        children = instantiateFieldList(type.fields, false, start, contentEnd,
+                                        loc);
+        if(children.empty())
+            addEquationTo(journal, contentEnd, CBinary{BinOp::Add},
+                          {start, constantInt(0, loc)}, loc);
 
-    Node padding{AlignData{FillUnit::Byte}};
-    padding.loc = loc;
-    padding.size = addEquationSym(journal, CAlignSize{8}, {contentEnd}, loc);
-    inst.rootPadding = addFieldNode(std::move(padding), contentEnd, end);
-    children.push_back(inst.rootPadding);
+        Node padding{AlignData{FillUnit::Byte}};
+        padding.loc = loc;
+        padding.size =
+            addEquationSym(journal, CAlignSize{8}, {contentEnd}, loc);
+        inst.rootPadding = addFieldNode(std::move(padding), contentEnd, end);
+        children.push_back(inst.rootPadding);
+    }
 
     NodeId root = makeSequence(children, start, end, loc);
     inst.root = root;

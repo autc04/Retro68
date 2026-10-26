@@ -20,7 +20,8 @@ class LayoutBuilder
 {
 public:
     LayoutBuilder(ResourceInstance& inst, Journal& journal,
-                  std::optional<std::uint64_t> resourceBits = std::nullopt);
+                  std::optional<std::uint64_t> resourceBits = std::nullopt,
+                  bool assumeByteAlignedEnd = false);
     virtual ~LayoutBuilder() = default;
 
     NodeId build(const TypeDefinition& type);
@@ -78,6 +79,9 @@ protected:
     std::map<std::string, std::int32_t> indices;
     std::vector<PendingExpr> pending;
     std::optional<std::uint64_t> resourceBits;
+    // Suppress the implicit trailing `align byte`, so the declared fields end
+    // exactly at the root end. Requires an anchored root end (DeRez).
+    bool assumeByteAlignedEnd = false;
 };
 
 #endif // REZ_CORE_LAYOUTBUILDER_H

@@ -429,6 +429,31 @@ BOOST_AUTO_TEST_CASE(implicitPaddingFillsTheFinalByteInDeRez)
     BOOST_CHECK_EQUAL(graph.sizeOf(inst.rootPadding), 4u);
 }
 
+BOOST_AUTO_TEST_CASE(noImplicitPaddingWhenTheEndIsByteAligned)
+{
+    RezWorld world;
+    parseType(world, "type 'FLAT' { byte a; integer b; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "FLAT");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // Three bytes of resource and three bytes of fields: the caller asserts
+    // that no trailing align is needed.
+    LayoutBuilder builder(inst, journal, 24, true);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    BOOST_CHECK(!inst.rootPadding.valid());
+    BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 2u);
+    BOOST_CHECK(inst.nodes[root].end == inst.rootEnd);
+    BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
+}
+
 BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)
 {
     RezWorld world;

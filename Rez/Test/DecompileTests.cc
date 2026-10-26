@@ -435,6 +435,61 @@ BOOST_AUTO_TEST_CASE(decodeUndeclaredWString)
     BOOST_CHECK_EQUAL(text, "resource 'WST ' (1) {\"abc\"};\n");
 }
 
+BOOST_AUTO_TEST_CASE(trailingPlainStringNeedsByteAlignedEnd)
+{
+    RezWorld world;
+    parse(world, "type 'TAIL' { integer; string; };");
+
+    // The trailing string has no size of its own. By default its end would
+    // come from reversing the implicit align, which is not invertible, so the
+    // resource falls back to data.
+    std::string data("\x00\x03" "abc", 5);
+    DecodeResult strict = decodeResource(
+        world.getProgram(), typeDefinition(world, "TAIL"), data);
+    BOOST_CHECK(!strict.ok);
+
+    // Taking the fields to end at the resource end settles the string.
+    DecodeResult relaxed = decodeResource(
+        world.getProgram(), typeDefinition(world, "TAIL"), data, true);
+    BOOST_REQUIRE(relaxed.ok);
+
+    const DataCompound& compound = world.getProgram().data[relaxed.body];
+    BOOST_REQUIRE_EQUAL(compound.tokens.size(), 2u);
+    const Expr& expr =
+        world.getProgram().exprs[compound.tokens[1].item.expr];
+    BOOST_REQUIRE(expr.kind == ExprKind::StringLit);
+    BOOST_CHECK_EQUAL(expr.text, "abc");
+}
+
+BOOST_AUTO_TEST_CASE(byteAlignedEndRejectsUnclaimedBytes)
+{
+    RezWorld world;
+    parse(world, "type 'ONLY' { integer; };");
+
+    // The integer is 16 bits, so the fields cannot fill a 5-byte resource.
+    std::string data("\x00\x03" "abc", 5);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "ONLY"), data, true);
+    BOOST_CHECK(!result.ok);
+}
+
+BOOST_AUTO_TEST_CASE(byteAlignedEndRejectsTrailingPadding)
+{
+    RezWorld world;
+    parse(world, "type 'NIB ' { bitstring[4]; };");
+
+    // The implicit align covers the rest of the byte; without it the 4-bit
+    // field cannot reach the resource end.
+    std::string data("\xA0", 1);
+    DecodeResult strict = decodeResource(
+        world.getProgram(), typeDefinition(world, "NIB "), data);
+    BOOST_CHECK(strict.ok);
+
+    DecodeResult forced = decodeResource(
+        world.getProgram(), typeDefinition(world, "NIB "), data, true);
+    BOOST_CHECK(!forced.ok);
+}
+
 BOOST_AUTO_TEST_CASE(typedResourceOutput)
 {
     RezWorld world;

@@ -2,6 +2,7 @@
  * Step 3 end-to-end fixture.
  *
  * 'FIXD', 'VARI', 'CSTR', and 'VARC' must decompile as typed resources.
+ * 'TAIL' ends in a plain string, so it needs --force-byte-alignment.
  * Arrays are still outside the subset, so 'ARRY' must fall back to a data
  * statement.
  */
@@ -28,6 +29,11 @@ resource 'CSTR' (4) {
 
 resource 'VARC' (5) {
     "hi"
+};
+
+resource 'TAIL' (6) {
+    3,
+    "abc"
 };
 
 resource 'ARRY' (3) {

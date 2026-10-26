@@ -413,7 +413,8 @@ bool LayoutDecoder::decodeCompound(const SimpleField& field, NodeId node,
 } // namespace
 
 DecodeResult decodeResource(Program& program, const TypeDefinition& type,
-                            std::string_view data, std::size_t maxBytes)
+                            std::string_view data, bool assumeByteAlignedEnd,
+                            std::size_t maxBytes)
 {
     DecodeResult result;
 
@@ -442,7 +443,8 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
     DataCompound compound;
     try
     {
-        LayoutBuilder builder(inst, journal, resourceBits);
+        LayoutBuilder builder(inst, journal, resourceBits,
+                              assumeByteAlignedEnd);
         builder.build(type);
 
         BitReader reader(data);
@@ -459,18 +461,23 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         }
 
         // The implicit trailing `align byte` accounts for the final partial
-        // byte, which must be zero.
-        std::uint64_t paddingBits = graph.sizeOf(inst.rootPadding);
-        if(paddingBits > 0)
+        // byte, which must be zero. Without it the fields already end at the
+        // resource end.
+        if(inst.rootPadding.valid())
         {
-            std::uint64_t padding = 0;
-            if(!reader.peekBits(
-                   static_cast<std::size_t>(graph.startOf(inst.rootPadding)),
-                   static_cast<unsigned>(paddingBits), padding)
-               || padding != 0)
+            std::uint64_t paddingBits = graph.sizeOf(inst.rootPadding);
+            if(paddingBits > 0)
             {
-                result.error = "non-zero padding after decoding";
-                return result;
+                std::uint64_t padding = 0;
+                if(!reader.peekBits(
+                       static_cast<std::size_t>(
+                           graph.startOf(inst.rootPadding)),
+                       static_cast<unsigned>(paddingBits), padding)
+                   || padding != 0)
+                {
+                    result.error = "non-zero padding after decoding";
+                    return result;
+                }
             }
         }
     }

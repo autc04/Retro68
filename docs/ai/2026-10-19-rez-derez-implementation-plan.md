@@ -72,6 +72,7 @@ Status values:
 | Current plan Step 22: prefix-derived pstring/wstring sizes | Done | Undeclared pstrings/wstrings decode in DeRez |
 | Current plan Step 23: cstring decoding | Done | Declared width strips trailing NULs; undeclared scans to the first NUL |
 | Current plan Step 24: division inversion | Done | The dividend follows from an exact product; the divisor never does |
+| Current plan Step 25: `--force-byte-alignment` | Done | Defer right-anchoring through the implicit trailing align |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2451,6 +2452,39 @@ order.
 
 12/12 ctest entries pass.
 
+### 2026-10-26: `--force-byte-alignment` defers alignment reversal
+
+A plain `string` as the last field has no size equation of its own, so its end
+would have to come from reversing the implicit trailing `align byte`.
+`CAlignSize` is not invertible (many starts share one pad), so that is a real
+missing piece, not a special case to work around. Rather than implement
+right-anchoring through alignment now, `DeRez --force-byte-alignment` drops the
+implicit padding node entirely: the declared fields end at the resource end, and
+a trailing plain string is sized from it. The flag asserts that the schema fills
+the resource exactly, so it also trades the padding check for a direct
+contradiction when there are unclaimed bytes.
+
+`LayoutBuilder` takes the option as a constructor argument and branches before
+the padding node is created; `rootPadding` stays invalid and both consumers
+(`decodeFields`, the driver's padding check) already tolerate that or were
+adjusted to. `decodeResource` takes the flag as its fourth parameter; the
+`maxBytes` limit stays behind it as a defaulted fifth, so no existing call site
+changed. The trade-off is explicit: a fixed-size last field must now end exactly
+at the resource end, so a schema ending mid-byte is rejected instead of
+zero-padded.
+
+A trailing plain string is also the case the deferred item 5 was about; it is
+now "a consequence of right-anchoring", exercised only behind the flag rather
+than implemented as a driver special case.
+
+Coverage: `LayoutBuilderSuite/noImplicitPaddingWhenTheEndIsByteAligned`,
+`DecompileSuite/trailingPlainStringNeedsByteAlignedEnd` (fails closed by
+default, decodes with the flag), `byteAlignedEndRejectsUnclaimedBytes` and
+`byteAlignedEndRejectsTrailingPadding` (the trade-off: a 4-bit field no longer
+absorbs the rest of its byte), plus an end-to-end `TAIL` resource in
+`DeRezStep3` that falls back to `data` by default and decodes under the flag.
+12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2717,3 +2751,15 @@ At the end of Step 24:
 - A known dividend is never replaced by the guess.
 - `{ integer = (End - Start) / 8; Start: string; End; }` decodes, which Apple
   falls back to `data` for.
+
+At the end of Step 25:
+
+- `ctest` passes 12/12.
+- `DeRez --force-byte-alignment` omits the implicit trailing `align byte`, so a
+  schema ending in a plain `string` decodes by taking the field's end from the
+  resource end.
+- Without the flag the same schema still falls back to `data`, and the padding
+  check still runs.
+- Unclaimed bytes under the flag contradict the last field's size instead of
+  being accepted, and a schema ending mid-byte is rejected rather than
+  zero-padded.

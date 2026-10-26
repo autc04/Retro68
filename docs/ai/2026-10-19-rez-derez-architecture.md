@@ -815,7 +815,9 @@ size(seq)    = end(seq) - start(seq)
   (`start + 0`), so inversion flows through it like any other Add. The implicit
   padding is the last link: `RootEnd = contentEnd + alignSize(contentEnd)`.
   `CAlignSize` is not invertible (many starts share one pad), so `RootEnd`
-  alone does not determine `contentEnd`.
+  alone does not determine `contentEnd`. DeRez's `--force-byte-alignment`
+  sidesteps this by omitting the padding node: the declared fields end at
+  `RootEnd` directly, which assumes the schema fills the resource exactly.
 - A label is zero-size, so its two boundaries coincide in value. Lowering a
   label reference emits a copy of the label's start symbol; there is no
   separate position kind.
@@ -826,7 +828,10 @@ size(seq)    = end(seq) - start(seq)
 - Because every schema ends with `align byte`, `size(root)` is byte-rounded
   and equals the resource size for a well-formed layout. Trailing bytes and
   too-short resources contradict the padding relation; the driver additionally
-  checks that the padding bits are zero.
+  checks that the padding bits are zero. With `--force-byte-alignment` there is
+  no padding node: a fixed-size last field must end exactly at the resource
+  end, so trailing bytes, too-short resources, and a schema ending mid-byte all
+  contradict that field's size, and the padding check is skipped.
 
 ### ResourceInstance
 
@@ -1019,6 +1024,10 @@ overridable for experimentation.
   AppleSingle/AppleDouble, MacBinary, Basilisk sidecar, etc.).
 - Zero or more type files and include paths, parsed in types-only mode into a
   `Program`.
+- `--force-byte-alignment`: omit the implicit trailing `align byte`, so the
+  declared fields must end exactly at the resource end. This is how a schema
+  whose last field has no size of its own (a plain `string`) is decoded while
+  reversing the alignment is not implemented.
 
 Unknown types or types that fail to parse fall back to `data`.
 
@@ -1284,7 +1293,9 @@ cursor-based left-to-right decoder.
   `start` from the predecessor, `end` from the next sibling's `start` (or from
   the sequence's `end`). A fixed-size follower and a back anchor are enough; a
   variable-size follower leaves it ambiguous. This needs `end = start + size`
-  solved for `size`, because the field has no size equation of its own.
+  solved for `size`, because the field has no size equation of its own. A
+  *trailing* plain string therefore needs `--force-byte-alignment`: otherwise
+  its end would come from reversing the implicit align.
 - **`string[expr]`**: the declared length is an expression over positions. As a
   relation it is tautological — the end boundary encodes the same fact — but it
   is a computation once those positions are known, and the independent back
