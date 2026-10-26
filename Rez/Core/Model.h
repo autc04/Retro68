@@ -236,6 +236,18 @@ struct CStringSize
     SimpleType type;
 };
 
+// The size of a pstring/wstring whose width is not declared: the prefix read
+// from the field's start, plus the prefix's own bytes.
+//
+// operands: [out, start]
+// out == (prefix + prefixBytes(type)) * 8, prefix = peek(start, prefixBits(type))
+//
+// DeRez only: in Rez the size comes from the content.
+struct CPrefixedStringSize
+{
+    SimpleType type;
+};
+
 // The size of a string from its declared length.
 //
 // operands: [out, declared]
@@ -266,7 +278,8 @@ struct CFieldValue
 
 using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
-                                  CDeclaredStringSize, CFieldValue>;
+                                  CPrefixedStringSize, CDeclaredStringSize,
+                                  CFieldValue>;
 
 // A relation over syms. operands[0] is the conventional output; nothing in the
 // data structure enforces that, and a future equation may be solved for any

@@ -229,6 +229,15 @@ NodeId LayoutBuilder::instantiateSimpleField(FieldId fieldId,
             size = addEquationSym(journal, CDeclaredStringSize{f.type},
                                   {declared}, f.loc);
         }
+        else if(resourceBits
+                && (f.type == SimpleType::PString
+                    || f.type == SimpleType::WString))
+        {
+            // DeRez without a declared width: the prefix at the field's start
+            // gives the size.
+            size = addEquationSym(journal, CPrefixedStringSize{f.type}, {start},
+                                  f.loc);
+        }
         else if(value.valid())
         {
             // Rez without a declared width: the content gives the size.

@@ -1,8 +1,8 @@
 /*
  * Step 3 end-to-end fixture.
  *
- * 'FIXD' must decompile as a typed resource. 'VARI' and 'ARRY' must fall
- * back to data statements.
+ * 'FIXD' and 'VARI' must decompile as typed resources. Arrays are still
+ * outside the subset, so 'ARRY' must fall back to a data statement.
  */
 
 #include "Step3Types.r"

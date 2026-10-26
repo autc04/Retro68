@@ -453,6 +453,7 @@ using EquationData = std::variant<
     CFillSize,           // operands: [out, count] + unitBits
     CAlignSize,          // operands: [out, start(node)] + boundaryBits
     CStringSize,         // operands: [out, value] + type (content-derived)
+    CPrefixedStringSize, // operands: [out, start] + type (prefix-derived)
     CDeclaredStringSize, // operands: [out, declared] + type
     CFieldValue,         // operands: [stored, value, width] + isUnsigned
 >;
@@ -937,12 +938,16 @@ references.
 
 - Fixed ints/booleans/bitstrings: width.
 - `point`/`rect`: 2/4 times 16 bits.
-- Strings: three cases, decided at instantiation.
+- Strings: four cases, decided at instantiation.
   - **Declared width** (`CDeclaredStringSize [out, declared]`): the size is the
     declared width, capped per type, plus the type's prefix. The content is not
     an operand — the declared size does not depend on it. This is the only
     sizing route that needs no content, and therefore the only one available in
     DeRez.
+  - **Prefix-derived** (`CPrefixedStringSize [out, start]`, DeRez only,
+    `pstring`/`wstring` without a declared width): the size is the prefix read
+    at the field's start, plus the prefix's own bytes. The content is not an
+    operand either.
   - **Content-derived** (`CStringSize [out, value]`, Rez only): the size is the
     content after the type's caps, plus the prefix.
   - **Neither**: no equation; the size comes from the structural `end =
@@ -1252,7 +1257,8 @@ cursor-based left-to-right decoder.
 - **`char`**: read 8 bits; emit a one-character string or named string value.
 - **`pstring`/`wstring`**: read the length header and content. A declared
   width bounds the value: the logical length is `min(prefix, declared)` and
-  bytes beyond the declared content area are trailing data.
+  bytes beyond the declared content area are trailing data. Without a declared
+  width the prefix alone sizes the field (`CPrefixedStringSize`).
 - **`cstring`**: scan for the terminator, bounded by the enclosing sequence's
   end. The field's size follows from the terminator.
 - **`string[n]`**: read n bytes.

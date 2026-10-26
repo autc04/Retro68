@@ -310,6 +310,40 @@ BOOST_AUTO_TEST_CASE(decodeWString)
     BOOST_CHECK_EQUAL(text, "resource 'WST ' (1) {\"abc\"};\n");
 }
 
+BOOST_AUTO_TEST_CASE(decodeUndeclaredPString)
+{
+    RezWorld world;
+    parse(world, "type 'PST ' { pstring; };");
+
+    // No declared width: the prefix at the field's start gives the size.
+    std::string data("\x03" "abc", 4);
+    const TypeDefinition& type = typeDefinition(world, "PST ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("PST "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'PST ' (1) {\"abc\"};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeUndeclaredWString)
+{
+    RezWorld world;
+    parse(world, "type 'WST ' { wstring; };");
+
+    // The 16-bit prefix gives the size of the undeclared field.
+    std::string data("\x00\x03" "abc", 5);
+    const TypeDefinition& type = typeDefinition(world, "WST ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("WST "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'WST ' (1) {\"abc\"};\n");
+}
+
 BOOST_AUTO_TEST_CASE(typedResourceOutput)
 {
     RezWorld world;

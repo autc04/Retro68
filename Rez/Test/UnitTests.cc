@@ -647,6 +647,25 @@ BOOST_AUTO_TEST_CASE(declaredStringSizeValidatesTheWidth)
     BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
 }
 
+BOOST_AUTO_TEST_CASE(prefixedStringSizeReadsThePrefix)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    FixedBits bits(3);
+    GraphEvaluator graph(inst, bits, journal);
+
+    SymId start = constantSym(journal, 0);
+    SymId pstring = compSym(journal, CPrefixedStringSize{SimpleType::PString},
+                            {start});
+    SymId wstring = compSym(journal, CPrefixedStringSize{SimpleType::WString},
+                            {start});
+
+    graph.apply(journal.takePendingEquations());
+
+    BOOST_CHECK_EQUAL(graph.forceInt(pstring), 32);   // 1 prefix + 3 bytes
+    BOOST_CHECK_EQUAL(graph.forceInt(wstring), 40);   // 2 prefix + 3 bytes
+}
+
 BOOST_AUTO_TEST_CASE(peekDependsOnTheSymThatBlockedIt)
 {
     ResourceInstance inst;

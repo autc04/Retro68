@@ -121,6 +121,10 @@ private:
     void tryEvaluate(const CStringSize& data, std::span<const Value* const> in,
                      std::span<std::optional<Value>> out,
                      const yy::location& loc);
+    void tryEvaluate(const CPrefixedStringSize& data,
+                     std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
     void tryEvaluate(const CDeclaredStringSize& data,
                      std::span<const Value* const> in,
                      std::span<std::optional<Value>> out,

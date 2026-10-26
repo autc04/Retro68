@@ -421,6 +421,26 @@ void GraphEvaluator::tryEvaluate(const CStringSize& data,
     out[0] = Value{int32Value(bits, loc)};
 }
 
+void GraphEvaluator::tryEvaluate(const CPrefixedStringSize& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>> out,
+                                 const yy::location& loc)
+{
+    // operands: [out, start]
+    if(!in[1])
+        return;
+
+    unsigned prefixBits = stringPrefixBits(data.type);
+    std::int32_t start = toInt(*in[1], loc);
+    std::uint32_t prefix =
+        static_cast<std::uint32_t>(bits.readBits(start, prefixBits, loc));
+    std::uint64_t totalBits =
+        (static_cast<std::uint64_t>(prefix) + prefixBits / 8) * 8;
+    if(totalBits > inst.maxBits)
+        fail("string length exceeds the resource size limit", loc);
+    out[0] = Value{int32Value(totalBits, loc)};
+}
+
 void GraphEvaluator::tryEvaluate(const CDeclaredStringSize& data,
                                  std::span<const Value* const> in,
                                  std::span<std::optional<Value>> out,

@@ -71,10 +71,13 @@ expect_contains("${generated}" "0b01011010")
 expect_contains("${generated}" "'abcd'")
 expect_contains("${generated}" "43981")
 
-# Unsupported schemas fall back to data.
-expect_contains("${generated}" "data 'VARI'")
+# An undeclared pstring is sized from its prefix.
+expect_contains("${generated}" "resource 'VARI'")
+expect_contains("${generated}" "\"hi\"")
+expect_missing("${generated}" "data 'VARI'")
+
+# Arrays are still outside the subset and fall back to data.
 expect_contains("${generated}" "data 'ARRY'")
-expect_missing("${generated}" "resource 'VARI'")
 expect_missing("${generated}" "resource 'ARRY'")
 
 # The typed output must recompile byte-identically (the decoder's oracle

@@ -94,7 +94,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `Sym` | `{state, value, incidences, loc}` | `Rez/Core/Model.h` |
 | `equations: EquationArena` | Immutable relations over syms | `Rez/Core/Model.h` |
 | `Equation` | `{operands IdList<SymTag>, EquationData, loc}`; `operands[0]` is the conventional output | `Rez/Core/Model.h` |
-| `EquationData` | `variant<CConstant, CBinary, CUnary, CPeek, CFillSize, CAlignSize, CStringSize, CDeclaredStringSize, CFieldValue>` | `Rez/Core/Model.h` |
+| `EquationData` | `variant<CConstant, CBinary, CUnary, CPeek, CFillSize, CAlignSize, CStringSize, CPrefixedStringSize, CDeclaredStringSize, CFieldValue>` | `Rez/Core/Model.h` |
 | `incidences: IncidenceArena` | Per-sym singly linked lists of equations | `Rez/Core/Model.h` |
 | `operands: IdArena<SymTag>` | The operand runs the equations index | `Rez/Core/Model.h` |
 | `scopes: ScopeArena` | `{field, subscript path, array-name→index map}` for each field occurrence | `Rez/Core/Model.h` |

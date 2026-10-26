@@ -69,6 +69,7 @@ Status values:
 | Current plan Step 19: string prefixes and warnings | Done | Logical prefix, cstring terminators, Apple-style warnings |
 | Current plan Step 20: string fields in typed DeRez output | Done | String/hex literals; unblocks all string decoding |
 | Current plan Step 21: declared-width pstring/wstring decoding | Done | Prefix read and clamp; no new equation needed |
+| Current plan Step 22: prefix-derived pstring/wstring sizes | Done | Undeclared pstrings/wstrings decode in DeRez |
 | General typed DeRez beyond Step 6 | Unplanned | Search, symbolic indices, solver, full corpus |
 | Deferred language features | Deferred | Feature work, not architecture |
 
@@ -2351,6 +2352,30 @@ cases. Undeclared pstrings still fall back to `data` because their size has no
 equation yet; `rejectsStringField` became `rejectsCStringField`, which is the
 remaining unsupported type. 12/12 ctest entries pass.
 
+### 2026-10-25: undeclared pstring/wstring are sized from their prefix
+
+A `pstring`/`wstring` without a declared width had no size equation in DeRez,
+so it fell back to `data`. The prefix at the field's start is enough to size it,
+and it is available in DeRez as soon as the start position is known. The new
+`CPrefixedStringSize{SimpleType}` equation has operands `[out, start]`; `out`
+is `(prefix + prefixBits/8) * 8`, where the prefix is a peek at `start`. It is
+the third sizing route, alongside declared width and content, and it is
+DeRez-only: in Rez the content already gives the size and the prefix is
+computed, not read.
+
+Instantiation stays a chain of mutually exclusive cases, in priority order:
+constant width, declared width (`CDeclaredStringSize`), DeRez prefix
+(`CPrefixedStringSize`), Rez content (`CStringSize`), and finally a bare size
+sym. Rez never reaches the prefix case because its content sym is always known
+there; the `resourceBits` guard makes that explicit.
+
+`DecompileSuite/decodeUndeclaredPString` and `decodeUndeclaredWString` cover the
+new route, and `GraphSuite/prefixedStringSizeReadsThePrefix` checks both prefix
+widths. `VARI` in `DeRezStep3` is `pstring;`, so it now decodes as a typed
+resource (`{"hi"}`) instead of `data`; the fixture and its expectations were
+updated. `cstring` remains the only string type without a DeRez sizing route.
+12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2588,3 +2613,11 @@ At the end of Step 21:
 - A `pstring` or `wstring` with a declared width decodes from its prefix and is
   clamped to the declared content area.
 - A prefix larger than the declared width is clamped, not rejected.
+
+At the end of Step 22:
+
+- `ctest` passes 12/12.
+- An undeclared `pstring`/`wstring` decodes: `CPrefixedStringSize` derives its
+  size from the prefix at the field's start.
+- `VARI` in the Step 3 fixture decodes as a typed resource.
+- `cstring` is the only remaining string type with no DeRez sizing route.
