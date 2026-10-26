@@ -489,6 +489,12 @@ struct Program
 
 using LabelKey = std::pair<std::string, std::vector<std::int32_t>>;
 
+// A resource fork stores a resource's size in 24 bits, so this is the largest
+// resource the format can describe. DeRez needs no input check for it; it is
+// the default for ResourceInstance::maxBits, which the Rez output path may
+// override.
+inline constexpr std::size_t maxResourceBits = std::size_t(1) << 27;
+
 struct ResourceInstance
 {
     const Program* program = nullptr;
@@ -519,7 +525,7 @@ struct ResourceInstance
     };
     std::vector<ArrayConstraint> arrayConstraints;
 
-    std::size_t maxBits = std::size_t(16) * 1024 * 1024 * 8;
+    std::size_t maxBits = maxResourceBits;
 
     // Helpers
     const Expr& expr(ExprId id) const { return program->exprs[id]; }

@@ -1043,7 +1043,11 @@ A DeRez attempt owns:
 - one `ResourceInstance` (layout tree, symbols, scopes, labels, counts);
 - one `Journal`, which records every mutation of that instance;
 - one `GraphEvaluator` over the instance;
-- driver limits and diagnostics.
+- the search budget and diagnostics.
+
+There is no input size limit: a resource fork stores a resource's size in 24
+bits, so `ResourceInstance::maxBits` (from the format bound) needs no check and
+no runtime knob.
 
 There is no separate decode position and no binding store: positions are
 symbols derived from the layout anchors, and decisions are recorded in the
@@ -1173,8 +1177,9 @@ disprove the branch, although for control flow it also ends the attempt; only
 the message differs. When no moves remain the driver builds and verifies the
 data tree.
 
-The move budget (`maxSearchMoves`) bounds finite but exponential layouts. It is
-not a termination measure for zero-size elements, which are simply not
+The move budget (`maxSearchBranches`) bounds finite but exponential layouts and
+counts only tentative moves; safe moves are forced and fall out of the state. It
+is not a termination measure for zero-size elements, which are simply not
 supported. Holes are not independent decisions: equations can collapse another
 decision's alternatives to a single forced move, which is why the move set is
 re-derived after every accepted move rather than fixed per hole.
@@ -1648,7 +1653,10 @@ file-format handling.
 
 - 64-bit bit counts and overflow-checked arithmetic.
 - Reject negative sizes.
-- Default maximum resource size: 16 MB, overridable.
+- Output: maximum resource size 16 MB, the largest the 24-bit size field can
+  describe; overridable for experimentation.
+- Input: no size check. The file format bounds the size, so later checks are
+  dead code.
 - Zero-width writes handled explicitly; never `1 << (nBits - 1)` for
   `nBits == 0`.
 

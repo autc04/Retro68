@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
-#include <limits>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -471,13 +470,14 @@ struct Choice
     std::vector<Move> alternatives;
 };
 
-// Every executed move is one step. The limit exists for finite but
-// exponential layouts, not to bound ordinary schemas.
-constexpr std::size_t maxSearchMoves = 4096;
+// Every tentative move is one branch. Safe moves are forced and fall out of
+// the state, so they need no budget; the limit exists for finite but
+// exponential layouts.
+constexpr std::size_t maxSearchBranches = 4096;
 
 struct SearchLimit : std::runtime_error
 {
-    SearchLimit() : std::runtime_error("switch search limit reached") {}
+    SearchLimit() : std::runtime_error("search limit reached") {}
 };
 
 class Search
@@ -486,12 +486,10 @@ public:
     Search(ResourceInstance& inst, Journal& journal, GraphEvaluator& graph,
            LayoutBuilder& builder);
 
-    // Fill every hole a move can decide, recursing through the choices. False
-    // means no branch of some decision fits and error() holds the last failure;
-    // a throw is a failure outside any decision, or the budget.
+    // Apply moves until none remain, exploring alternatives as needed. Returns
+    // false when every alternative of some decision led nowhere; a throw is a
+    // failure outside any decision, or the budget.
     bool run();
-
-    const std::string& error() const { return lastError; }
 
 private:
     void collectChoices(NodeId node, std::vector<Choice>& choices) const;
@@ -501,8 +499,7 @@ private:
     Journal& journal;
     GraphEvaluator& graph;
     LayoutBuilder& builder;
-    std::size_t moves = 0;
-    std::string lastError;
+    std::size_t branches = 0;
 };
 
 Search::Search(ResourceInstance& inst, Journal& journal, GraphEvaluator& graph,
@@ -515,9 +512,8 @@ bool Search::run()
     for(;;)
     {
         // Settle after the previous move. A contradiction aborts this branch; a
-        // stalled value does not disprove it, though for control flow it ends
-        // the attempt the same way. The difference is what the final message
-        // claims.
+        // stalled value does not disprove it, but for control flow it also ends
+        // the attempt: either way this branch yields nothing.
         graph.apply(journal.takePendingEquations());
 
         std::vector<Choice> choices;
@@ -542,8 +538,6 @@ bool Search::run()
         {
             // Forced by the current facts, and the set is complete: no choice
             // frame. Its failure propagates to the enclosing decision.
-            if(++moves > maxSearchMoves)
-                throw SearchLimit();
             execute(forced->alternatives.front());
             continue;
         }
@@ -553,7 +547,7 @@ bool Search::run()
 
         for(const Move& move : branching->alternatives)
         {
-            if(++moves > maxSearchMoves)
+            if(++branches > maxSearchBranches)
                 throw SearchLimit();
 
             journal.checkpoint();
@@ -563,9 +557,9 @@ bool Search::run()
                 if(run())
                     return true;
             }
-            catch(const EvalError& e)
+            catch(const EvalError&)
             {
-                lastError = e.what();
+                // This branch does not fit; try the next alternative.
             }
             journal.rollback();
         }
@@ -614,30 +608,14 @@ void Search::execute(const Move& move)
 } // namespace
 
 DecodeResult decodeResource(Program& program, const TypeDefinition& type,
-                            std::string_view data, bool assumeByteAlignedEnd,
-                            std::size_t maxBytes)
+                            std::string_view data, bool assumeByteAlignedEnd)
 {
     DecodeResult result;
 
-    if(data.size() > maxBytes)
-    {
-        result.error = "resource is larger than the configured limit";
-        return result;
-    }
-
     std::uint64_t resourceBits = static_cast<std::uint64_t>(data.size()) * 8;
-    if(resourceBits
-       > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
-    {
-        result.error = "resource is too large for the layout model";
-        return result;
-    }
 
     ResourceInstance inst;
     inst.program = &program;
-    inst.maxBits = maxBytes > std::numeric_limits<std::size_t>::max() / 8
-                       ? std::numeric_limits<std::size_t>::max()
-                       : maxBytes * 8;
 
     Journal journal(inst);
 
@@ -656,9 +634,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         Search search(inst, journal, graph, builder);
         if(!search.run())
         {
-            result.error = search.error().empty()
-                               ? "no switch branch fits the resource"
-                               : search.error();
+            result.error = "no interpretation of the resource was found";
             return result;
         }
 
@@ -709,8 +685,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         [&](const Diagnostic& diagnostic)
         {
             compileErrors << diagnostic << '\n';
-        },
-        maxBytes);
+        });
 
     if(!compiled.ok)
     {

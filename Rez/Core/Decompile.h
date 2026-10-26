@@ -29,7 +29,6 @@ struct DecodeResult
 // reversing the alignment, at the price of rejecting trailing padding bytes.
 DecodeResult decodeResource(Program& program, const TypeDefinition& type,
                             std::string_view data,
-                            bool assumeByteAlignedEnd = false,
-                            std::size_t maxBytes = std::size_t(16) * 1024 * 1024);
+                            bool assumeByteAlignedEnd = false);
 
 #endif // REZ_CORE_DECOMPILE_H

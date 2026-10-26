@@ -2468,10 +2468,8 @@ contradiction when there are unclaimed bytes.
 `LayoutBuilder` takes the option as a constructor argument and branches before
 the padding node is created; `rootPadding` stays invalid and both consumers
 (`decodeFields`, the driver's padding check) already tolerate that or were
-adjusted to. `decodeResource` takes the flag as its fourth parameter; the
-`maxBytes` limit stays behind it as a defaulted fifth, so no existing call site
-changed. The trade-off is explicit: a fixed-size last field must now end exactly
-at the resource end, so a schema ending mid-byte is rejected instead of
+adjusted to. The trade-off is explicit: a fixed-size last field must now end
+exactly at the resource end, so a schema ending mid-byte is rejected instead of
 zero-padded.
 
 A trailing plain string is also the case the deferred item 5 was about; it is
@@ -2493,7 +2491,7 @@ settle, collect the alternatives of every decision, apply one, settle again,
 and recurse; a contradiction rolls the branch back and the next alternative is
 tried. A decision with one alternative (and a complete enumeration) is safe and
 uses no choice frame, so a failure below it fails the enclosing decision. The
-budget is `maxSearchMoves = 4096`, which bounds finite but exponential layouts.
+budget is `maxSearchBranches = 4096`; only tentative moves count.
 
 No key field is read. The corpus convention is that each branch declares its
 key as a constant-valued field (`key bitstring[7] = 1;`), so a wrong branch
@@ -2531,6 +2529,15 @@ Shape:
   the parser's resource syntax.
 - `executeMove` copies the hole's boundaries and field id *before*
   instantiating, because node allocation reallocates the arena.
+
+The search has no per-branch error message. A failure from one branch says
+nothing about why the resource cannot be decoded, so `run()` only reports that
+no interpretation was found; the driver turns that into the `data` fallback
+without claiming anything about switches. The input size limit is gone too:
+`decodeResource` takes no `maxBytes`, does no size checks, and leaves
+`ResourceInstance::maxBits` at the format bound (`maxResourceBits`, the 24-bit
+size field), because nothing larger can arrive. Safe moves no longer count
+against the budget either; only tentative branches do.
 
 Coverage: `DecompileSuite/decodeSwitchPicksTheBranchWhoseKeyMatches`
 (same-size branches, first candidate must be rolled back),
