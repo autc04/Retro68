@@ -476,6 +476,43 @@ BOOST_AUTO_TEST_CASE(noImplicitPaddingWhenTheEndIsByteAligned)
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
 }
 
+BOOST_AUTO_TEST_CASE(replacingAHoleDetachesIt)
+{
+    RezWorld world;
+    parseType(world, "type 'SWCH' { switch { case a: integer = 1; }; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "SWCH");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal, 16);
+    NodeId root = builder.build(type);
+    NodeId hole = inst.child(root, 0);
+    BOOST_REQUIRE(inst.nodes[hole].parent == root);
+
+    // Copy the boundaries before instantiating: node allocation reallocates the
+    // arena.
+    SymId start = inst.nodes[hole].start;
+    SymId end = inst.nodes[hole].end;
+    FieldId fieldId = std::get<SwitchHoleData>(inst.nodes[hole].payload).sw;
+    const SwitchField& field = std::get<SwitchField>(inst.field(fieldId));
+
+    journal.checkpoint();
+    NodeId replacement = builder.instantiateSwitchCase(field, 0, start, end);
+    replaceChild(inst, journal, root, hole, replacement);
+
+    // A stale choice is recognised by the hole no longer having a parent.
+    BOOST_CHECK(!inst.nodes[hole].parent.valid());
+    BOOST_CHECK(inst.nodes[replacement].parent == root);
+
+    journal.rollback();
+    BOOST_CHECK(inst.nodes[hole].parent == root);
+}
+
 BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)
 {
     RezWorld world;

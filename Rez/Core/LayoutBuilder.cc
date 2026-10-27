@@ -531,6 +531,12 @@ void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
     parentNode.children = journal.addChildIds(children);
     journal.setNode(parent, std::move(parentNode));
 
+    // The old hole is no longer part of the tree. Detaching it is how a stale
+    // choice recognises that it no longer applies; rollback restores it.
+    Node detached = inst.nodes[hole];
+    detached.parent = noNode;
+    journal.setNode(hole, std::move(detached));
+
     Node replaced = inst.nodes[replacement];
     replaced.parent = parent;
     journal.setNode(replacement, std::move(replaced));

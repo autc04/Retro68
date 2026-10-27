@@ -740,4 +740,47 @@ BOOST_AUTO_TEST_CASE(failedDecodeLeavesTheDataPoolUntouched)
     BOOST_CHECK_EQUAL(world.getProgram().data.size(), 0u);
 }
 
+BOOST_AUTO_TEST_CASE(decodeSafeChoicesBeforeBranching)
+{
+    RezWorld world;
+    // Two single-case switches are safe and are applied in one batch; the third
+    // is the only choice that is actually branched on.
+    parse(world,
+          "type 'MANY' {"
+          " switch { case one: integer = 1; integer; };"
+          " switch { case two: integer = 2; integer; };"
+          " switch { case a: integer = 3; integer;"
+          "          case b: integer = 4; integer; }; };");
+
+    std::string data("\x00\x01\x00\x0A\x00\x02\x00\x0B\x00\x03\x00\x0C", 12);
+    const TypeDefinition& type = typeDefinition(world, "MANY");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("MANY"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text,
+                      "resource 'MANY' (1) {one {10}, two {11}, a {12}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(rejectsWhenEveryAlternativeFails)
+{
+    RezWorld world;
+    // A complete set whose alternatives all contradict the key: exhausting it
+    // fails the branch, and the driver can only report that nothing was found.
+    parse(world,
+          "type 'FAIL' { switch {"
+          " case a: integer = 8; integer;"
+          " case b: integer = 9; integer; }; };");
+
+    std::string data("\x00\x01\x00\x00", 4);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "FAIL"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK_EQUAL(result.error,
+                      "no interpretation of the resource was found");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

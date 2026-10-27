@@ -447,35 +447,65 @@ bool LayoutDecoder::decodeSwitch(const SwitchField& field, NodeId node,
 // ---------------------------------------------------------------------------
 // Move search
 //
-// A move is one decision that advances the layout. The only kind so far fills
-// a switch hole with one of its cases. A switch's alternatives are complete:
-// every case is known from the schema, so exhausting them for a decision
-// proves that no branch of it fits.
+// A decision that advances the layout is a `Choice`; one alternative of it is
+// a move. The only kind so far fills a switch hole with one of its cases. A
+// switch's alternatives are complete: every case is known from the schema, so
+// exhausting them for a decision proves that no branch of it fits.
 //
 // The search is translation-local: the driver constructs one per resource run.
 // It is not an architectural component.
 // ---------------------------------------------------------------------------
 
-struct SwitchMove
+// An unresolved switch branch; every case is one alternative.
+struct SwitchChoice
 {
     NodeId hole = noNode;
-    std::uint32_t caseIndex = 0;
 };
 
-struct Move
-{
-    std::variant<SwitchMove> payload;
-};
-
-// The alternatives of one decision point, in deterministic (schema) order.
+// One decision, with the fields every kind shares. `count` is the total number
+// of alternatives, not how many are left to try; the loop tracks the index.
 struct Choice
 {
-    std::vector<Move> alternatives;
+    std::uint32_t count = 0;
+    bool exhaustive = false;   // these are all the alternatives there are
+    std::variant<SwitchChoice> payload;
 };
 
-// Every tentative move is one branch. Safe moves are forced and fall out of
-// the state, so they need no budget; the limit exists for finite but
-// exponential layouts.
+// Taking a move is safe when it can be made at any time: the decision offers
+// exactly one alternative and the enumeration is complete, so there is nothing
+// to fall back to. The last alternative of a set that offered several is never
+// safe, because taking it earlier would have been an arbitrary pick.
+bool isSafe(const Choice& choice)
+{
+    return choice.exhaustive && choice.count == 1;
+}
+
+// Is the decision still applicable? A replaced hole is detached from the tree,
+// which the journal restores on rollback.
+bool isViable(const Choice& choice, const ResourceInstance& inst)
+{
+    if(const auto *sw = std::get_if<SwitchChoice>(&choice.payload))
+        return inst.nodes[sw->hole].parent.valid();
+    return false;
+}
+
+// Lower runs first. Switches are the only kind; a wrong branch usually dies in
+// the settle that follows the move, because each case carries its key constant.
+int priority(const Choice&)
+{
+    return 0;
+}
+
+// What one scan found, in document order. The tentative list keeps that order,
+// so choices of equal priority are tried in document order.
+struct Choices
+{
+    std::vector<Choice> safe;
+    std::vector<Choice> tentative;
+};
+
+// Every tentative alternative is one branch. Safe moves fall out of the state,
+// so they need no budget; the limit exists for finite but exponential layouts.
 constexpr std::size_t maxSearchBranches = 4096;
 
 struct SearchLimit : std::runtime_error
@@ -497,8 +527,12 @@ public:
     std::optional<DataId> run();
 
 private:
-    void collectChoices(NodeId node, std::vector<Choice>& choices) const;
-    void execute(const Move& move);
+    // Collect the decisions the layout currently offers. Alternatives are not
+    // enumerated; execute() takes an index.
+    void scan(NodeId node, Choices& choices) const;
+
+    // Take alternative `index` of `choice`, which must be viable.
+    void execute(const Choice& choice, std::uint32_t index);
 
     // Reconstruct the data tree from the current layout. A layout that is not
     // complete is a failure of this branch, not an error: it only means that
@@ -554,40 +588,36 @@ std::optional<DataId> Search::run()
         // the attempt: either way this branch yields nothing.
         graph.apply(journal.takePendingEquations());
 
-        std::vector<Choice> choices;
-        collectChoices(inst.root, choices);
+        Choices choices;
+        scan(inst.root, choices);
 
-        const Choice* forced = nullptr;
-        const Choice* branching = nullptr;
-        for(const Choice& choice : choices)
+        // Take every safe move this scan found. They are forced, so applying
+        // one cannot invalidate another; the check is for kinds that will
+        // depend on symbols.
+        bool applied = false;
+        for(const Choice& choice : choices.safe)
         {
-            if(choice.alternatives.empty())
+            if(!isViable(choice, inst))
                 continue;
-            if(choice.alternatives.size() == 1)
-            {
-                if(!forced)
-                    forced = &choice;
-            }
-            else if(!branching)
-                branching = &choice;
+            execute(choice, 0);
+            applied = true;
         }
+        if(applied)
+            continue;   // those moves may have created new decisions
 
-        if(forced)
-        {
-            // Forced by the current facts, and the set is complete: no choice
-            // frame. Its failure propagates to the enclosing decision.
-            execute(forced->alternatives.front());
-            continue;
-        }
-
-        if(!branching)
+        if(choices.tentative.empty())
         {
             // No moves left. The layout may still be incomplete, which fails
             // this branch rather than producing an error.
             return reconstruct();
         }
 
-        for(const Move& move : branching->alternatives)
+        const Choice* chosen = &choices.tentative.front();
+        for(const Choice& choice : choices.tentative)
+            if(priority(choice) < priority(*chosen))
+                chosen = &choice;
+
+        for(std::uint32_t index = 0; index < chosen->count; ++index)
         {
             if(++branches > maxSearchBranches)
                 throw SearchLimit();
@@ -595,7 +625,7 @@ std::optional<DataId> Search::run()
             journal.checkpoint();
             try
             {
-                execute(move);
+                execute(*chosen, index);
                 if(auto body = run())
                     return body;
             }
@@ -609,28 +639,32 @@ std::optional<DataId> Search::run()
     }
 }
 
-void Search::collectChoices(NodeId node, std::vector<Choice>& choices) const
+void Search::scan(NodeId node, Choices& choices) const
 {
     const Node& current = inst.nodes[node];
     if(const auto *hole = std::get_if<SwitchHoleData>(&current.payload))
     {
         const auto& field = std::get<SwitchField>(inst.field(hole->sw));
+        if(field.cases.empty())
+            return;   // nothing to take; the reconstruction will fail
 
-        Choice choice;
-        choice.alternatives.reserve(field.cases.size());
-        for(std::uint32_t i = 0; i < field.cases.size(); ++i)
-            choice.alternatives.push_back(Move{SwitchMove{node, i}});
-        choices.push_back(std::move(choice));
+        Choice choice =
+            Choice{static_cast<std::uint32_t>(field.cases.size()), true,
+                   SwitchChoice{node}};
+        if(isSafe(choice))
+            choices.safe.push_back(choice);
+        else
+            choices.tentative.push_back(choice);
         return;
     }
 
     for(std::uint32_t i = 0; i < current.children.count; ++i)
-        collectChoices(inst.child(node, i), choices);
+        scan(inst.child(node, i), choices);
 }
 
-void Search::execute(const Move& move)
+void Search::execute(const Choice& choice, std::uint32_t index)
 {
-    const SwitchMove& sw = std::get<SwitchMove>(move.payload);
+    const SwitchChoice& sw = std::get<SwitchChoice>(choice.payload);
 
     // Instantiating the case allocates nodes, which may reallocate the arena:
     // copy everything taken from the hole first. The field lives in the
@@ -642,8 +676,7 @@ void Search::execute(const Move& move)
     FieldId fieldId = std::get<SwitchHoleData>(hole.payload).sw;
     const SwitchField& field = std::get<SwitchField>(inst.field(fieldId));
 
-    NodeId replacement =
-        builder.instantiateSwitchCase(field, sw.caseIndex, start, end);
+    NodeId replacement = builder.instantiateSwitchCase(field, index, start, end);
     replaceChild(inst, journal, parent, sw.hole, replacement);
 }
 

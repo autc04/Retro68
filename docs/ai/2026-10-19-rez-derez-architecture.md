@@ -1112,8 +1112,8 @@ after an array hole in source order, so the number realized on each side is the
 hole's position in the parent's child list, not payload state. A hole has no
 children and no count range. Its `size` symbol has no equation, so it is
 unknown until the hole is removed. A switch hole that a move fills is replaced
-by a sequence node that records the chosen case index; the old hole node and
-its now-unreferenced size symbol stay in the arenas.
+by a sequence node that records the chosen case index; the old hole node, its
+now-unreferenced size symbol, and its cleared `parent` stay in the arenas.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
 appear only where an array or a switch has to be decided. Once element
@@ -1132,21 +1132,25 @@ size, its parent's size, and every following position unknown.
 
 ### Moves
 
-A move is one decision that advances the layout, recorded as a journaled
-mutation of the instance. It is not necessarily a hole fill: a later kind may
-choose a value for an under-determined symbol. The driver takes a checkpoint,
-applies a move, settles the graph, and either continues the search or rolls
-back. Acceptance is decided by the data-tree attempt and the recompilation
+A move is one alternative of a decision that advances the layout, recorded as
+a journaled mutation of the instance. It is not necessarily a hole fill: a
+later kind may choose a value for an under-determined symbol. The driver takes
+a checkpoint, applies a move, settles the graph, and either continues the
+search or rolls back. Acceptance is decided by the data-tree attempt and the recompilation
 check once no moves remain; a move never silently overwrites existing
 information, and a conflict fails the move.
 
-Implemented: **choose a switch branch.** The hole is replaced by the selected
-case's fields on the hole's own boundaries, and the replacement sequence
-records the case index (`SequenceData::caseIndex`). Every case is an
-alternative, so the set is complete. No key field is read: the convention in
-the type definitions is that each branch declares its key as a constant-valued
-field, so a wrong branch contradicts `CFieldValue` during propagation and is
-rolled back.
+Implemented: **choose a switch branch.** A decision is described by a `Choice`:
+the shared fields `count` and `exhaustive`, where `count` is the total number of
+alternatives (not the remaining ones) and `exhaustive` says whether they are
+all the alternatives that exist, plus a kind-specific payload variant.
+`execute(choice, index)` takes one alternative. For a switch, `count` is the
+case count, `exhaustive` is always true, and the payload is the hole; the hole
+is replaced by the selected case's fields on the hole's own boundaries, and the
+replacement sequence records the case index (`SequenceData::caseIndex`). No key
+field is read: the convention in the type definitions is that each branch
+declares its key as a constant-valued field, so a wrong branch contradicts
+`CFieldValue` during propagation and is rolled back.
 
 Planned array moves (not implemented):
 
@@ -1160,30 +1164,40 @@ Planned array moves (not implemented):
 3. **Decide the count and instantiate everything.** Replace an
    `ArrayElementsHole` with all remaining elements at once.
 
-Safe and tentative are properties of the move being taken, not of the hole. A
-move is **safe** when its decision has exactly one alternative *and* the
-enumeration is complete; it is taken without a choice frame, so a failure below
-it fails the enclosing decision. Otherwise it is **tentative** and opens a
-choice frame. When failed attempts reduce a complete set to one remaining
-alternative, that alternative is forced and is taken safe. An incomplete set
-never becomes safe by elimination: its last attempt is still a guess.
+A move is **safe** when it can be taken at any time: `exhaustive && count == 1`.
+There is nothing to fall back to, so it creates no choice frame, and a failure
+below it fails the enclosing decision. Every other move is **tentative**. The
+last alternative of a set that offered several is not safe — taking it earlier
+would have been an arbitrary pick — even though, once the others have failed,
+its failure ends the decision rather than moving on.
 
-The loop is: settle; collect the alternatives of every decision from the
-current state; apply a safe move if there is one (this is propagation, and it
-can force other decisions); otherwise try one tentative decision's
-alternatives in deterministic order, recursing after each. A contradiction
-aborts the branch and rolls it back. A stall (an unknown value) does not
-disprove the branch, but for control flow it also ends the attempt. When no
-moves remain the search attempts the reconstruction; a layout that is still
-incomplete fails that branch and the next combination is tried. The
-recompilation check runs once on the surviving tree.
+The loop is: settle; scan the layout once for decisions; apply every safe one
+(re-checking it against the instance) and, if any was applied, scan again;
+repeat until a scan yields no safe move. That scan's tentative list is then
+fresh. Pick one by priority (document order breaks ties; switches are favoured
+because a wrong branch usually dies in the settle that follows) and try its
+alternatives in order, checkpointing and rolling back each failure. The scan
+does not materialise alternatives; they exist only as an index passed to
+`execute`. After an accepted move the loop scans again rather than reusing a
+stale list. A stall (an unknown value) does not disprove the branch, but for
+control flow it also ends the attempt. When no moves remain the search attempts
+the reconstruction; a layout that is still incomplete fails that branch and the
+next combination is tried. The recompilation check runs once on the surviving
+tree.
+
+A replaced hole keeps its node but loses its parent (journaled), so a choice
+captured earlier can tell that it no longer applies. With a full re-scan after
+every accepted move that check is defensive only; it becomes load-bearing with
+the deferred enqueue mechanism.
 
 The move budget (`maxSearchBranches`) bounds finite but exponential layouts and
-counts only tentative moves; safe moves are forced and fall out of the state. It
-is not a termination measure for zero-size elements, which are simply not
-supported. Holes are not independent decisions: equations can collapse another
-decision's alternatives to a single forced move, which is why the move set is
-re-derived after every accepted move rather than fixed per hole.
+counts only tentative moves; safe moves fall out of the state and need no
+budget. It is not a termination measure for zero-size elements, which are
+simply not supported. Decisions are not independent: a value that becomes
+known can turn an array hole from "instantiate an element" into "instantiate
+everything", and a move can create new decisions inside the layout it inserts.
+That is why the move set is re-derived after every accepted move rather than
+fixed per hole.
 
 ### Labels during decoding
 

@@ -2578,6 +2578,44 @@ the key, the first leaves an array hole, and the second must win) and
 `failedDecodeLeavesTheDataPoolUntouched` (the point decoded before the array
 stopped the attempt is truncated away). 12/12 ctest entries pass.
 
+### 2026-10-26: choices are descriptors, not alternative lists
+
+The search no longer materialises a move list per decision. A decision is a
+`Choice`: the shared fields `count` (the total number of alternatives, not the
+remaining ones) and `exhaustive` (whether they are all the alternatives that
+exist), plus a payload variant whose alternative names the kind. A concrete
+move is then `(choice, index)`, which is why `Move` disappeared as a type.
+
+Safe is derived, not stored: `exhaustive && count == 1`. Keeping `count` as the
+total is what makes that stable — if it shrank as alternatives failed, the last
+remaining alternative would flip to safe, which is wrong; it was never safe to
+take earlier, even though its failure now ends the decision.
+
+The scan walks the layout once and separates decisions into safe and tentative
+without enumerating alternatives; `execute(choice, index)` reads the one it is
+given. The loop settles, applies every safe choice from the scan (re-checking
+each), rescans while anything was applied, and then picks a tentative choice by
+priority with document order breaking ties. Alternatives are tried in order
+with a checkpoint and rollback each. After an accepted move the loop rescans
+rather than reusing a stale list.
+
+`replaceChild` now detaches the replaced hole by clearing its `parent`
+(journaled), and `isViable` reads that. With a full rescan after every accepted
+move the check cannot fail yet; it is the mechanism the deferred enqueue path
+will rely on.
+
+Postponed, and recorded here so the shape is not read as complete: the enqueue
+mechanism; non-exhaustive choices (an exhausted enumeration must not fail the
+branch, needs a tried-set that survives candidate rollback); ordering and
+budgets for those; a stable identity for a choice; and skipping a non-viable
+choice at pick time instead of rescanning.
+
+Coverage: `decodeSafeChoicesBeforeBranching` (two single-case switches applied
+as a safe batch, then one branching decision),
+`rejectsWhenEveryAlternativeFails` (a complete set that fails wholesale reports
+the generic message), and `GraphSuite/replacingAHoleDetachesIt` (the hole loses
+its parent and rollback restores it). 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2870,6 +2908,10 @@ At the end of Step 26:
 - When no moves remain, the search reconstructs the data tree; an incomplete
   layout is a branch failure, so a branch that leaves an unsupported construct
   can be backtracked out of.
+- Safe choices from one scan are applied as a batch before any tentative choice
+  is taken, and the scan does not materialise a decision's alternatives.
+- A replaced hole is detached (its `parent` is cleared, journaled), and rollback
+  restores it.
 - A failed reconstruction leaves the program's data pool at its previous size.
 - `GraphEvaluator::apply` and `Journal::rollback` are safe to use with repeated
   failure/rollback cycles; both are covered by regression tests.
