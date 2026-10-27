@@ -671,7 +671,7 @@ header is not a separate struct.
 enum class NodeKind {
     Sequence, IntField, StringField,
     Label, Fill, Align,
-    ArrayElementsHole, SwitchHole
+    Array, ArrayElementsHole, SwitchHole
 };
 
 struct SequenceData {};
@@ -700,9 +700,18 @@ struct AlignData {
     FillUnit unit;
 };
 
-// DeRez-only. The elements of this array are not instantiated yet.
-struct ArrayElementsHoleData {
+// DeRez-only. One array field whose element count is not decided yet. The
+// children are the realized elements followed by one ArrayElementsHole that
+// covers the extent not realized yet. Closing the array rewrites the payload
+// to SequenceData, like filling a switch hole.
+struct ArrayData {
     FieldId array = noField;   // the ArrayField in Program
+    SymId count = noSym;       // element count; a fact once the array is closed
+};
+
+// DeRez-only. The un-realized tail of its parent ArrayData. A leaf with no
+// payload state: its size is the space left to realize.
+struct ArrayElementsHoleData {
 };
 
 // DeRez-only. The switch branch is not chosen yet.
@@ -713,7 +722,7 @@ struct SwitchHoleData {
 using NodePayload = std::variant<
     SequenceData, LabelData,
     IntFieldData, StringFieldData, FillData, AlignData,
-    ArrayElementsHoleData, SwitchHoleData
+    ArrayData, ArrayElementsHoleData, SwitchHoleData
 >;
 
 struct Node {
@@ -742,26 +751,28 @@ are mutable and are edited in place; every mutation is recorded in the
 `Journal`, so a checkpoint captures the state and rollback restores it. A
 mutation invalidates earlier states, since there is no immutable snapshot.
 
-`Sequence` is the only grouping kind. There is no `Compound`, `Array`, or
-`Switch` node: `point`/`rect` values, array elements, and the selected switch
-case all instantiate as sequences. A case sequence records its `caseIndex`, so
-the decoder can name the branch it decoded. Arrays and switches remain schema
-constructs (`ArrayField`, `SwitchField`), but their structure is resolved
-during instantiation. An unresolved array is an `ArrayElementsHole` child and
-an unresolved switch is a `SwitchHole` child; choosing a branch replaces the
-latter with a sequence.
+`Sequence` is the only grouping kind in a completed layout. There is no
+`Compound` or `Switch` node, and no completed `Array` node: `point`/`rect`
+values, array elements, and the selected switch case all instantiate as
+sequences. A case sequence records its `caseIndex`, so the decoder can name the
+branch it decoded. Arrays and switches remain schema constructs (`ArrayField`,
+`SwitchField`), but their structure is resolved during instantiation: choosing
+a switch branch replaces its hole with a sequence, and an array is an
+`ArrayData` node while its count is undecided and becomes a sequence when it
+closes (see "Partial layout and holes").
 
 `Node` has no meaningful default payload. Construct it through an explicit
 payload, or provide a clearly named `UninitializedNode` alternative if
 `Arena::reserve()` is required. Do not default it to `SequenceData`.
 
-Hole payloads are DeRez-only. A Rez layout contains none. A hole is an ordinary
-child node standing where undecoded elements or a branch would go. It has no
-boundaries and no count range, and its `size` symbol has no equation, so it
-makes its own size, its parent's size, and every following position unknown
-until it is removed. Its position, when needed, is derived like any other
-node's. The Step 6 DeRez instantiator creates holes; a Rez layout never
-contains any.
+Hole payloads are DeRez-only; a Rez layout contains none. A hole is an ordinary
+leaf child node standing where an undecoded element sequence or a branch would
+go, and it carries no count range or other payload state. It has the same
+boundaries and the same structural relation as any other node, so Add reversal
+derives its size from them; while the boundaries are unknown, the hole makes
+its own size, its parent's size, and every following position unknown. Its
+position, when needed, is derived like any other node's. The Step 6 DeRez
+instantiator creates holes; a Rez layout never contains any.
 
 Direct children are stored as a run in `ResourceInstance::childIds`, and
 `Node::children` is that run. A hole is a normal child node with a hole
@@ -772,13 +783,15 @@ Partial-layout invariants:
 - Every sequence's child list is complete; holes are explicit children.
 - A hole node has no children and no count range.
 - Children are ordered, non-overlapping, and cover the sequence's bit range.
-- An array hole sits between the elements already realized to its left and its
-  right, and the child list stays in source order.
+- An array hole sits inside its `ArrayData` node, after the elements realized
+  to its left and before those realized to its right once back-instantiation
+  exists, and the child list stays in source order. The parent of the array
+  field still has exactly one child for it.
 - There is at most one array hole per array; nested arrays and switches have
   their own holes.
-- A hole is removed when it is decided: an array hole once its elements are
-  instantiated, a switch hole once a branch is chosen. A completed layout
-  contains no holes.
+- A hole is removed when it is decided: an array hole when the array closes
+  (its elements are already realized), a switch hole once a branch is chosen. A
+  completed layout contains no holes.
 - A hole is never an overlay on a decoded node; decoded and hole payloads are
   disjoint in the child list.
 - A label is a zero-size `Label` node; labels still inside an undecoded hole
@@ -803,6 +816,14 @@ size(seq)    = end(seq) - start(seq)
 - A field contributes exactly one structural equation, `end = start + size`, a
   `CBinary` Add. A sequence contributes `size = end - start`, the same relation
   solved for its size. There are no position-specific equation kinds.
+- DeRez bounds every boundary and every node size with a check-only equation
+  (one operand, no result; working name `CRange`): `0 <= value <= resourceBits`.
+  It is not a domain propagator: it derives nothing and fails the branch when
+  the value becomes known out of range. A size whose symbol is already a known
+  constant needs no check, and value symbols are never bounded, because a
+  field's value is any `int32_t`. The bound is the actual resource size, not
+  `maxBits`, which is the format limit. Rez lays out known, non-negative
+  positions and adds no bounds.
 - `RootStart` is a `CConstant 0` equation on the root's start symbol. The
   terminal boundary follows from the chain plus the implicit trailing padding:
   every schema ends with `align byte`. In DeRez that boundary is `RootEnd`, the
@@ -1101,34 +1122,58 @@ does not require knowing addresses. A field can be placed in the tree as soon
 as its schema position is known, with its size and position left symbolic.
 Only two structural unknowns remain, and therefore there are two hole payloads:
 
-- **ArrayElementsHole** — an unknown number of repetitions of one element
-  schema. It stores the `FieldId` of the `ArrayField`; the element schema, the
-  array name, and the declared count expression are read from `Program`.
+- **ArrayElementsHole** — the extent of an array that is not realized yet. It
+  is a leaf with no payload state; its parent is the array's `ArrayData` node,
+  which names the `ArrayField` and carries the count symbol.
 - **SwitchHole** — an unresolved switch branch. It stores the `FieldId` of the
   `SwitchField`.
 
-A hole is an ordinary child node. Realized elements are siblings before and
-after an array hole in source order, so the number realized on each side is the
-hole's position in the parent's child list, not payload state. A hole has no
-children and no count range. Its `size` symbol has no equation, so it is
-unknown until the hole is removed. A switch hole that a move fills is replaced
-by a sequence node that records the chosen case index; the old hole node, its
-now-unreferenced size symbol, and its cleared `parent` stay in the arenas.
+A switch hole is an ordinary child node standing where the branch would go. A
+switch move replaces it with a sequence that records the chosen case index; the
+old hole node, its now-unreferenced size symbol, and its cleared `parent` stay
+in the arenas.
+
+An array field is instantiated as one `ArrayData` node, so its parent still has
+exactly one child for it and the decoder's one-child-per-field rule
+(`decodeFields`) holds. Its children are the realized elements, followed by one
+`ArrayElementsHole` covering the extent not realized yet:
+
+```text
+parent
+└── ArrayData{field, count}        start..end is the array's extent
+    ├── element 1                  first realized element
+    ├── element 2                  second realized element
+    └── ArrayElementsHole          the tail: the space not realized yet
+```
+
+The children tile the array's extent through shared boundaries, so no sizes are
+summed. The tail hole's size is the space left to realize; Add reversal derives
+it from the tail's two boundaries like any other node's size, and it is the
+quantity the non-negative bound rejects when an element does not fit.
+
+The count symbol is created when the array node is. For a named array it is
+also associated with the array's key, which is what `$$CountOf` and a declared
+count need; whether that association is a name-to-symbol table (rather than the
+current name-to-integer one) and how lowering refers to it is not decided yet.
+Nor is whether Rez's own arrays adopt this node and a count symbol, or stay
+plain sequences feeding the integer count table.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
-appear only where an array or a switch has to be decided. Once element
-instantiation exists, an array with a known count needs no hole: all its
-elements can be instantiated immediately, with symbolic sizes. Step 6 always
-leaves a hole, because it has no moves and rejects arrays. The DeRez driver
-uses `LayoutBuilder` directly: its data hooks default to the schema-only
-behaviour, so arrays and switches become holes; the lowering pass, `Scope`, and
-the label/count tables are the same ones Rez uses.
+appear only where an array or a switch has to be decided. Step 6 always leaves
+a hole, because it has no moves and rejects arrays. The DeRez driver uses
+`LayoutBuilder` directly: its data hooks default to the schema-only behaviour,
+so arrays and switches become holes; the lowering pass, `Scope`, and the
+label/count tables are the same ones Rez uses.
+
+A completed layout contains no holes: closing an array rewrites its `ArrayData`
+payload to `SequenceData` and the elements stay its children, exactly as
+filling a switch hole rewrites that hole to a sequence.
 
 Holes express uncertainty, not failure. When no moves remain the layout is
-complete for the decoder; that is not the same as "no holes": arrays still
-have holes and no moves, so a resource that reaches the decoder with one falls
-back to `data`. Nothing is encoded as zero: an unresolved hole makes its own
-size, its parent's size, and every following position unknown.
+complete for the decoder; that is not the same as "no holes": a layout that
+still contains one cannot be decoded, so that branch fails and the driver may
+fall back to `data`. Nothing is encoded as zero: an unresolved hole makes its
+own size, its parent's size, and every following position unknown.
 
 ### Moves
 
@@ -1152,17 +1197,43 @@ field is read: the convention in the type definitions is that each branch
 declares its key as a constant-valued field, so a wrong branch contradicts
 `CFieldValue` during propagation and is rolled back.
 
-Planned array moves (not implemented):
+Designed, not implemented: **the array decision.** While the count is unknown,
+the tail hole offers two alternatives:
 
-1. **Instantiate an element at the front.** Decode the next element of an
-   `ArrayElementsHole` and insert it immediately before the hole. The element
-   and its labels get concrete indices.
-2. **Instantiate an element at the back.** Decode one element whose end is
-   anchored by the array's end and insert it immediately after the hole. Its
-   index is `total - rightElements`; until the total is known, its index and
-   labels are symbolic.
-3. **Decide the count and instantiate everything.** Replace an
-   `ArrayElementsHole` with all remaining elements at once.
+0. **nil** — the array ends here. Assert `size(hole) == 0` (a `CConstant`
+   equation on the hole's size, which fails the branch unless the tail is
+   already empty), set `count == realized`, detach the hole, and rewrite the
+   `ArrayData` payload to `SequenceData`. The `size == 0` assertion is not
+   cosmetic: without it the array's extent would no longer be covered by its
+   children.
+1. **cons** — realize one element at the hole's start: insert the element
+   before the hole, on `[hole.start, b]`, and move the hole to `[b, hole.end]`.
+   The new tail's size follows from its boundaries.
+
+`nil` is tried first, so the search prefers the shortest interpretation. A
+wrong `nil` usually fails in the settle that follows the move: the array's end
+is already pinned by right-anchoring, or the fields after the array are pushed
+forward until a boundary leaves the resource. Where nothing pins the array's
+end, several `nil` positions can be locally consistent, and the round-trip
+check, which stays outside the search, decides. Growth terminates because every
+realized element shrinks the tail and the non-negative bound rejects the element
+that does not fit. A zero-size element does not shrink the tail, so the bound
+cannot stop that case; the branch budget bounds it today.
+
+When the count is known — from a declared count, from a `$$CountOf` value read
+back out of the resource, or from a size relation — the decision has a single
+alternative: realize `count - realized` elements (possibly none) and close. It
+is safe, so it takes the safe batch.
+
+Not implemented, later:
+
+- **Instantiate an element at the back.** Realize one element anchored by the
+  array's end, insert it after the tail hole, and move the hole's end
+  backwards. Its index is `count - rightElements`; while the count is unknown
+  its index and labels are symbolic.
+- **Count ranges.** An approximate size could bound the number of elements a
+  hole can still produce. Not needed while `nil`-first and the non-negative
+  bound keep the search finite.
 
 A move is **safe** when it can be taken at any time: `exhaustive && count == 1`.
 There is nothing to fall back to, so it creates no choice frame, and a failure
@@ -1323,14 +1394,12 @@ cursor-based left-to-right decoder.
 - **`fill`/`align`**: skip the bits; emit nothing.
 - **`label`**: the label's position is its node's derived position; record it
   under the current subscript path.
-- **`array`**:
-  - declared count: once element instantiation exists, instantiate all elements
-    if the count is evaluable; otherwise leave an `ArrayElementsHole`. Step 6
-    always leaves the hole;
-  - named count recovered from an equation: binds it (future solver);
-  - open-ended: leave a hole and let the search instantiate elements from the
-    front or the back, with a continuation check;
-  - each instantiated element gets its scope with its index.
+- **`array`**: instantiate the array node with its count symbol and one tail
+  hole; the moves then decide. A known count makes closing a single safe move
+  that realizes all remaining elements. An unknown count is `nil`-first and
+  `cons` at the front (at the back too, once back-instantiation exists); a named
+  count can also be recovered from an equation (future solver). Each realized
+  element gets its scope with its index.
 - **`switch`**: every case is a move alternative; the branch that fits is the
   one whose constant key field agrees with the stored bits. The selected case's
   sequence records its index, so the decoder emits a `Case` item (tag plus
