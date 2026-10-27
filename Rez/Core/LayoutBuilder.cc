@@ -153,17 +153,22 @@ std::vector<ExprId> LayoutBuilder::takeCompound(const SimpleField&, ScopeId,
 NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& field,
                                        bool, SymId start, SymId end)
 {
-    // DeRez has no array moves yet, so nothing pins the count; creating it is
-    // what lets a $$CountOf lower to a symbol instead of failing.
-    makeCountSym(field.name, field.loc);
-    return instantiateHole(fieldId, true, start, end, field.loc);
+    // The array node owns the extent and the count; the tail hole owns the part
+    // that is not realized yet, which is all of it until a move decides one.
+    SymId count = makeCountSym(field.name, field.loc);
+    NodeId hole = instantiateArrayHole(start, end, field.loc);
+    return makeContainer(ArrayData{fieldId, count}, {hole}, start, end,
+                         field.loc);
 }
 
 NodeId LayoutBuilder::instantiateSwitch(FieldId fieldId,
                                         const SwitchField& field, bool,
                                         SymId start, SymId end)
 {
-    return instantiateHole(fieldId, false, start, end, field.loc);
+    Node node{SwitchHoleData{fieldId}};
+    node.loc = field.loc;
+    node.size = bareSym(field.loc);
+    return addFieldNode(std::move(node), start, end);
 }
 
 void LayoutBuilder::checkListEnd(bool, yy::location)
@@ -417,14 +422,10 @@ NodeId LayoutBuilder::instantiateFillField(FieldId fieldId,
     return addFieldNode(std::move(node), start, end);
 }
 
-NodeId LayoutBuilder::instantiateHole(FieldId fieldId, bool isArray,
-                                      SymId start, SymId end,
-                                      yy::location loc)
+NodeId LayoutBuilder::instantiateArrayHole(SymId start, SymId end,
+                                           yy::location loc)
 {
-    NodePayload payload = isArray
-                              ? NodePayload{ArrayElementsHoleData{fieldId}}
-                              : NodePayload{SwitchHoleData{fieldId}};
-    Node node{std::move(payload)};
+    Node node{ArrayElementsHoleData{}};
     node.loc = loc;
     node.size = bareSym(loc);
     return addFieldNode(std::move(node), start, end);
@@ -448,11 +449,18 @@ NodeId LayoutBuilder::addFieldNode(Node node, SymId start, SymId end)
 NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
                                    SymId start, SymId end, yy::location loc)
 {
-    Node node{SequenceData{}};
+    return makeContainer(SequenceData{}, children, start, end, std::move(loc));
+}
+
+NodeId LayoutBuilder::makeContainer(NodePayload payload,
+                                    const std::vector<NodeId>& children,
+                                    SymId start, SymId end, yy::location loc)
+{
+    Node node{std::move(payload)};
     node.loc = loc;
     node.start = start;
     node.end = end;
-    // An empty sequence has no extent: its size is the constant zero, so the
+    // An empty container has no extent: its size is the constant zero, so the
     // structural relation pins its two boundaries together.
     node.size = children.empty() ? constantInt(0, loc) : bareSym(loc);
     node.children = journal.addChildIds(children);
@@ -467,7 +475,7 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
         journal.setNode(child, std::move(updated));
     }
 
-    // A sequence's size follows from its boundaries like any other node's.
+    // A container's size follows from its boundaries like any other node's.
     relateNode(start, size, end, std::move(loc));
     return id;
 }

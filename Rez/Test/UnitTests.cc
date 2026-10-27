@@ -577,6 +577,80 @@ BOOST_AUTO_TEST_CASE(everyInteriorBoundaryAndSizeIsBounded)
     BOOST_CHECK_GT(bounded, 0);
 }
 
+BOOST_AUTO_TEST_CASE(anArrayFieldIsOneNodeWithATailHole)
+{
+    RezWorld world;
+    // Identifiers are case-insensitive: the lexer stores them lowercased.
+    parseType(world, "type 'ARRY' { integer a; array Items { integer; }; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "ARRY");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal, 64);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    // One child for the array field, so the decoder's one-child-per-field rule
+    // still holds; the third child is the implicit padding.
+    BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 3u);
+    NodeId array = inst.child(root, 1);
+    const auto *data = std::get_if<ArrayData>(&inst.nodes[array].payload);
+    BOOST_REQUIRE(data);
+    BOOST_CHECK(data->array.valid());
+    BOOST_CHECK(inst.nodes[array].parent == root);
+
+    // The tail is the array's only child and spans the whole extent, so its
+    // size is the space still to realize.
+    BOOST_REQUIRE_EQUAL(inst.nodes[array].children.count, 1u);
+    NodeId tail = inst.child(array, 0);
+    BOOST_CHECK(std::get_if<ArrayElementsHoleData>(&inst.nodes[tail].payload));
+    BOOST_CHECK(inst.nodes[tail].parent == array);
+    BOOST_CHECK(inst.nodes[tail].start == inst.nodes[array].start);
+    BOOST_CHECK(inst.nodes[tail].end == inst.nodes[array].end);
+    BOOST_CHECK_THROW(graph.sizeOf(tail), UnknownValue);
+
+    // The tail is what the non-negative bound guards.
+    BOOST_CHECK(hasRangeCheck(inst, inst.nodes[tail].size));
+
+    // A named array is in the count table, and the table points at the array's
+    // own count symbol, which nothing has decided yet.
+    auto it = inst.counts.find({"items", {}});
+    BOOST_REQUIRE(it != inst.counts.end());
+    BOOST_CHECK(it->second == data->count);
+    BOOST_CHECK_THROW(graph.forceInt(data->count), UnknownValue);
+}
+
+BOOST_AUTO_TEST_CASE(anUnnamedArrayHasACountButNoTableEntry)
+{
+    RezWorld world;
+    parseType(world, "type 'ANNM' { array { integer; }; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "ANNM");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal, 32);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    // Nothing can refer to an unnamed array, so only the node carries its
+    // count.
+    NodeId array = inst.child(root, 0);
+    const auto *data = std::get_if<ArrayData>(&inst.nodes[array].payload);
+    BOOST_REQUIRE(data);
+    BOOST_CHECK(data->count.valid());
+    BOOST_CHECK(inst.counts.empty());
+}
+
 BOOST_AUTO_TEST_CASE(rezLaysOutWithoutBounds)
 {
     RezWorld world;

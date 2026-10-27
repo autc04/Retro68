@@ -246,10 +246,11 @@ std::uint64_t RezBitSource::readNodeBits(NodeId nodeId, std::size_t offset,
         case NodeKind::Label:
             return 0;
 
+        case NodeKind::Array:
         case NodeKind::ArrayElementsHole:
         case NodeKind::SwitchHole:
-            // The hole's size was readable, but its contents do not exist yet,
-            // so there is no sym to depend on.
+            // DeRez-only, and unresolved while it exists: the contents are not
+            // there yet, so there is no sym to depend on.
             throw UnknownValue("peek into an unresolved hole", std::move(loc));
 
         case NodeKind::Sequence:
@@ -406,6 +407,9 @@ void Materializer::emitNode(NodeId id)
         case NodeKind::Label:
             break;
 
+        case NodeKind::Array:
+            fail("unresolved array in layout", node.loc);
+
         case NodeKind::ArrayElementsHole:
         case NodeKind::SwitchHole:
             fail("unresolved hole in layout", node.loc);
@@ -465,6 +469,7 @@ void Materializer::dumpNode(std::ostringstream& out, NodeId id, int depth)
         case NodeKind::Label: kind = "label"; break;
         case NodeKind::Fill: kind = "fill"; break;
         case NodeKind::Align: kind = "align"; break;
+        case NodeKind::Array: kind = "array"; break;
         case NodeKind::ArrayElementsHole: kind = "array-elements-hole"; break;
         case NodeKind::SwitchHole: kind = "switch-hole"; break;
     }

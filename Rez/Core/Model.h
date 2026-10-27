@@ -364,6 +364,7 @@ enum class NodeKind
     Label,
     Fill,
     Align,
+    Array,
     ArrayElementsHole,
     SwitchHole
 };
@@ -403,11 +404,19 @@ struct AlignData
     FillUnit unit;
 };
 
-// DeRez-only. Stands for the still-unresolved elements of an array.
-struct ArrayElementsHoleData
+// DeRez-only. One array field whose element count is not decided yet. The
+// children are the realized elements followed by one ArrayElementsHole that
+// covers the extent not realized yet. Closing the array rewrites the payload to
+// SequenceData, like filling a switch hole.
+struct ArrayData
 {
     FieldId array = noField;   // the ArrayField in Program
+    SymId count = noSym;       // element count; a fact once the array is closed
 };
+
+// DeRez-only. The un-realized tail of its parent ArrayData. A leaf with no
+// payload state: its size is the space left to realize.
+struct ArrayElementsHoleData {};
 
 // DeRez-only. Stands for an unresolved switch branch.
 struct SwitchHoleData
@@ -417,7 +426,8 @@ struct SwitchHoleData
 
 using NodePayload = std::variant<SequenceData, LabelData, IntFieldData,
                                  StringFieldData, FillData, AlignData,
-                                 ArrayElementsHoleData, SwitchHoleData>;
+                                 ArrayData, ArrayElementsHoleData,
+                                 SwitchHoleData>;
 
 struct Node
 {
@@ -447,6 +457,7 @@ inline NodeKind nodeKind(const Node& node)
             [](const StringFieldData&) { return NodeKind::StringField; },
             [](const FillData&) { return NodeKind::Fill; },
             [](const AlignData&) { return NodeKind::Align; },
+            [](const ArrayData&) { return NodeKind::Array; },
             [](const ArrayElementsHoleData&)
             { return NodeKind::ArrayElementsHole; },
             [](const SwitchHoleData&) { return NodeKind::SwitchHole; },

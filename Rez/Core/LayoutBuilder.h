@@ -69,13 +69,17 @@ protected:
                                     SymId end);
     NodeId instantiateFillField(FieldId fieldId, const FillField& field,
                                 SymId start, SymId end);
-    NodeId instantiateHole(FieldId fieldId, bool isArray, SymId start, SymId end,
-                           yy::location loc);
+    // The un-realized tail of an ArrayData node.
+    NodeId instantiateArrayHole(SymId start, SymId end, yy::location loc);
 
     // Adds a single-node field and relates its boundaries.
     NodeId addFieldNode(Node node, SymId start, SymId end);
     NodeId makeSequence(const std::vector<NodeId>& children, SymId start,
                         SymId end, yy::location loc);
+    // A node with children that tile its extent: a sequence or an array.
+    NodeId makeContainer(NodePayload payload,
+                         const std::vector<NodeId>& children, SymId start,
+                         SymId end, yy::location loc);
 
     // Every node relates its boundaries through its size: `end = start + size`.
     // Add is invertible, so a container whose children define the end derives
