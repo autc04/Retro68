@@ -5,11 +5,11 @@
 #include <cstdint>
 #include <map>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "Overloads.h"
 #include "TypeSpec.h"
 #include "Value.h"
 
@@ -426,27 +426,16 @@ struct Node
 inline NodeKind nodeKind(const Node& node)
 {
     return std::visit(
-        [](const auto& data) -> NodeKind
-        {
-            using T = std::decay_t<decltype(data)>;
-            if constexpr(std::is_same_v<T, SequenceData>)
-                return NodeKind::Sequence;
-            else if constexpr(std::is_same_v<T, LabelData>)
-                return NodeKind::Label;
-            else if constexpr(std::is_same_v<T, IntFieldData>)
-                return NodeKind::IntField;
-            else if constexpr(std::is_same_v<T, StringFieldData>)
-                return NodeKind::StringField;
-            else if constexpr(std::is_same_v<T, FillData>)
-                return NodeKind::Fill;
-            else if constexpr(std::is_same_v<T, AlignData>)
-                return NodeKind::Align;
-            else if constexpr(std::is_same_v<T, ArrayElementsHoleData>)
-                return NodeKind::ArrayElementsHole;
-            else if constexpr(std::is_same_v<T, SwitchHoleData>)
-                return NodeKind::SwitchHole;
-            else
-                static_assert(sizeof(T) == 0, "unhandled node payload");
+        overloads{
+            [](const SequenceData&) { return NodeKind::Sequence; },
+            [](const LabelData&) { return NodeKind::Label; },
+            [](const IntFieldData&) { return NodeKind::IntField; },
+            [](const StringFieldData&) { return NodeKind::StringField; },
+            [](const FillData&) { return NodeKind::Fill; },
+            [](const AlignData&) { return NodeKind::Align; },
+            [](const ArrayElementsHoleData&)
+            { return NodeKind::ArrayElementsHole; },
+            [](const SwitchHoleData&) { return NodeKind::SwitchHole; },
         },
         node.payload);
 }

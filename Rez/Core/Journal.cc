@@ -1,8 +1,9 @@
 #include "Core/Journal.h"
 
 #include <stdexcept>
-#include <type_traits>
 #include <utility>
+
+#include "Core/Overloads.h"
 
 void Journal::checkpoint()
 {
@@ -176,10 +177,8 @@ void Journal::setCount(const LabelKey& key, std::uint32_t value)
 void Journal::undo(const Entry& entry)
 {
     std::visit(
-        [&](const auto& e)
-        {
-            using T = std::decay_t<decltype(e)>;
-            if constexpr(std::is_same_v<T, Allocation>)
+        overloads{
+            [&](const Allocation& e)
             {
                 switch(e.kind)
                 {
@@ -208,25 +207,23 @@ void Journal::undo(const Entry& entry)
                         inst.arrayConstraints.resize(e.size);
                         break;
                 }
-            }
-            else if constexpr(std::is_same_v<T, SymChange>)
-                inst.syms[e.id] = e.old;
-            else if constexpr(std::is_same_v<T, NodeChange>)
-                inst.nodes[e.id] = e.old;
-            else if constexpr(std::is_same_v<T, LabelChange>)
+            },
+            [&](const SymChange& e) { inst.syms[e.id] = e.old; },
+            [&](const NodeChange& e) { inst.nodes[e.id] = e.old; },
+            [&](const LabelChange& e)
             {
                 if(e.existed)
                     inst.labels[e.key] = e.old;
                 else
                     inst.labels.erase(e.key);
-            }
-            else if constexpr(std::is_same_v<T, CountChange>)
+            },
+            [&](const CountChange& e)
             {
                 if(e.existed)
                     inst.counts[e.key] = e.old;
                 else
                     inst.counts.erase(e.key);
-            }
+            },
         },
         entry);
 }
