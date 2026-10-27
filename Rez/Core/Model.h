@@ -294,10 +294,24 @@ struct CFieldValue
     bool isUnsigned = false;
 };
 
+// A range check.
+//
+// operands: [a]
+// throws unless lo <= a <= hi
+//
+// The only equation without a result: it derives nothing, so it never
+// propagates, and it fails the branch when `a` becomes known outside the
+// range. DeRez uses it to keep every position and size inside the resource.
+struct CRange
+{
+    std::int32_t lo = 0;
+    std::int32_t hi = 0;
+};
+
 using EquationData = std::variant<CConstant, CBinary, CUnary, CPeek,
                                   CFillSize, CAlignSize, CStringSize,
                                   CPrefixedStringSize, CScannedStringSize,
-                                  CDeclaredStringSize, CFieldValue>;
+                                  CDeclaredStringSize, CFieldValue, CRange>;
 
 // A relation over syms. operands[0] is the conventional output; nothing in the
 // data structure enforces that, and a future equation may be solved for any

@@ -103,6 +103,9 @@ private:
     void tryEvaluate(const CConstant& data, std::span<const Value* const> in,
                      std::span<std::optional<Value>> out,
                      const yy::location& loc);
+    void tryEvaluate(const CRange& data, std::span<const Value* const> in,
+                     std::span<std::optional<Value>> out,
+                     const yy::location& loc);
     void tryEvaluate(const CBinary& data, std::span<const Value* const> in,
                      std::span<std::optional<Value>> out,
                      const yy::location& loc);

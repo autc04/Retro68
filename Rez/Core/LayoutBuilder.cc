@@ -71,13 +71,11 @@ NodeId LayoutBuilder::build(const TypeDefinition& type)
     {
         // Resources are byte-granular, so every schema ends with an implicit
         // `align byte`. The declared fields end at their own boundary and the
-        // padding covers the rest of the root's extent.
-        SymId contentEnd = bareSym(loc);
+        // padding covers the rest of the root's extent. An empty field list has
+        // no boundary of its own: the padding starts where the root does.
+        SymId contentEnd = type.fields.count ? boundarySym(loc) : start;
         children = instantiateFieldList(type.fields, false, start, contentEnd,
                                         loc);
-        if(children.empty())
-            addEquationTo(journal, contentEnd, CBinary{BinOp::Add},
-                          {start, constantInt(0, loc)}, loc);
 
         Node padding{AlignData{FillUnit::Byte}};
         padding.loc = loc;
@@ -183,7 +181,7 @@ LayoutBuilder::instantiateFieldList(IdList<FieldTag> fields, bool inElement,
     boundaries.reserve(fields.count + 1);
     boundaries.push_back(start);
     for(std::uint32_t i = 1; i < fields.count; ++i)
-        boundaries.push_back(bareSym(loc));
+        boundaries.push_back(boundarySym(loc));
     boundaries.push_back(end);
 
     std::vector<NodeId> children;
@@ -373,7 +371,7 @@ NodeId LayoutBuilder::instantiateCompoundField(FieldId fieldId,
     boundaries.reserve(expected + 1);
     boundaries.push_back(start);
     for(std::size_t i = 1; i < expected; ++i)
-        boundaries.push_back(bareSym(f.loc));
+        boundaries.push_back(boundarySym(f.loc));
     boundaries.push_back(end);
 
     std::vector<NodeId> children;
@@ -440,8 +438,7 @@ NodeId LayoutBuilder::addFieldNode(Node node, SymId start, SymId end)
 
     // The field defines its end, which is the shared boundary with its next
     // sibling (or the enclosing sequence's end).
-    addEquationTo(journal, end, CBinary{BinOp::Add}, {start, size},
-                  std::move(loc));
+    relateNode(start, size, end, std::move(loc));
     return id;
 }
 
@@ -452,7 +449,9 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
     node.loc = loc;
     node.start = start;
     node.end = end;
-    node.size = bareSym(loc);
+    // An empty sequence has no extent: its size is the constant zero, so the
+    // structural relation pins its two boundaries together.
+    node.size = children.empty() ? constantInt(0, loc) : bareSym(loc);
     node.children = journal.addChildIds(children);
 
     NodeId id = journal.addNode(std::move(node));
@@ -465,15 +464,34 @@ NodeId LayoutBuilder::makeSequence(const std::vector<NodeId>& children,
         journal.setNode(child, std::move(updated));
     }
 
-    // An empty sequence has nothing to define its end, so it links the two
-    // boundaries itself.
-    if(children.empty())
-        addEquationTo(journal, end, CBinary{BinOp::Add},
-                      {start, constantInt(0, loc)}, loc);
-
-    // A sequence's size is the distance between its two boundaries.
-    addEquationTo(journal, size, CBinary{BinOp::Sub}, {end, start}, loc);
+    // A sequence's size follows from its boundaries like any other node's.
+    relateNode(start, size, end, std::move(loc));
     return id;
+}
+
+void LayoutBuilder::relateNode(SymId start, SymId size, SymId end,
+                               yy::location loc)
+{
+    addEquationTo(journal, end, CBinary{BinOp::Add}, {start, size}, loc);
+    boundToResource(size, std::move(loc));
+}
+
+SymId LayoutBuilder::boundarySym(yy::location loc)
+{
+    SymId sym = bareSym(loc);
+    boundToResource(sym, loc);
+    return sym;
+}
+
+void LayoutBuilder::boundToResource(SymId sym, yy::location loc)
+{
+    // Rez lays out known, non-negative positions; only DeRez searches a space in
+    // which a boundary or size can turn out to be impossible.
+    if(!resourceBits)
+        return;
+
+    journal.addEquation(CRange{0, static_cast<std::int32_t>(*resourceBits)},
+                        {sym}, std::move(loc));
 }
 
 SymId LayoutBuilder::bareSym(yy::location loc)

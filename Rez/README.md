@@ -108,7 +108,7 @@ Created inside `compileResource` (`Rez/Core/Compile.cc`), never stored beyond on
 | `counts` | `(array name, subscript path) → element count` | `Rez/Core/Model.h` |
 | `arrayConstraints` | Declared-count checks evaluated after instantiation | `Rez/Core/Model.h` |
 
-Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Position boundaries are assigned during instantiation, top-down: every instantiate function receives its node's `start` and `end`, a field emits `end = start + size`, and a sequence emits `size = end - start`.
+Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into an equation with an explicit operand list. A schema expression is a template reused by every element/resource; each occurrence gets its own symbols. The compiler defers lowering to a second pass so that every label and count exists before an identifier is resolved. Position boundaries are assigned during instantiation, top-down: every instantiate function receives its node's `start` and `end`, and every node emits the same relation, `end = start + size`.
 
 ### Layout tree node kinds
 

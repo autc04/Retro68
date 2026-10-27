@@ -50,9 +50,11 @@ protected:
     // --- shared machinery ---
 
     // Every instantiate function receives the node's two boundary symbols and
-    // returns a node whose start and end are exactly those. A leaf defines the
-    // end from `end = start + size`; a sequence derives `size = end - start`
-    // and gives each child a pair of shared boundaries.
+    // returns a node whose start and end are exactly those. Every node relates
+    // the three through `end = start + size`; because Add is invertible, a
+    // sequence, whose children pin the end, derives its size from the same
+    // relation rather than needing a second shape. A sequence gives each child
+    // a pair of shared boundaries.
     std::vector<NodeId> instantiateFieldList(IdList<FieldTag> fields,
                                              bool inElement, SymId start,
                                              SymId end, yy::location loc);
@@ -74,6 +76,17 @@ protected:
     NodeId addFieldNode(Node node, SymId start, SymId end);
     NodeId makeSequence(const std::vector<NodeId>& children, SymId start,
                         SymId end, yy::location loc);
+
+    // Every node relates its boundaries through its size: `end = start + size`.
+    // Add is invertible, so a container whose children define the end derives
+    // its size from the same equation; there is no second shape. In DeRez the
+    // size must also lie inside the resource.
+    void relateNode(SymId start, SymId size, SymId end, yy::location loc);
+    // A boundary between two siblings, bounded to the resource in DeRez.
+    SymId boundarySym(yy::location loc);
+    // A check-only range equation on a boundary or size. Skipped only when
+    // there is no resource size (Rez).
+    void boundToResource(SymId sym, yy::location loc);
     SymId bareSym(yy::location loc);
     SymId constantInt(std::int32_t value, yy::location loc);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);

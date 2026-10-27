@@ -597,8 +597,8 @@ time. Instead, instantiation runs in two passes:
    nodes, register all labels and counts, and record which `ExprId` belongs to
    which field width, value, fill count, etc., along with the `ScopeId` needed
    to lower it. Every instantiate function receives its node's two boundary
-   symbols and emits the node's structural relation as it goes: `end = start +
-   size` for a field, `size = end - start` for a sequence.
+   symbols and emits the node's structural relation as it goes: every node,
+   leaf or container, contributes `end = start + size`.
 2. **Expression pass.** Lower each recorded `(ExprId, ScopeId)` pair into the
    symbol graph.
 
@@ -813,24 +813,23 @@ size(seq)    = end(seq) - start(seq)
   A sequence's start is its first child's start; its end is its last child's
   end. The positional pass in `Rez/Core/GraphBuild.cc` assigns `end` top-down
   and leaves the `start` symbols allocated during instantiation untouched.
-- A field contributes exactly one structural equation, `end = start + size`, a
-  `CBinary` Add. A sequence contributes `size = end - start`, the same relation
-  solved for its size. There are no position-specific equation kinds.
-- DeRez bounds every boundary and every node size with a check-only equation
-  (one operand, no result; working name `CRange`): `0 <= value <= resourceBits`.
+- Every node contributes exactly one structural equation, `end = start + size`,
+  a `CBinary` Add. A container, whose children pin its end, derives its size
+  from the same equation by adding in reverse, so there is no second shape and
+  no position-specific equation kind.
+- DeRez bounds every interior boundary and every node size with a check-only
+  equation (one operand, no result; `CRange`): `0 <= value <= resourceBits`.
   It is not a domain propagator: it derives nothing and fails the branch when
-  the value becomes known out of range. A size whose symbol is already a known
-  constant needs no check, and value symbols are never bounded, because a
-  field's value is any `int32_t`. The bound is the actual resource size, not
-  `maxBits`, which is the format limit. Rez lays out known, non-negative
-  positions and adds no bounds.
+  the value becomes known out of range. Value symbols are never bounded,
+  because a field's value is any `int32_t`. The bound is the actual resource
+  size, not `maxBits`, which is the format limit. Rez lays out known,
+  non-negative positions and adds no bounds.
 - `RootStart` is a `CConstant 0` equation on the root's start symbol. The
   terminal boundary follows from the chain plus the implicit trailing padding:
   every schema ends with `align byte`. In DeRez that boundary is `RootEnd`, the
   resource size.
-- An empty sequence has no extent: one copy equation (`CBinary` Add with zero)
-  links its incoming boundary to its outgoing one, and its size is the constant
-  zero.
+- An empty sequence has no extent: its size is the constant zero, and the one
+  structural relation pins its two boundaries together.
 - The chain can be walked in either direction where the relations allow it:
   Add inversion gives `size = end - start` and `start = end - size`, so a
   position can be derived from a later one. A label reference is an Add copy
@@ -958,11 +957,12 @@ so neighbouring siblings share a symbol and no linking equation is needed.
   for lowering.
 - `Fill`/`Align`: create the node; record count expressions for lowering.
 
-Structural relations are emitted during instantiation: a field defines `end =
-start + size`, a sequence derives `size = end - start`, and an empty sequence
-links its own boundaries (`end = start + 0`). The root's start is the constant
-zero and its end is defined by the implicit trailing `align byte`; in DeRez
-that end symbol is `RootEnd`, the resource size.
+Structural relations are emitted during instantiation: every node contributes
+`end = start + size`, and a sequence's size follows from that same relation
+because its children pin the end. An empty sequence's size is the constant
+zero. The root's start is the constant zero and its end is defined by the
+implicit trailing `align byte`; in DeRez that end symbol is `RootEnd`, the
+resource size.
 
 **Pass 2 — lowering:**
 

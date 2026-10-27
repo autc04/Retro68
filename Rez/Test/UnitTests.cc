@@ -300,6 +300,18 @@ static void resolveSym(ResourceInstance& inst, Journal& journal, SymId id,
     journal.addEquation(CConstant{Value{value}}, {id}, yy::location());
 }
 
+static bool hasRangeCheck(const ResourceInstance& inst, SymId sym)
+{
+    for(IncidenceId id = inst.syms[sym].incidences; id.valid();
+        id = inst.incidences[id].next)
+    {
+        const Equation& equation = inst.equations[inst.incidences[id].equation];
+        if(std::get_if<CRange>(&equation.data))
+            return true;
+    }
+    return false;
+}
+
 BOOST_AUTO_TEST_CASE(holeSizeStaysUnknownUntilResolved)
 {
     ResourceInstance inst;
@@ -474,6 +486,122 @@ BOOST_AUTO_TEST_CASE(noImplicitPaddingWhenTheEndIsByteAligned)
     BOOST_REQUIRE_EQUAL(inst.nodes[root].children.count, 2u);
     BOOST_CHECK(inst.nodes[root].end == inst.rootEnd);
     BOOST_CHECK_EQUAL(graph.sizeOf(root), 24u);
+}
+
+BOOST_AUTO_TEST_CASE(rangeCheckFailsWhenTheValueLeavesTheRange)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // In range and unknown are both fine; a check derives nothing.
+    SymId inside = constantSym(journal, 10);
+    SymId unknown = journal.addSym(Sym{});
+    journal.addEquation(CRange{0, 10}, {inside}, yy::location());
+    journal.addEquation(CRange{0, 10}, {unknown}, yy::location());
+    graph.apply(journal.takePendingEquations());
+    BOOST_CHECK_EQUAL(graph.forceInt(inside), 10);
+    BOOST_CHECK_THROW(graph.forceInt(unknown), UnknownValue);
+
+    // The failure comes when the value appears, not when the check is added.
+    resolveSym(inst, journal, unknown, 11);
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
+
+    // The lower bound is checked the same way.
+    SymId negative = constantSym(journal, -1);
+    journal.addEquation(CRange{0, 10}, {negative}, yy::location());
+    BOOST_CHECK_THROW(graph.apply(journal.takePendingEquations()), EvalError);
+}
+
+BOOST_AUTO_TEST_CASE(sequenceSizeFollowsFromItsBoundaries)
+{
+    RezWorld world;
+    parseType(world, "type 'PTSZ' { point; byte; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "PTSZ");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // 2 * 16 bits for the point and 8 for the byte: five bytes, so the
+    // implicit padding is zero.
+    LayoutBuilder builder(inst, journal, 40);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    // The sequence has no equation of its own beyond `end = start + size`: its
+    // children pin the end, and the size follows from the same relation.
+    NodeId point = inst.child(root, 0);
+    BOOST_CHECK_EQUAL(graph.endOf(point), 32u);
+    BOOST_CHECK_EQUAL(graph.sizeOf(point), 32u);
+}
+
+BOOST_AUTO_TEST_CASE(everyInteriorBoundaryAndSizeIsBounded)
+{
+    RezWorld world;
+    parseType(world, "type 'BNDS' { integer a; array { integer; }; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "BNDS");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    // 16 bits of content in an 8-byte resource; the rest is up to the hole.
+    LayoutBuilder builder(inst, journal, 64);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    // Every size is bounded, and so is every boundary except the two resource
+    // anchors, which are constants by construction.
+    SymId rootStart = inst.nodes[root].start;
+    SymId rootEnd = inst.nodes[root].end;
+    int bounded = 0;
+    inst.nodes.forEach(
+        [&](NodeId, const Node& node)
+        {
+            for(SymId sym : {node.start, node.end, node.size})
+            {
+                if(!sym.valid() || sym == rootStart || sym == rootEnd)
+                    continue;
+                ++bounded;
+                BOOST_CHECK(hasRangeCheck(inst, sym));
+            }
+        });
+    BOOST_CHECK_GT(bounded, 0);
+}
+
+BOOST_AUTO_TEST_CASE(rezLaysOutWithoutBounds)
+{
+    RezWorld world;
+    parseType(world, "type 'RZNO' { integer a; point; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "RZNO");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal);
+    builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    // No resource size means no bounds: Rez lays out known positions.
+    inst.nodes.forEach(
+        [&](NodeId, const Node& node)
+        {
+            for(SymId sym : {node.start, node.end, node.size})
+                if(sym.valid())
+                    BOOST_CHECK(!hasRangeCheck(inst, sym));
+        });
 }
 
 BOOST_AUTO_TEST_CASE(replacingAHoleDetachesIt)

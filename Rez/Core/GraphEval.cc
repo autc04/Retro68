@@ -277,6 +277,22 @@ void GraphEvaluator::tryEvaluate(const CConstant& data,
     out[0] = data.value;
 }
 
+void GraphEvaluator::tryEvaluate(const CRange& data,
+                                 std::span<const Value* const> in,
+                                 std::span<std::optional<Value>>,
+                                 const yy::location& loc)
+{
+    // operands: [a]. No result: the equation only fails the branch.
+    if(!in[0])
+        return;
+
+    std::int32_t value = toInt(*in[0], loc);
+    if(value < data.lo || value > data.hi)
+        fail("value " + std::to_string(value) + " is outside "
+                 + std::to_string(data.lo) + ".." + std::to_string(data.hi),
+             loc);
+}
+
 void GraphEvaluator::tryEvaluate(const CBinary& data,
                                  std::span<const Value* const> in,
                                  std::span<std::optional<Value>> out,
