@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,16 @@ public:
     NodeId instantiateSwitchCase(const SwitchField& field,
                                  std::uint32_t caseIndex, SymId start,
                                  SymId end);
+
+    // The un-realized tail of an ArrayData node, spanning the given extent.
+    NodeId instantiateArrayHole(SymId start, SymId end, yy::location loc);
+
+    // Realize one element of an array at its one-based `index`, starting at
+    // `start`. The element's trailing boundary is fresh, so the caller can move
+    // the tail onto it; the returned node's `start` and `end` are the element's
+    // boundaries.
+    NodeId instantiateArrayElement(FieldId arrayField, std::uint32_t index,
+                                   SymId start);
 
 protected:
     // --- data hooks; the defaults are the schema-only behaviour ---
@@ -69,8 +80,6 @@ protected:
                                     SymId end);
     NodeId instantiateFillField(FieldId fieldId, const FillField& field,
                                 SymId start, SymId end);
-    // The un-realized tail of an ArrayData node.
-    NodeId instantiateArrayHole(SymId start, SymId end, yy::location loc);
 
     // Adds a single-node field and relates its boundaries.
     NodeId addFieldNode(Node node, SymId start, SymId end);
@@ -95,9 +104,10 @@ protected:
     SymId constantInt(std::int32_t value, yy::location loc);
 
     // Creates an array's count symbol and, when the array is named, registers
-    // it under the current subscript path so that `$$CountOf` and a declared
-    // count can refer to it. Nothing pins the count until the array resolves.
-    SymId makeCountSym(const std::string& name, yy::location loc);
+    // it under the current subscript path so that `$$CountOf` can refer to it.
+    // A declared count is the same fact from the other side: `count ==
+    // declared`. Nothing else pins the count until the array resolves.
+    SymId makeArrayCount(FieldId fieldId, const ArrayField& field);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
     ScopeId makeScope(FieldId field, yy::location loc);
     yy::location fieldLoc(FieldId field) const;
@@ -113,10 +123,12 @@ protected:
     bool assumeByteAlignedEnd = false;
 };
 
-// Replace `hole` among `parent`'s children with `replacement`, rewriting the
-// parent's journaled child run. The old node stays in the arena, unreferenced;
-// its equations remain consistent because the replacement reuses its
-// boundaries.
+// Replace `hole` among `parent`'s children with `replacements`, rewriting the
+// parent's journaled child run and detaching the hole. The old node stays in
+// the arena, unreferenced; its equations remain consistent because the
+// replacements sit on its boundaries.
+void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
+                  NodeId hole, std::span<const NodeId> replacements);
 void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
                   NodeId hole, NodeId replacement);
 

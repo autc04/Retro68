@@ -152,7 +152,7 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
 
     // The count symbol exists before the elements are lowered, so an element
     // expression can refer to it; the realized count pins it below.
-    SymId countSym = makeCountSym(f.name, f.loc);
+    SymId countSym = makeArrayCount(fieldId, f);
 
     std::vector<NodeId> elements;
     std::uint32_t slots = countSlots(f.fields);
@@ -221,19 +221,12 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
     path = savedPath;
     indices = savedIndices;
 
-    // The realized element count pins the count symbol, and a declared count is
-    // the same fact from the other side: `count == declared` either confirms it
-    // or contradicts. Unnamed arrays get the declared-count check too.
+    // The realized element count pins the count symbol. A declared count, if
+    // there is one, already added `count == declared` when the array was
+    // instantiated, so a mismatch is an ordinary contradiction.
     addEquationTo(journal, countSym,
                   CConstant{Value{static_cast<std::int32_t>(elements.size())}},
                   {}, f.loc);
-    if(f.count.valid())
-    {
-        ScopeId scope = makeScope(fieldId, f.loc);
-        SymId declared = pendingSym(f.count, scope, f.loc);
-        addEquationTo(journal, countSym, CBinary{BinOp::Add},
-                      {declared, constantInt(0, f.loc)}, f.loc);
-    }
 
     if(!elements.empty())
         addEquationTo(journal, end, CBinary{BinOp::Add},

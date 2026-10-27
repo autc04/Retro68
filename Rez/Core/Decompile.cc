@@ -1,6 +1,7 @@
 #include "Core/Decompile.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -19,6 +20,7 @@
 #include "Core/GraphEval.h"
 #include "Core/Journal.h"
 #include "Core/LayoutBuilder.h"
+#include "Core/Overloads.h"
 #include "Diagnostic.h"
 
 namespace
@@ -448,9 +450,10 @@ bool LayoutDecoder::decodeSwitch(const SwitchField& field, NodeId node,
 // Move search
 //
 // A decision that advances the layout is a `Choice`; one alternative of it is
-// a move. The only kind so far fills a switch hole with one of its cases. A
-// switch's alternatives are complete: every case is known from the schema, so
-// exhausting them for a decision proves that no branch of it fits.
+// a move. A switch decision fills its hole with one of its cases; an array
+// decision either closes its tail or realizes one more element. Both
+// enumerations are complete, so exhausting the alternatives of a decision
+// proves that no branch of it fits.
 //
 // The search is translation-local: the driver constructs one per resource run.
 // It is not an architectural component.
@@ -462,13 +465,21 @@ struct SwitchChoice
     NodeId hole = noNode;
 };
 
+// An array whose tail is not realized yet. With an unknown count the
+// alternatives are nil and cons; with a known count there is one, which
+// realizes what is missing and closes.
+struct ArrayChoice
+{
+    NodeId hole = noNode;   // the tail; its parent is the array node
+};
+
 // One decision, with the fields every kind shares. `count` is the total number
 // of alternatives, not how many are left to try; the loop tracks the index.
 struct Choice
 {
     std::uint32_t count = 0;
     bool exhaustive = false;   // these are all the alternatives there are
-    std::variant<SwitchChoice> payload;
+    std::variant<SwitchChoice, ArrayChoice> payload;
 };
 
 // Taking a move is safe when it can be made at any time: the decision offers
@@ -480,20 +491,21 @@ bool isSafe(const Choice& choice)
     return choice.exhaustive && choice.count == 1;
 }
 
-// Is the decision still applicable? A replaced hole is detached from the tree,
+// Is the decision still applicable? A decided hole is detached from the tree,
 // which the journal restores on rollback.
 bool isViable(const Choice& choice, const ResourceInstance& inst)
 {
-    if(const auto *sw = std::get_if<SwitchChoice>(&choice.payload))
-        return inst.nodes[sw->hole].parent.valid();
-    return false;
+    NodeId hole =
+        std::visit([](const auto& c) { return c.hole; }, choice.payload);
+    return inst.nodes[hole].parent.valid();
 }
 
-// Lower runs first. Switches are the only kind; a wrong branch usually dies in
-// the settle that follows the move, because each case carries its key constant.
-int priority(const Choice&)
+// Lower runs first. A wrong switch branch usually dies in the settle that
+// follows the move, because each case carries its key constant; an array
+// decision may have to search element by element.
+int priority(const Choice& choice)
 {
-    return 0;
+    return std::holds_alternative<SwitchChoice>(choice.payload) ? 0 : 1;
 }
 
 // What one scan found, in document order. The tentative list keeps that order,
@@ -533,6 +545,16 @@ private:
 
     // Take alternative `index` of `choice`, which must be viable.
     void execute(const Choice& choice, std::uint32_t index);
+    void executeSwitch(const SwitchChoice& choice, std::uint32_t index);
+    void executeArray(const ArrayChoice& choice, std::uint32_t index);
+
+    // Realize one element at the tail's start and replace the tail with the
+    // element and a new tail; returns the new tail.
+    NodeId growArray(NodeId arrayId, FieldId arrayField, NodeId tail);
+
+    // Assert that the tail is empty, pin the count to the realized elements and
+    // turn the array node into a sequence.
+    void closeArray(NodeId arrayId, NodeId tail);
 
     // Reconstruct the data tree from the current layout. A layout that is not
     // complete is a failure of this branch, not an error: it only means that
@@ -658,18 +680,44 @@ void Search::scan(NodeId node, Choices& choices) const
         return;
     }
 
+    if(const auto *array = std::get_if<ArrayData>(&current.payload))
+    {
+        if(current.children.count == 0)
+            return;   // malformed: no tail; the reconstruction will fail
+
+        // The tail is always the last child, after the realized elements. A
+        // count that is already a fact leaves nothing to choose.
+        NodeId tail = inst.child(node, current.children.count - 1);
+        bool known = inst.syms[array->count].state == SymState::Known;
+        Choice choice = Choice{known ? 1u : 2u, true, ArrayChoice{tail}};
+        if(isSafe(choice))
+            choices.safe.push_back(choice);
+        else
+            choices.tentative.push_back(choice);
+
+        // Elements realized so far may hold decisions of their own.
+    }
+
     for(std::uint32_t i = 0; i < current.children.count; ++i)
         scan(inst.child(node, i), choices);
 }
 
 void Search::execute(const Choice& choice, std::uint32_t index)
 {
-    const SwitchChoice& sw = std::get<SwitchChoice>(choice.payload);
+    std::visit(
+        overloads{
+            [&](const SwitchChoice& sw) { executeSwitch(sw, index); },
+            [&](const ArrayChoice& ar) { executeArray(ar, index); },
+        },
+        choice.payload);
+}
 
+void Search::executeSwitch(const SwitchChoice& choice, std::uint32_t index)
+{
     // Instantiating the case allocates nodes, which may reallocate the arena:
     // copy everything taken from the hole first. The field lives in the
     // program, which a move never mutates.
-    const Node& hole = inst.nodes[sw.hole];
+    const Node& hole = inst.nodes[choice.hole];
     NodeId parent = hole.parent;
     SymId start = hole.start;
     SymId end = hole.end;
@@ -677,7 +725,83 @@ void Search::execute(const Choice& choice, std::uint32_t index)
     const SwitchField& field = std::get<SwitchField>(inst.field(fieldId));
 
     NodeId replacement = builder.instantiateSwitchCase(field, index, start, end);
-    replaceChild(inst, journal, parent, sw.hole, replacement);
+    replaceChild(inst, journal, parent, choice.hole, replacement);
+}
+
+void Search::executeArray(const ArrayChoice& choice, std::uint32_t index)
+{
+    // Everything taken from the tree first: growing allocates nodes and the
+    // arenas reallocate.
+    NodeId arrayId = inst.nodes[choice.hole].parent;
+    ArrayData data = std::get<ArrayData>(inst.nodes[arrayId].payload);
+    NodeId tail = choice.hole;
+
+    if(inst.syms[data.count].state == SymState::Known)
+    {
+        // The count is a fact in this branch, so there is nothing to choose:
+        // realize what is missing and close. Settling after each element lets
+        // the tail's bound reject an element that does not fit before the loop
+        // can grow past it.
+        graph.apply(journal.takePendingEquations());
+        std::int32_t target = graph.forceInt(data.count);
+        for(;;)
+        {
+            std::int32_t realized =
+                static_cast<std::int32_t>(inst.nodes[arrayId].children.count)
+                - 1;
+            if(realized >= target)
+                break;
+            tail = growArray(arrayId, data.array, tail);
+            graph.apply(journal.takePendingEquations());
+        }
+        closeArray(arrayId, tail);
+        return;
+    }
+
+    if(index == 0)
+        closeArray(arrayId, tail);
+    else
+        growArray(arrayId, data.array, tail);
+}
+
+NodeId Search::growArray(NodeId arrayId, FieldId arrayField, NodeId tail)
+{
+    // Values first: instantiating allocates nodes and the arenas reallocate.
+    yy::location loc = inst.nodes[tail].loc;
+    SymId start = inst.nodes[tail].start;
+    SymId end = inst.nodes[tail].end;
+    // Elements are realized left to right, so the subscript is one-based.
+    std::uint32_t index = inst.nodes[arrayId].children.count;
+
+    NodeId element = builder.instantiateArrayElement(arrayField, index, start);
+    SymId elementEnd = inst.nodes[element].end;
+    NodeId newTail = builder.instantiateArrayHole(elementEnd, end, loc);
+
+    std::array<NodeId, 2> replacements{element, newTail};
+    replaceChild(inst, journal, arrayId, tail, replacements);
+    return newTail;
+}
+
+void Search::closeArray(NodeId arrayId, NodeId tail)
+{
+    ArrayData data = std::get<ArrayData>(inst.nodes[arrayId].payload);
+    yy::location loc = inst.nodes[arrayId].loc;
+    std::uint32_t realized = inst.nodes[arrayId].children.count - 1;
+
+    // The tail must be empty, and the count becomes the realized number. Both
+    // are facts the next settle confirms against everything else.
+    journal.addEquation(CConstant{Value{std::int32_t{0}}},
+                        {inst.nodes[tail].size}, loc);
+    journal.addEquation(
+        CConstant{Value{static_cast<std::int32_t>(realized)}}, {data.count},
+        loc);
+
+    // The tail leaves the tree and the array becomes the sequence Rez would
+    // have produced.
+    replaceChild(inst, journal, arrayId, tail, std::span<const NodeId>());
+    Node updated = inst.nodes[arrayId];
+    updated.payload = SequenceData{};
+    journal.setNode(arrayId, std::move(updated));
 }
 
 } // namespace

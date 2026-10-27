@@ -129,6 +129,42 @@ NodeId LayoutBuilder::instantiateSwitchCase(const SwitchField& field,
     return id;
 }
 
+NodeId LayoutBuilder::instantiateArrayElement(FieldId arrayField,
+                                              std::uint32_t index, SymId start)
+{
+    const ArrayField& f = std::get<ArrayField>(inst.field(arrayField));
+    SymId end = boundarySym(f.loc);
+
+    // The element's subscript is its one-based position, so labels and
+    // $$ArrayIndex see a concrete index, exactly as in the Rez path.
+    std::vector<std::int32_t> savedPath = path;
+    std::map<std::string, std::int32_t> savedIndices = indices;
+    if(!f.name.empty())
+        indices[f.name] = static_cast<std::int32_t>(index);
+    path.push_back(static_cast<std::int32_t>(index));
+
+    // The element's expressions lower here, like a switch case's: a failed
+    // move is rolled back and stale targets would point at truncated slots.
+    std::size_t savedPending = pending.size();
+    NodeId id = noNode;
+    try
+    {
+        id = instantiateFields(f.fields, true, start, end, f.loc);
+        lowerExpressions(inst, journal, pending);
+    }
+    catch(...)
+    {
+        pending.resize(savedPending);
+        path = std::move(savedPath);
+        indices = std::move(savedIndices);
+        throw;
+    }
+    pending.resize(savedPending);
+    path = std::move(savedPath);
+    indices = std::move(savedIndices);
+    return id;
+}
+
 // ---------------------------------------------------------------------------
 // Data hooks: schema-only defaults
 // ---------------------------------------------------------------------------
@@ -155,7 +191,7 @@ NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& field,
 {
     // The array node owns the extent and the count; the tail hole owns the part
     // that is not realized yet, which is all of it until a move decides one.
-    SymId count = makeCountSym(field.name, field.loc);
+    SymId count = makeArrayCount(fieldId, field);
     NodeId hole = instantiateArrayHole(start, end, field.loc);
     return makeContainer(ArrayData{fieldId, count}, {hole}, start, end,
                          field.loc);
@@ -538,11 +574,20 @@ ScopeId LayoutBuilder::makeScope(FieldId field, yy::location loc)
     return journal.addScope(std::move(scope));
 }
 
-SymId LayoutBuilder::makeCountSym(const std::string& name, yy::location loc)
+SymId LayoutBuilder::makeArrayCount(FieldId fieldId, const ArrayField& field)
 {
-    SymId count = bareSym(std::move(loc));
-    if(!name.empty())
-        journal.setCount(std::make_pair(name, path), count);
+    SymId count = bareSym(field.loc);
+    if(!field.name.empty())
+        journal.setCount(std::make_pair(field.name, path), count);
+
+    if(field.count.valid())
+    {
+        // `count == declared`. The declared expression lowers with the rest.
+        ScopeId scope = makeScope(fieldId, field.loc);
+        SymId declared = pendingSym(field.count, scope, field.loc);
+        addEquationTo(journal, count, CBinary{BinOp::Add},
+                      {declared, constantInt(0, field.loc)}, field.loc);
+    }
     return count;
 }
 
@@ -552,18 +597,19 @@ yy::location LayoutBuilder::fieldLoc(FieldId field) const
 }
 
 void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
-                  NodeId hole, NodeId replacement)
+                  NodeId hole, std::span<const NodeId> replacements)
 {
     Node parentNode = inst.nodes[parent];
     std::vector<NodeId> children;
-    children.reserve(parentNode.children.count);
+    children.reserve(parentNode.children.count + replacements.size());
     for(std::uint32_t i = 0; i < parentNode.children.count; ++i)
         children.push_back(inst.child(parent, i));
 
     auto it = std::find(children.begin(), children.end(), hole);
     if(it == children.end())
         fail("hole is not a child of its parent", inst.nodes[hole].loc);
-    *it = replacement;
+    it = children.erase(it);
+    children.insert(it, replacements.begin(), replacements.end());
 
     parentNode.children = journal.addChildIds(children);
     journal.setNode(parent, std::move(parentNode));
@@ -574,7 +620,17 @@ void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
     detached.parent = noNode;
     journal.setNode(hole, std::move(detached));
 
-    Node replaced = inst.nodes[replacement];
-    replaced.parent = parent;
-    journal.setNode(replacement, std::move(replaced));
+    for(NodeId replacement : replacements)
+    {
+        Node replaced = inst.nodes[replacement];
+        replaced.parent = parent;
+        journal.setNode(replacement, std::move(replaced));
+    }
+}
+
+void replaceChild(ResourceInstance& inst, Journal& journal, NodeId parent,
+                  NodeId hole, NodeId replacement)
+{
+    replaceChild(inst, journal, parent, hole,
+                 std::span<const NodeId>(&replacement, 1));
 }

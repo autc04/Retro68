@@ -135,7 +135,7 @@ Each expression occurrence is lowered by `lowerExpr` (`Rez/Core/Expr.cc`) into a
 
 1. `RezLexer` → `RezParser` → `RezWorld` fills `Program`: the schema AST (`fields`, `fieldChildren`, `types`), the expression AST (`exprs`) and the data tree (`data`).
 2. `RezWorld::addResource` → `compileResource(program, type, body)`.
-3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Rez's `DataCompoundLayoutBuilder` supplies values, array elements and switch cases; DeRez's plain `LayoutBuilder` leaves arrays and switches as holes. DeRez then resolves switch holes by a journaled search over their cases before decoding. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez does.
+3. `LayoutBuilder` builds `ResourceInstance::nodes` / `syms` / `scopes` / `childIds`, adds the structural equations, and then lowers the recorded expressions into equations. Rez's `DataCompoundLayoutBuilder` supplies values, array elements and switch cases; DeRez's plain `LayoutBuilder` leaves array tails and switches as holes. DeRez then resolves switch holes and array tails by a journaled search before decoding. Every mutation goes through `Journal`; Rez never checkpoints, but DeRez does.
 4. The driver calls `GraphEvaluator::apply(journal.takePendingEquations())` to propagate values to a fixpoint; `Materializer` then reads `rootSize`, checks the 16 MB limit, and emits bytes.
 5. `RezWorld` puts the bytes into `Resources` (`ResourceFork.h`).
 

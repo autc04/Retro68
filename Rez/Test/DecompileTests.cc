@@ -543,9 +543,9 @@ BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
     RezWorld world;
     parse(world, "type 'ARR ' { array { integer; }; };");
 
-    // An array hole has no moves, so the layout stays incomplete and the
-    // reconstruction fails; the driver reports only that no interpretation was
-    // found.
+    // The array moves can close the tail or grow it, but the layout decoder
+    // does not read array fields yet, so every interpretation fails and the
+    // driver reports only that none was found.
     std::string data("\x00\x01", 2);
     DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "ARR "), data);

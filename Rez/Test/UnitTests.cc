@@ -15,6 +15,7 @@
 #include "TypeSpec.h"
 
 #include <iostream>
+#include <array>
 #include <string>
 
 BOOST_AUTO_TEST_SUITE(LexSuite)
@@ -625,6 +626,30 @@ BOOST_AUTO_TEST_CASE(anArrayFieldIsOneNodeWithATailHole)
     BOOST_CHECK_THROW(graph.forceInt(data->count), UnknownValue);
 }
 
+BOOST_AUTO_TEST_CASE(aDeclaredCountIsAFactBeforeTheMoves)
+{
+    RezWorld world;
+    parseType(world, "type 'DCNT' { array items [2] { integer; }; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "DCNT");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    NoBits bits;
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal, 64);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    // The declared count is an equation on the array's count symbol, not a
+    // number in the payload, so the decision that closes the array is forced.
+    NodeId array = inst.child(root, 0);
+    const auto& data = std::get<ArrayData>(inst.nodes[array].payload);
+    BOOST_CHECK_EQUAL(graph.forceInt(data.count), 2);
+}
+
 BOOST_AUTO_TEST_CASE(anUnnamedArrayHasACountButNoTableEntry)
 {
     RezWorld world;
@@ -713,6 +738,91 @@ BOOST_AUTO_TEST_CASE(replacingAHoleDetachesIt)
 
     journal.rollback();
     BOOST_CHECK(inst.nodes[hole].parent == root);
+}
+
+BOOST_AUTO_TEST_CASE(replacingAHoleWithTwoNodesKeepsTheOrder)
+{
+    ResourceInstance inst;
+    Journal journal(inst);
+
+    NodeId parent = journal.addNode(Node{SequenceData{}});
+    NodeId first = journal.addNode(Node{SequenceData{}});
+    NodeId hole = journal.addNode(Node{ArrayElementsHoleData{}});
+    NodeId last = journal.addNode(Node{SequenceData{}});
+
+    std::array<NodeId, 3> initial{first, hole, last};
+    Node parentNode = inst.nodes[parent];
+    parentNode.children = journal.addChildIds(initial);
+    journal.setNode(parent, std::move(parentNode));
+    for(NodeId child : initial)
+    {
+        Node node = inst.nodes[child];
+        node.parent = parent;
+        journal.setNode(child, std::move(node));
+    }
+
+    journal.checkpoint();
+    NodeId a = journal.addNode(Node{SequenceData{}});
+    NodeId b = journal.addNode(Node{SequenceData{}});
+    std::array<NodeId, 2> replacements{a, b};
+    replaceChild(inst, journal, parent, hole, replacements);
+
+    // Two nodes take the hole's place, in the order they were given.
+    BOOST_REQUIRE_EQUAL(inst.nodes[parent].children.count, 4u);
+    BOOST_CHECK(inst.child(parent, 0) == first);
+    BOOST_CHECK(inst.child(parent, 1) == a);
+    BOOST_CHECK(inst.child(parent, 2) == b);
+    BOOST_CHECK(inst.child(parent, 3) == last);
+    BOOST_CHECK(!inst.nodes[hole].parent.valid());
+    BOOST_CHECK(inst.nodes[a].parent == parent);
+    BOOST_CHECK(inst.nodes[b].parent == parent);
+
+    journal.rollback();
+    BOOST_REQUIRE_EQUAL(inst.nodes[parent].children.count, 3u);
+    BOOST_CHECK(inst.child(parent, 1) == hole);
+    BOOST_CHECK(inst.nodes[hole].parent == parent);
+}
+
+BOOST_AUTO_TEST_CASE(anArrayElementGetsItsSubscriptAndBoundaries)
+{
+    RezWorld world;
+    parseType(world,
+              "type 'ELEM' { array items { tag: integer = "
+              "$$ArrayIndex(items) * 1000; }; };");
+    Program& program = world.getProgram();
+    const TypeDefinition& type = typeNamed(world, "ELEM");
+
+    ResourceInstance inst;
+    inst.program = &program;
+    Journal journal(inst);
+    // Every read sees 3000, the value the third element should hold.
+    FixedBits bits(3000);
+    GraphEvaluator graph(inst, bits, journal);
+
+    LayoutBuilder builder(inst, journal, 64);
+    NodeId root = builder.build(type);
+    graph.apply(journal.takePendingEquations());
+
+    NodeId array = inst.child(root, 0);
+    const auto& data = std::get<ArrayData>(inst.nodes[array].payload);
+    SymId start = inst.nodes[array].start;
+
+    NodeId element = builder.instantiateArrayElement(data.array, 3, start);
+    graph.apply(journal.takePendingEquations());
+
+    // An element is a sequence on the given start and a fresh trailing
+    // boundary; the tail will be moved onto that boundary.
+    BOOST_CHECK(std::get_if<SequenceData>(&inst.nodes[element].payload));
+    BOOST_CHECK(inst.nodes[element].start == start);
+    BOOST_CHECK(inst.nodes[element].end != start);
+    BOOST_CHECK_EQUAL(graph.sizeOf(element), 16u);
+
+    // The subscript is the element's one-based position: $$ArrayIndex lowers to
+    // it, and the label is keyed under the same path.
+    NodeId field = inst.child(element, 1);
+    const auto& intField = std::get<IntFieldData>(inst.nodes[field].payload);
+    BOOST_CHECK_EQUAL(graph.forceInt(intField.value), 3000);
+    BOOST_CHECK(inst.labels.find({"tag", {3}}) != inst.labels.end());
 }
 
 BOOST_AUTO_TEST_CASE(schemaValuedFieldIsAlsoReadFromTheResource)

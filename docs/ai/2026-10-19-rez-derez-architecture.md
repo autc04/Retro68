@@ -1115,9 +1115,9 @@ implemented in a given milestone:
    later label (implemented). `$$CountOf` inversion and multiple unknowns are
    future work and fall back to `data` until then.
 4. **Bounded search** with a deterministic candidate order. Implemented for
-   switch branches; open-ended arrays and ambiguous cuts remain future work.
-   Memoization on `(schema node, bit position)` is an open design question; the
-   journal provides no memo table.
+   switch branches and for open-ended arrays; reading the arrays back is still
+   missing. Memoization on `(schema node, bit position)` is an open design
+   question; the journal provides no memo table.
 5. **Verification**: every typed result is recompiled and compared with the
    input bytes.
 
@@ -1164,12 +1164,13 @@ quantity the non-negative bound rejects when an element does not fit.
 The count symbol is created when the array node is. For a named array it is
 registered under the array's key in the count table, which holds symbols, and
 `$$CountOf` lowering copies that symbol the way a label reference copies a
-position. Whether Rez's arrays also adopt the `ArrayData` node is still open;
-they stay plain sequences but already carry a count symbol.
+position. A declared count adds `count == declared`, so a schema that fixes the
+count makes the closing move forced in either direction; both builders share
+that creation. Whether Rez's arrays also adopt the `ArrayData` node is still
+open; they stay plain sequences but already carry a count symbol.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
-appear only where an array or a switch has to be decided. Step 6 always leaves
-a hole, because it has no moves and rejects arrays. The DeRez driver uses
+appear only where an array or a switch has to be decided. The DeRez driver uses
 `LayoutBuilder` directly: its data hooks default to the schema-only behaviour,
 so arrays and switches become holes; the lowering pass, `Scope`, and the
 label/count tables are the same ones Rez uses.
@@ -1206,8 +1207,8 @@ field is read: the convention in the type definitions is that each branch
 declares its key as a constant-valued field, so a wrong branch contradicts
 `CFieldValue` during propagation and is rolled back.
 
-Designed, not implemented: **the array decision.** While the count is unknown,
-the tail hole offers two alternatives:
+**Decide the array tail.** While the count is unknown, the tail hole offers two
+alternatives:
 
 0. **nil** — the array ends here. Assert `size(hole) == 0` (a `CConstant`
    equation on the hole's size, which fails the branch unless the tail is
@@ -1215,9 +1216,13 @@ the tail hole offers two alternatives:
    `ArrayData` payload to `SequenceData`. The `size == 0` assertion is not
    cosmetic: without it the array's extent would no longer be covered by its
    children.
-1. **cons** — realize one element at the hole's start: insert the element
-   before the hole, on `[hole.start, b]`, and move the hole to `[b, hole.end]`.
-   The new tail's size follows from its boundaries.
+1. **cons** — realize one element at the hole's start and replace the hole with
+   the element and a fresh tail on `[element.end, hole.end]`. The element's
+   subscript is its one-based position, so its labels and `$$ArrayIndex` are
+   concrete; the new tail's size follows from its boundaries. Boundaries are
+   immutable because the structural equations hold their symbols: the tail is
+   re-created rather than moved, which is also what detaches the old one from
+   the tree.
 
 `nil` is tried first, so the search prefers the shortest interpretation. A
 wrong `nil` usually fails in the settle that follows the move: the array's end
@@ -1232,7 +1237,9 @@ cannot stop that case; the branch budget bounds it today.
 When the count is known — from a declared count, from a `$$CountOf` value read
 back out of the resource, or from a size relation — the decision has a single
 alternative: realize `count - realized` elements (possibly none) and close. It
-is safe, so it takes the safe batch.
+is safe, so it takes the safe batch. That alternative settles after every
+element, because otherwise the loop would grow past the end before the tail's
+bound is evaluated.
 
 Not implemented, later:
 
@@ -1243,6 +1250,9 @@ Not implemented, later:
 - **Count ranges.** An approximate size could bound the number of elements a
   hole can still produce. Not needed while `nil`-first and the non-negative
   bound keep the search finite.
+- **Reading arrays back.** The moves close arrays, but `LayoutDecoder` still
+  rejects an `ArrayField`, so a resource that contains one fails the
+  reconstruction and falls back to `data` for now.
 
 A move is **safe** when it can be taken at any time: `exhaustive && count == 1`.
 There is nothing to fall back to, so it creates no choice frame, and a failure
