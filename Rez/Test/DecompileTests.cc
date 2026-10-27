@@ -543,12 +543,15 @@ BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
     RezWorld world;
     parse(world, "type 'ARR ' { array { integer; }; };");
 
+    // An array hole has no moves, so the layout stays incomplete and the
+    // reconstruction fails; the driver reports only that no interpretation was
+    // found.
     std::string data("\x00\x01", 2);
     DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "ARR "), data);
 
     BOOST_CHECK(!result.ok);
-    BOOST_CHECK(result.error.find("array") != std::string::npos);
+    BOOST_CHECK_EQUAL(result.error, "no interpretation of the resource was found");
 }
 
 BOOST_AUTO_TEST_CASE(rejectsNonZeroPadding)
@@ -694,6 +697,47 @@ BOOST_AUTO_TEST_CASE(rejectsSwitchWithoutAFittingBranch)
     DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "SWT5"), data);
     BOOST_CHECK(!result.ok);
+}
+
+BOOST_AUTO_TEST_CASE(decodeSwitchBacktracksOutOfAnIncompleteBranch)
+{
+    RezWorld world;
+    // Both branches match the key. The first leaves an array hole, so the
+    // reconstruction fails and the search has to try the second branch.
+    parse(world,
+          "type 'MIX2' { switch {"
+          " case bad: integer = 1; point; array { integer; };"
+          " case good: integer = 1; integer; integer; }; };");
+
+    std::string data("\x00\x01\x00\x05\x00\x06", 6);
+    const TypeDefinition& type = typeDefinition(world, "MIX2");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("MIX2"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'MIX2' (1) {good {5, 6}};\n");
+
+    // The successful attempt adds the case body and the result. The point the
+    // failed attempt decoded must be gone; without the watermark it would
+    // still be here and the result would sit at index 2.
+    BOOST_CHECK_EQUAL(world.getProgram().data.size(), 2u);
+    BOOST_CHECK_EQUAL(result.body.value, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(failedDecodeLeavesTheDataPoolUntouched)
+{
+    RezWorld world;
+    parse(world, "type 'FULL' { point; array { integer; }; };");
+
+    // The point decodes before the array hole stops the reconstruction.
+    std::string data("\x00\x01\x00\x02\x00\x03", 6);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "FULL"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK_EQUAL(world.getProgram().data.size(), 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

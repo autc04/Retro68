@@ -2547,6 +2547,37 @@ rollback fixes are pinned by `GraphSuite/applyDropsQueuedWorkAfterAFailure` and
 `JournalSuite/rollbackDoesNotResurrectTakenPendingWork`. `DeRezStep3` gained an
 `SWCH` resource that decodes and round-trips. 12/12 ctest entries pass.
 
+### 2026-10-26: the reconstruction is the terminal test of a branch
+
+"No moves left" was treated as "layout complete", which is wrong: an array hole
+is a hole with no moves, so a layout can be move-free and still incomplete. The
+decoder is now part of the search: at a terminal state `Search::run` attempts
+the reconstruction and returns an `optional<DataId>`. An incomplete layout or a
+contradiction is a failure of that branch, exactly like a failed move, so the
+search backtracks and tries another combination. Only when no combination
+yields a complete tree does the driver fall back to `data`.
+
+The decoder appends compounds to the program's data pool, so each attempt
+snapshots the pool size and truncates back to it on failure; only the surviving
+tree stays. `LayoutDecoder::decode` clears its error state per attempt now that
+it is called more than once.
+
+The recompilation check stays outside the search. It is a safety net: a mismatch
+means a decoded tree that recompiles differently, which indicates a bug or an
+obscure corner rather than one wrong decision, so it is a whole-resource
+fallback instead of a backtrack point. The padding check likewise stays outside;
+the implicit trailing `align byte` is outside the switch, so no branch choice
+can change it.
+
+The per-branch failure message is gone with it: `rejectsUnsupportedArray` now
+checks the generic "no interpretation of the resource was found" rather than an
+"array" message from one branch.
+
+Coverage: `decodeSwitchBacktracksOutOfAnIncompleteBranch` (two branches match
+the key, the first leaves an array hole, and the second must win) and
+`failedDecodeLeavesTheDataPoolUntouched` (the point decoded before the array
+stopped the attempt is truncated away). 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly
@@ -2836,5 +2867,9 @@ At the end of Step 26:
 - A switch with no fitting branch falls back to `data`.
 - The selected branch is recorded on the layout node and printed as
   `tag { ... }`, and the result recompiles byte-identically.
+- When no moves remain, the search reconstructs the data tree; an incomplete
+  layout is a branch failure, so a branch that leaves an unsupported construct
+  can be backtracked out of.
+- A failed reconstruction leaves the program's data pool at its previous size.
 - `GraphEvaluator::apply` and `Journal::rollback` are safe to use with repeated
   failure/rollback cycles; both are covered by regression tests.

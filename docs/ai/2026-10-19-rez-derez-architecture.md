@@ -1173,9 +1173,10 @@ current state; apply a safe move if there is one (this is propagation, and it
 can force other decisions); otherwise try one tentative decision's
 alternatives in deterministic order, recursing after each. A contradiction
 aborts the branch and rolls it back. A stall (an unknown value) does not
-disprove the branch, although for control flow it also ends the attempt; only
-the message differs. When no moves remain the driver builds and verifies the
-data tree.
+disprove the branch, but for control flow it also ends the attempt. When no
+moves remain the search attempts the reconstruction; a layout that is still
+incomplete fails that branch and the next combination is tried. The
+recompilation check runs once on the surviving tree.
 
 The move budget (`maxSearchBranches`) bounds finite but exponential layouts and
 counts only tentative moves; safe moves are forced and fall out of the state. It
@@ -1324,22 +1325,30 @@ cursor-based left-to-right decoder.
 
 ### Data tree and output
 
-The final stage attempts to build a data tree from the layout, the evaluated
-symbols, and the resource bytes, using the same
-`DataItem`/`DataCompound` shapes as the parser. The tree can be:
+When no moves remain, the search attempts to build a data tree from the layout,
+the evaluated symbols, and the resource bytes, using the same
+`DataItem`/`DataCompound` shapes as the parser. The attempt is the terminal test
+of a branch: it succeeds only if the layout is complete and every position and
+value it needs is known. Otherwise this combination of moves did not resolve the
+resource, and the search backtracks. The attempt queries symbols on demand (the
+journal's pending list is applied before any query).
+
+The decoder appends the trees it builds to the program's data pool, so each
+attempt snapshots the pool's size and truncates back to it on failure. Only a
+successful tree survives.
+
+The tree can be:
 
 - rendered by the shared document/layout backend (Step 2a-i), and
 - passed to `compileResource` for byte comparison.
 
-The attempt succeeds only if no holes remain and every position and value it
-needs is known; otherwise the resource falls back to `data`. How much of this
-walk becomes a separate forcing/propagation stage is still open; for now the
-attempt queries symbols on demand (the journal's pending list is applied
-before any query).
+That byte comparison is the driver's final safety check, outside the search. A
+mismatch means a decoded tree that recompiles differently, which is treated as a
+whole-resource fallback: it is not attributed to one decision, so it does not
+backtrack.
 
-If the attempt fails for any reason — a hole, an unknown position or value, a
-constant/key mismatch, or a failed recompilation — DeRez emits a `data`
-statement instead.
+If no combination yields a complete tree, or the recompilation differs, DeRez
+emits a `data` statement instead.
 
 A `data` statement is the only representation for an arbitrary bit sequence
 that does not correspond to the schema. `$"..."` is a string/hex-string

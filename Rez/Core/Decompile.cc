@@ -74,6 +74,9 @@ public:
 
     bool decode(const TypeDefinition& type, DataCompound& compound)
     {
+        // The decoder is retried once per branch, so a failed attempt must not
+        // leave a message for the next one.
+        error_.clear();
         return decodeFields(type.fields, inst.root, compound);
     }
 
@@ -484,30 +487,65 @@ class Search
 {
 public:
     Search(ResourceInstance& inst, Journal& journal, GraphEvaluator& graph,
-           LayoutBuilder& builder);
+           LayoutBuilder& builder, Program& program,
+           const TypeDefinition& type, LayoutDecoder& decoder);
 
     // Apply moves until none remain, exploring alternatives as needed. Returns
-    // false when every alternative of some decision led nowhere; a throw is a
-    // failure outside any decision, or the budget.
-    bool run();
+    // the reconstructed data tree, or nothing when every alternative of some
+    // decision led nowhere. A throw is a failure outside any decision, or the
+    // budget.
+    std::optional<DataId> run();
 
 private:
     void collectChoices(NodeId node, std::vector<Choice>& choices) const;
     void execute(const Move& move);
 
+    // Reconstruct the data tree from the current layout. A layout that is not
+    // complete is a failure of this branch, not an error: it only means that
+    // these moves did not resolve the resource.
+    std::optional<DataId> reconstruct();
+
     ResourceInstance& inst;
     Journal& journal;
     GraphEvaluator& graph;
     LayoutBuilder& builder;
+    Program& program;
+    const TypeDefinition& type;
+    LayoutDecoder& decoder;
     std::size_t branches = 0;
 };
 
 Search::Search(ResourceInstance& inst, Journal& journal, GraphEvaluator& graph,
-               LayoutBuilder& builder)
-    : inst(inst), journal(journal), graph(graph), builder(builder)
+               LayoutBuilder& builder, Program& program,
+               const TypeDefinition& type, LayoutDecoder& decoder)
+    : inst(inst), journal(journal), graph(graph), builder(builder),
+      program(program), type(type), decoder(decoder)
 {}
 
-bool Search::run()
+std::optional<DataId> Search::reconstruct()
+{
+    // The decoder appends the trees it builds to the shared pool, so a failed
+    // attempt has to drop them again. No surviving id refers past the
+    // watermark.
+    std::uint32_t watermark = program.data.size();
+    DataCompound compound;
+
+    try
+    {
+        if(decoder.decode(type, compound))
+            return program.data.add(std::move(compound));
+    }
+    catch(const EvalError&)
+    {
+        // An unknown position or value, or a contradiction: this branch yields
+        // nothing.
+    }
+
+    program.data.truncate(watermark);
+    return std::nullopt;
+}
+
+std::optional<DataId> Search::run()
 {
     for(;;)
     {
@@ -543,7 +581,11 @@ bool Search::run()
         }
 
         if(!branching)
-            return true;   // no moves left: the layout is complete
+        {
+            // No moves left. The layout may still be incomplete, which fails
+            // this branch rather than producing an error.
+            return reconstruct();
+        }
 
         for(const Move& move : branching->alternatives)
         {
@@ -554,8 +596,8 @@ bool Search::run()
             try
             {
                 execute(move);
-                if(run())
-                    return true;
+                if(auto body = run())
+                    return body;
             }
             catch(const EvalError&)
             {
@@ -563,7 +605,7 @@ bool Search::run()
             }
             journal.rollback();
         }
-        return false;
+        return std::nullopt;
     }
 }
 
@@ -619,7 +661,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
 
     Journal journal(inst);
 
-    DataCompound compound;
+    std::optional<DataId> decodedBody;
     try
     {
         LayoutBuilder builder(inst, journal, resourceBits,
@@ -631,17 +673,11 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         GraphEvaluator graph(inst, bits, journal);
         LayoutDecoder decoder(program, inst, graph, data, reader);
 
-        Search search(inst, journal, graph, builder);
-        if(!search.run())
+        Search search(inst, journal, graph, builder, program, type, decoder);
+        decodedBody = search.run();
+        if(!decodedBody)
         {
             result.error = "no interpretation of the resource was found";
-            return result;
-        }
-
-        if(!decoder.decode(type, compound))
-        {
-            result.error = decoder.error().empty() ? "decoder failed"
-                                                   : decoder.error();
             return result;
         }
 
@@ -677,11 +713,9 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
         return result;
     }
 
-    DataId body = program.data.add(std::move(compound));
-
     std::ostringstream compileErrors;
     CompileResult compiled = compileResource(
-        program, type, body,
+        program, type, *decodedBody,
         [&](const Diagnostic& diagnostic)
         {
             compileErrors << diagnostic << '\n';
@@ -705,6 +739,6 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
     }
 
     result.ok = true;
-    result.body = body;
+    result.body = *decodedBody;
     return result;
 }
