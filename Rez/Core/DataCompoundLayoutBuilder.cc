@@ -150,6 +150,10 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
     std::vector<std::int32_t> savedPath = path;
     std::map<std::string, std::int32_t> savedIndices = indices;
 
+    // The count symbol exists before the elements are lowered, so an element
+    // expression can refer to it; the realized count pins it below.
+    SymId countSym = makeCountSym(f.name, f.loc);
+
     std::vector<NodeId> elements;
     std::uint32_t slots = countSlots(f.fields);
 
@@ -217,18 +221,18 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
     path = savedPath;
     indices = savedIndices;
 
-    if(!f.name.empty())
+    // The realized element count pins the count symbol, and a declared count is
+    // the same fact from the other side: `count == declared` either confirms it
+    // or contradicts. Unnamed arrays get the declared-count check too.
+    addEquationTo(journal, countSym,
+                  CConstant{Value{static_cast<std::int32_t>(elements.size())}},
+                  {}, f.loc);
+    if(f.count.valid())
     {
-        journal.setCount(std::make_pair(f.name, savedPath),
-                         static_cast<std::uint32_t>(elements.size()));
-
-        if(f.count.valid())
-        {
-            ScopeId scope = makeScope(fieldId, f.loc);
-            SymId declared = pendingSym(f.count, scope, f.loc);
-            journal.addArrayConstraint(ResourceInstance::ArrayConstraint{
-                declared, static_cast<std::uint32_t>(elements.size()), f.loc});
-        }
+        ScopeId scope = makeScope(fieldId, f.loc);
+        SymId declared = pendingSym(f.count, scope, f.loc);
+        addEquationTo(journal, countSym, CBinary{BinOp::Add},
+                      {declared, constantInt(0, f.loc)}, f.loc);
     }
 
     if(!elements.empty())

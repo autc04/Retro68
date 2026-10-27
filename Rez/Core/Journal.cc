@@ -124,14 +124,6 @@ std::vector<EquationId> Journal::takePendingEquations()
     return equations;
 }
 
-void Journal::addArrayConstraint(ResourceInstance::ArrayConstraint constraint)
-{
-    entries.push_back(
-        Allocation{Allocation::Kind::ArrayConstraints,
-                   static_cast<std::uint32_t>(inst.arrayConstraints.size())});
-    inst.arrayConstraints.push_back(std::move(constraint));
-}
-
 void Journal::setSym(SymId id, Sym sym)
 {
     entries.push_back(SymChange{id, inst.syms[id]});
@@ -166,11 +158,11 @@ void Journal::setLabel(const LabelKey& key, NodeId value)
     inst.labels[key] = value;
 }
 
-void Journal::setCount(const LabelKey& key, std::uint32_t value)
+void Journal::setCount(const LabelKey& key, SymId value)
 {
     auto it = inst.counts.find(key);
     bool existed = it != inst.counts.end();
-    entries.push_back(CountChange{key, existed, existed ? it->second : 0});
+    entries.push_back(CountChange{key, existed, existed ? it->second : noSym});
     inst.counts[key] = value;
 }
 
@@ -202,9 +194,6 @@ void Journal::undo(const Entry& entry)
                         break;
                     case Allocation::Kind::Incidences:
                         inst.incidences.truncate(e.size);
-                        break;
-                    case Allocation::Kind::ArrayConstraints:
-                        inst.arrayConstraints.resize(e.size);
                         break;
                 }
             },

@@ -764,6 +764,23 @@ BOOST_AUTO_TEST_CASE(decodeSafeChoicesBeforeBranching)
                       "resource 'MANY' (1) {one {10}, two {11}, a {12}};\n");
 }
 
+BOOST_AUTO_TEST_CASE(aCountReferenceDoesNotFailLowering)
+{
+    RezWorld world;
+    // DeRez cannot decide an array yet, but $$CountOf now lowers to the array's
+    // count symbol instead of reporting an unknown array while building.
+    parse(world,
+          "type 'CNTS' { array A { integer; }; integer = $$CountOf(A); };");
+
+    std::string data("\x00\x01", 2);
+    DecodeResult result = decodeResource(
+        world.getProgram(), typeDefinition(world, "CNTS"), data);
+
+    BOOST_CHECK(!result.ok);
+    BOOST_CHECK_EQUAL(result.error,
+                      "no interpretation of the resource was found");
+}
+
 BOOST_AUTO_TEST_CASE(rejectsWhenEveryAlternativeFails)
 {
     RezWorld world;

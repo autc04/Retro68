@@ -44,8 +44,8 @@ struct PendingExpr
 class Journal;
 
 // Lower one expression into the graph and return the symbol that holds its
-// value. Labels resolve to their node's position, counts to their recorded
-// value.
+// value. Labels resolve to their node's position, counts to their array's count
+// symbol.
 SymId lowerExpr(ResourceInstance& inst, Journal& journal, ExprId expr,
                 const Scope& scope);
 

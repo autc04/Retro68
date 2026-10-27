@@ -195,7 +195,7 @@ Value evalConstExpr(const Program& program, ExprId id, const Scope& scope,
         }
 
         case ExprKind::CountOf:
-            evalFail("unknown array \"" + e.text + "\"", e.loc);
+            evalFail("$$CountOf is not available here", e.loc);
 
         case ExprKind::ArrayIndex:
         {
@@ -372,10 +372,15 @@ SymId lowerRec(ResourceInstance& inst, Journal& journal, ExprId expr,
             {
                 auto it = inst.counts.find(std::make_pair(e.text, key));
                 if(it != inst.counts.end())
-                    return emitEquation(
-                        journal, target,
-                        CConstant{Value{static_cast<std::int32_t>(it->second)}},
-                        {}, e.loc);
+                {
+                    // A count is a symbol that the array may not have decided
+                    // yet, so the reference copies it the way a label
+                    // reference does.
+                    SymId zero =
+                        addConstantSym(journal, Value{std::int32_t{0}}, e.loc);
+                    return emitEquation(journal, target, CBinary{BinOp::Add},
+                                        {it->second, zero}, e.loc);
+                }
 
                 if(key.empty())
                     break;

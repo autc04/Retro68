@@ -89,6 +89,11 @@ protected:
     void boundToResource(SymId sym, yy::location loc);
     SymId bareSym(yy::location loc);
     SymId constantInt(std::int32_t value, yy::location loc);
+
+    // Creates an array's count symbol and, when the array is named, registers
+    // it under the current subscript path so that `$$CountOf` and a declared
+    // count can refer to it. Nothing pins the count until the array resolves.
+    SymId makeCountSym(const std::string& name, yy::location loc);
     SymId pendingSym(ExprId expr, ScopeId scope, yy::location loc);
     ScopeId makeScope(FieldId field, yy::location loc);
     yy::location fieldLoc(FieldId field) const;

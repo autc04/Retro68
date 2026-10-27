@@ -876,7 +876,9 @@ struct ResourceInstance {
     SymId rootEnd;           // RootEnd anchor; set by the DeRez driver only
 
     std::map<LabelKey, NodeId> labels;
-    std::map<LabelKey, std::uint32_t> counts;
+    // A count is a symbol, not a number: it stays unknown until the array has
+    // decided how many elements it has.
+    std::map<LabelKey, SymId> counts;
 
     std::size_t maxBits;
 };
@@ -893,14 +895,19 @@ at the zero-size `Label` node. Label keys always use concrete subscript paths;
 a label whose index is not yet known is kept pending on the node that owns it
 until the index resolves (see "Labels during decoding").
 
+The count map points at a count symbol, never at a number. Rez pins that symbol
+to the realized element count with a constant equation, and a declared count is
+the same fact from the other side: `count == declared`, so a mismatch is a
+contradiction rather than a separate post-pass check. In DeRez the symbol stays
+unknown until the array's moves decide it.
+
 ### Journal and rollback
 
 All mutations of a `ResourceInstance` go through `Journal`
 (`Rez/Core/Journal.h`): symbol allocation, symbol state and value changes, node
 allocation and field writes, scope allocation, equation and incidence
-allocation, operand-list and child-list appends, label and count entries, and
-array constraints. The journal is an undo log whose entries are a
-`std::variant`:
+allocation, operand-list and child-list appends, and label and count entries.
+The journal is an undo log whose entries are a `std::variant`:
 
 - an **allocation** entry, recording the container and the size it had before
   the allocation; undoing it truncates the arena or vector;
@@ -949,7 +956,10 @@ so neighbouring siblings share a symbol and no linking equation is needed.
   sequence. Each element is a nested sequence with a subscript and
   `ArrayIndex`. The element count is only discovered while consuming the
   stream, so each element gets a fresh trailing boundary; the last one is
-  linked to the array's end with a zero-distance relation.
+  linked to the array's end with a zero-distance relation. The count symbol is
+  created before the elements, so an element expression can refer to it, and
+  the realized count pins it afterwards; a declared count is the same fact from
+  the other side (`count == declared`).
 - `Switch`: select the compiled case by the data tag and instantiate its
   fields as a sequence with the switch's boundaries.
 - `Label`: create a zero-size node and register it in the label table.
@@ -1152,11 +1162,10 @@ it from the tail's two boundaries like any other node's size, and it is the
 quantity the non-negative bound rejects when an element does not fit.
 
 The count symbol is created when the array node is. For a named array it is
-also associated with the array's key, which is what `$$CountOf` and a declared
-count need; whether that association is a name-to-symbol table (rather than the
-current name-to-integer one) and how lowering refers to it is not decided yet.
-Nor is whether Rez's own arrays adopt this node and a count symbol, or stay
-plain sequences feeding the integer count table.
+registered under the array's key in the count table, which holds symbols, and
+`$$CountOf` lowering copies that symbol the way a label reference copies a
+position. Whether Rez's arrays also adopt the `ArrayData` node is still open;
+they stay plain sequences but already carry a count symbol.
 
 Decoding starts by instantiating the type's field list as a sequence. Holes
 appear only where an array or a switch has to be decided. Step 6 always leaves

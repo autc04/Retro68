@@ -33,6 +33,14 @@ resource 'xyzy' (1) { { , } };
 resource 'xyzy' (3) { { ;; } };
 resource 'xyzy' (4) { { ; } };
 
+/* A declared count is the same fact as the realized count, from the other side.
+ * Both named and unnamed arrays take the check. */
+type 'DCNT' { array A [2] { integer; }; };
+resource 'DCNT' (1) { {10, 20} };
+
+type 'DCNU' { array [2] { integer; }; };
+resource 'DCNU' (1) { {30, 40} };
+
 /* Self-referential string length (the ppat idiom). The equation L = L has no
  * unique solution; Rez falls back to the supplied content length. */
 type 'PPAT' {

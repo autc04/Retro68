@@ -153,6 +153,9 @@ std::vector<ExprId> LayoutBuilder::takeCompound(const SimpleField&, ScopeId,
 NodeId LayoutBuilder::instantiateArray(FieldId fieldId, const ArrayField& field,
                                        bool, SymId start, SymId end)
 {
+    // DeRez has no array moves yet, so nothing pins the count; creating it is
+    // what lets a $$CountOf lower to a symbol instead of failing.
+    makeCountSym(field.name, field.loc);
     return instantiateHole(fieldId, true, start, end, field.loc);
 }
 
@@ -525,6 +528,14 @@ ScopeId LayoutBuilder::makeScope(FieldId field, yy::location loc)
     scope.path = path;
     scope.indices = indices;
     return journal.addScope(std::move(scope));
+}
+
+SymId LayoutBuilder::makeCountSym(const std::string& name, yy::location loc)
+{
+    SymId count = bareSym(std::move(loc));
+    if(!name.empty())
+        journal.setCount(std::make_pair(name, path), count);
+    return count;
 }
 
 yy::location LayoutBuilder::fieldLoc(FieldId field) const

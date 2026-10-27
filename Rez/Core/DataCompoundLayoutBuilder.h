@@ -26,7 +26,7 @@ struct Cursor
 
 // Layout builder driven by a parsed DataCompound (the body of a Rez resource).
 // Consumes values, instantiates array elements and switch cases, and registers
-// counts and declared-count constraints.
+// count symbols, including the declared count's equation.
 class DataCompoundLayoutBuilder : public LayoutBuilder
 {
 public:

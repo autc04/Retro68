@@ -161,18 +161,32 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     Scope scope;
     scope.field = program.fieldAt(type.fields, 0);
     scope.indices["Items"] = 2;
-    inst.counts[{"Items", {}}] = 3;
 
-    // A count becomes a constant in the graph; it is not a lookup node.
+    // The count is a symbol and may still be unknown, so lowering copies it the
+    // way a label reference does.
+    SymId countSym = journal.addSym(Sym{});
+    inst.counts[{"Items", {}}] = countSym;
+
     Expr count;
     count.kind = ExprKind::CountOf;
     count.text = "Items";
     SymId sym = lowerExpr(inst, journal, addExpr(program, std::move(count)),
                           scope);
 
-    const auto *constant = std::get_if<CConstant>(&equationOf(inst, sym).data);
-    BOOST_REQUIRE(constant);
-    BOOST_CHECK_EQUAL(asInt(constant->value), 3);
+    const Equation& equation = equationOf(inst, sym);
+    const auto *copy = std::get_if<CBinary>(&equation.data);
+    BOOST_REQUIRE(copy);
+    BOOST_CHECK(copy->op == BinOp::Add);
+    BOOST_REQUIRE_EQUAL(equation.operands.count, 3u);
+    BOOST_CHECK(inst.operands[equation.operands[1]] == countSym);
+
+    // The reference follows the count once the array decides it.
+    StubBitSource bits;
+    GraphEvaluator graph(inst, bits, journal);
+    journal.addEquation(CConstant{Value{std::int32_t{3}}}, {countSym},
+                        yy::location());
+    graph.apply(journal.takePendingEquations());
+    BOOST_CHECK_EQUAL(graph.forceInt(sym), 3);
 
     // An array index comes from the scope.
     Expr index;
@@ -180,7 +194,7 @@ BOOST_AUTO_TEST_CASE(loweringCountOf)
     index.text = "Items";
     sym = lowerExpr(inst, journal, addExpr(program, std::move(index)), scope);
 
-    constant = std::get_if<CConstant>(&equationOf(inst, sym).data);
+    const auto *constant = std::get_if<CConstant>(&equationOf(inst, sym).data);
     BOOST_REQUIRE(constant);
     BOOST_CHECK_EQUAL(asInt(constant->value), 2);
 }

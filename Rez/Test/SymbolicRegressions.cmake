@@ -68,6 +68,18 @@ if(xyzy4_pos EQUAL -1)
     message(FATAL_ERROR "xyzy (4) should have one element:\n${generated_text}")
 endif()
 
+# A declared count is checked against the realized element count through its
+# equation, for named and unnamed arrays alike.
+string(FIND "${compact}" "data'DCNT'(1){000A0014};" dcnt_pos)
+if(dcnt_pos EQUAL -1)
+    message(FATAL_ERROR "DCNT with a matching declared count:\n${generated_text}")
+endif()
+
+string(FIND "${compact}" "data'DCNU'(1){001E0028};" dcnu_pos)
+if(dcnu_pos EQUAL -1)
+    message(FATAL_ERROR "DCNU with a matching declared count:\n${generated_text}")
+endif()
+
 # Self-referential string length falls back to the supplied content length.
 string(FIND "${compact}" "01020304050607080000" ppat_pos)
 if(ppat_pos EQUAL -1)

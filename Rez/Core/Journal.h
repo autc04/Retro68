@@ -49,8 +49,6 @@ public:
     // is a no-op.
     void addDependency(EquationId equation, SymId sym);
 
-    void addArrayConstraint(ResourceInstance::ArrayConstraint constraint);
-
     // Equations whose result may change since the last
     // takePendingEquations(). A new equation is queued directly; setting a sym
     // queues every equation that mentions it. GraphEvaluator::apply drains the
@@ -70,7 +68,7 @@ public:
     // Keyed tables. The entry remembers whether the key existed, so an
     // overwrite is restored correctly.
     void setLabel(const LabelKey& key, NodeId value);
-    void setCount(const LabelKey& key, std::uint32_t value);
+    void setCount(const LabelKey& key, SymId value);
 
 private:
     struct Allocation
@@ -83,8 +81,7 @@ private:
             ChildIds,
             Operands,
             Equations,
-            Incidences,
-            ArrayConstraints
+            Incidences
         };
 
         Kind kind;
@@ -114,7 +111,7 @@ private:
     {
         LabelKey key;
         bool existed;
-        std::uint32_t old;
+        SymId old;
     };
 
     using Entry = std::variant<Allocation, SymChange, NodeChange,

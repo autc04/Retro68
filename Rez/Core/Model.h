@@ -518,15 +518,9 @@ struct ResourceInstance
     SymId rootEnd = noSym;   // RootEnd anchor; set by the DeRez driver only
 
     std::map<LabelKey, NodeId> labels;
-    std::map<LabelKey, std::uint32_t> counts;
-
-    struct ArrayConstraint
-    {
-        SymId declared = noSym;
-        std::uint32_t actual = 0;
-        yy::location loc;
-    };
-    std::vector<ArrayConstraint> arrayConstraints;
+    // A count is a symbol, not a number: it is unknown until the array has
+    // decided how many elements it has.
+    std::map<LabelKey, SymId> counts;
 
     std::size_t maxBits = maxResourceBits;
 

@@ -302,7 +302,6 @@ public:
     std::size_t forceRootSize();
     void settle(Journal& journal) { graph.apply(journal.takePendingEquations()); }
     bool fallBackUnresolvedStringWidths(Journal& journal);
-    void checkArrayConstraints();
     std::string emit();
     std::string dump();
     bool hadError() const { return ctx.hadError; }
@@ -371,21 +370,6 @@ bool Materializer::fallBackUnresolvedStringWidths(Journal& journal)
         journal.addEquation(CStringSize{type}, {size, value}, loc);
     }
     return !unresolved.empty();
-}
-
-void Materializer::checkArrayConstraints()
-{
-    for(const auto& c : inst.arrayConstraints)
-    {
-        std::int32_t declared = graph.forceInt(c.declared);
-        if(declared < 0 || static_cast<std::uint32_t>(declared) != c.actual)
-        {
-            std::ostringstream msg;
-            msg << "array count is " << c.actual << " but the type says "
-                << declared;
-            ctx.error(msg.str(), c.loc);
-        }
-    }
 }
 
 std::string Materializer::emit()
@@ -528,7 +512,6 @@ CompileResult compileResource(const Program& program,
         // quiescent and nothing else falls back.
         while(materializer.fallBackUnresolvedStringWidths(journal))
             materializer.settle(journal);
-        materializer.checkArrayConstraints();
         materializer.forceRootSize();
         result.data = materializer.emit();
         result.layout = materializer.dump();

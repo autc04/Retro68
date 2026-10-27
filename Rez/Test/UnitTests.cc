@@ -1115,6 +1115,7 @@ BOOST_AUTO_TEST_CASE(rollbackRestoresObjectsAndTables)
     Sym symState;
     SymId sym = journal.addSym(std::move(symState));
     LabelKey key{"label", {}};
+    SymId count = journal.addSym(Sym{});
 
     journal.checkpoint();
 
@@ -1128,7 +1129,7 @@ BOOST_AUTO_TEST_CASE(rollbackRestoresObjectsAndTables)
     journal.setNode(node, std::move(changedNode));
 
     journal.setLabel(key, node);
-    journal.setCount(key, 5);
+    journal.setCount(key, count);
 
     journal.rollback();
 
