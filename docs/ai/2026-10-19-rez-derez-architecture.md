@@ -1250,9 +1250,8 @@ Not implemented, later:
 - **Count ranges.** An approximate size could bound the number of elements a
   hole can still produce. Not needed while `nil`-first and the non-negative
   bound keep the search finite.
-- **Reading arrays back.** The moves close arrays, but `LayoutDecoder` still
-  rejects an `ArrayField`, so a resource that contains one fails the
-  reconstruction and falls back to `data` for now.
+- **Element grouping for back-realized elements.** Front-realized elements have
+  concrete subscripts; a back-realized one would not, until the count is known.
 
 A move is **safe** when it can be taken at any time: `exhaustive && count == 1`.
 There is nothing to fall back to, so it creates no choice frame, and a failure
@@ -1418,7 +1417,11 @@ cursor-based left-to-right decoder.
   that realizes all remaining elements. An unknown count is `nil`-first and
   `cons` at the front (at the back too, once back-instantiation exists); a named
   count can also be recovered from an equation (future solver). Each realized
-  element gets its scope with its index.
+  element gets its scope with its index. The decoder emits the elements as one
+  compound item, flat: each element's values in order, terminated by a
+  separator. Only a terminator can carry the position of an element whose
+  fields are all constant, since those emit nothing; DeRez then writes commas
+  between elements and a lone `;` for a single value-less one.
 - **`switch`**: every case is a move alternative; the branch that fits is the
   one whose constant key field agrees with the stored bits. The selected case's
   sequence records its index, so the decoder emits a `Case` item (tag plus

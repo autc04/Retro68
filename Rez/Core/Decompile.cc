@@ -104,6 +104,8 @@ private:
                         DataCompound& compound);
     bool decodeSwitch(const SwitchField& field, NodeId node,
                       DataCompound& compound);
+    bool decodeArray(const ArrayField& field, NodeId node,
+                     DataCompound& compound);
 
     Program& program;
     ResourceInstance& inst;
@@ -260,8 +262,8 @@ bool LayoutDecoder::decodeFields(IdList<FieldTag> fields, NodeId parent,
         }
         else if(auto array = std::get_if<ArrayField>(&field))
         {
-            return fail("array fields are not supported by the layout decoder",
-                        array->loc);
+            if(!decodeArray(*array, node, compound))
+                return false;
         }
         else if(auto sw = std::get_if<SwitchField>(&field))
         {
@@ -438,6 +440,42 @@ bool LayoutDecoder::decodeSwitch(const SwitchField& field, NodeId node,
     item.tag = selected.name;
     item.caseBody = program.data.add(std::move(body));
     item.loc = selected.loc;
+
+    DataToken token;
+    token.kind = DataTokenKind::Item;
+    token.item = std::move(item);
+    compound.tokens.push_back(std::move(token));
+    return true;
+}
+
+bool LayoutDecoder::decodeArray(const ArrayField& field, NodeId node,
+                                DataCompound& compound)
+{
+    // A decided array is a sequence of elements, each a sequence of the element
+    // schema; the tail is gone by then.
+    if(!std::holds_alternative<SequenceData>(inst.nodes[node].payload))
+        return fail("array was not decided", field.loc);
+
+    DataCompound elements;
+    for(std::uint32_t i = 0; i < inst.nodes[node].children.count; ++i)
+    {
+        NodeId element = inst.child(node, i);
+        if(!std::holds_alternative<SequenceData>(inst.nodes[element].payload))
+            return fail("array element is not a sequence",
+                        inst.nodes[element].loc);
+        if(!decodeFields(field.fields, element, elements))
+            return false;
+
+        // Terminate the element. Elements with values would be delimited by the
+        // next one anyway, but an element whose fields are all constant emits
+        // nothing, and only a terminator carries its position.
+        elements.tokens.push_back(DataToken{DataTokenKind::Semicolon, {}});
+    }
+
+    DataItem item;
+    item.kind = DataItemKind::Compound;
+    item.compound = program.data.add(std::move(elements));
+    item.loc = field.loc;
 
     DataToken token;
     token.kind = DataTokenKind::Item;

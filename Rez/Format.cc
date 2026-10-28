@@ -390,6 +390,13 @@ const DataItem& nextItem(const DataCompound& compound, std::size_t& pos,
 DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
                       const DataCompound& compound, DocArena& arena);
 
+// The same walk without the surrounding braces: an array element's values print
+// flat, so that a following schema reads them back in order.
+std::vector<DocId> formatFieldItems(const Program& program,
+                                    IdList<FieldTag> fields,
+                                    const DataCompound& compound,
+                                    DocArena& arena);
+
 // A selected switch case: the tag from the data item, the body formatted
 // against the case's field list.
 DocId formatCaseItem(const Program& program, const SwitchField& field,
@@ -414,8 +421,64 @@ DocId formatCaseItem(const Program& program, const SwitchField& field,
                   {text(arena, item.tag), text(arena, " "), body});
 }
 
+// An array field's value: a braced group holding the elements' values, flat, in
+// order. The data tree terminates every element, so a run of items up to a
+// separator is one element. DeRez canonicalises the separators: commas between
+// elements, and a lone `;` for a single element that has no values at all,
+// because `{}` would be zero elements and `{,}` two.
+DocId formatArrayItem(const Program& program, const ArrayField& field,
+                      const DataItem& item, DocArena& arena)
+{
+    if(item.kind != DataItemKind::Compound)
+        throw std::logic_error("expected an array value");
+
+    const std::vector<DataToken>& tokens = program.data[item.compound].tokens;
+
+    std::vector<DocId> elements;
+    bool hasValues = false;
+    DataCompound element;
+    for(const DataToken& token : tokens)
+    {
+        if(token.kind == DataTokenKind::Item)
+        {
+            hasValues = true;
+            element.tokens.push_back(token);
+            continue;
+        }
+
+        elements.push_back(joined(
+            arena, text(arena, ", "),
+            formatFieldItems(program, field.fields, element, arena)));
+        element.tokens.clear();
+    }
+    if(!element.tokens.empty())
+        elements.push_back(joined(
+            arena, text(arena, ", "),
+            formatFieldItems(program, field.fields, element, arena)));
+
+    if(!hasValues)
+    {
+        if(elements.empty())
+            return text(arena, "{}");
+        if(elements.size() == 1)
+            return text(arena, "{;}");
+        std::vector<DocId> empty(elements.size(), text(arena, ""));
+        return bracedList(arena, empty);
+    }
+    return bracedList(arena, elements);
+}
+
 DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
                       const DataCompound& compound, DocArena& arena)
+{
+    return bracedList(arena,
+                      formatFieldItems(program, fields, compound, arena));
+}
+
+std::vector<DocId> formatFieldItems(const Program& program,
+                                    IdList<FieldTag> fields,
+                                    const DataCompound& compound,
+                                    DocArena& arena)
 {
     std::size_t pos = 0;
     std::vector<DocId> items;
@@ -447,6 +510,12 @@ DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
                 compound, pos, "typed resource is missing a switch case");
             items.push_back(formatCaseItem(program, *sw, item, arena));
         }
+        else if(auto array = std::get_if<ArrayField>(&field))
+        {
+            const DataItem& item = nextItem(
+                compound, pos, "typed resource is missing an array");
+            items.push_back(formatArrayItem(program, *array, item, arena));
+        }
         else
         {
             throw std::logic_error(
@@ -460,7 +529,7 @@ DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
     if(pos != compound.tokens.size())
         throw std::logic_error("typed resource has unused values");
 
-    return bracedList(arena, items);
+    return items;
 }
 
 } // namespace

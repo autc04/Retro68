@@ -6,7 +6,7 @@
  * VARI exercises an undeclared pstring and CSTR/VARC exercise cstrings, whose
  * sizes come from their prefix and terminator respectively.
  * SWCH selects a branch by the key constant declared inside each case.
- * ARRY deliberately falls outside the Step 3 subset.
+ * ARRY is an open-ended array, closed by the tail decision.
  */
 
 type 'FIXD' {

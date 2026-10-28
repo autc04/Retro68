@@ -86,9 +86,9 @@ expect_missing("${generated}" "data 'VARC'")
 expect_contains("${generated}" "resource 'SWCH' (7) {two {42}};")
 expect_missing("${generated}" "data 'SWCH'")
 
-# Arrays are still outside the subset and fall back to data.
-expect_contains("${generated}" "data 'ARRY'")
-expect_missing("${generated}" "resource 'ARRY'")
+# Arrays are decoded: the tail decision grows until the resource ends.
+expect_contains("${generated}" "resource 'ARRY' (3) {{1, 2}};")
+expect_missing("${generated}" "data 'ARRY'")
 
 # A schema whose last field has no size of its own cannot be decoded without an
 # implicit trailing align to reverse, so it falls back to data.

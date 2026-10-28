@@ -538,20 +538,128 @@ BOOST_AUTO_TEST_CASE(typedHexStringOutput)
     BOOST_CHECK_EQUAL(text, "resource 'HSTR' (1) {$\"0011 2233\"};\n");
 }
 
-BOOST_AUTO_TEST_CASE(rejectsUnsupportedArray)
+BOOST_AUTO_TEST_CASE(decodesATrailingArray)
 {
     RezWorld world;
+    // The array ends at the resource end, so the tail decision has to grow until
+    // the tail is empty.
     parse(world, "type 'ARR ' { array { integer; }; };");
 
-    // The array moves can close the tail or grow it, but the layout decoder
-    // does not read array fields yet, so every interpretation fails and the
-    // driver reports only that none was found.
-    std::string data("\x00\x01", 2);
-    DecodeResult result = decodeResource(
-        world.getProgram(), typeDefinition(world, "ARR "), data);
+    std::string data("\x00\x0A\x00\x14\x00\x1E", 6);
+    const TypeDefinition& type = typeDefinition(world, "ARR ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
 
-    BOOST_CHECK(!result.ok);
-    BOOST_CHECK_EQUAL(result.error, "no interpretation of the resource was found");
+    Resource resource(ResType("ARR "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'ARR ' (1) {{10, 20, 30}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodesAnArrayBeforeAFixedSizeField)
+{
+    RezWorld world;
+    // The following field pins the array's end, so exactly three elements fit.
+    parse(world, "type 'MIDA' { array { integer; }; integer last; };");
+
+    std::string data("\x00\x01\x00\x02\x00\x03\x00\x04", 8);
+    const TypeDefinition& type = typeDefinition(world, "MIDA");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("MIDA"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'MIDA' (1) {{1, 2, 3}, 4};\n");
+}
+
+BOOST_AUTO_TEST_CASE(aDeclaredCountClosesTheArray)
+{
+    RezWorld world;
+    // The declared count is a fact before any move, so the array closes in the
+    // safe batch.
+    parse(world, "type 'DCNT' { array items [2] { integer; }; };");
+
+    std::string data("\x00\x0A\x00\x14", 4);
+    const TypeDefinition& type = typeDefinition(world, "DCNT");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("DCNT"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'DCNT' (1) {{10, 20}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodesAnEmptyArray)
+{
+    RezWorld world;
+    parse(world, "type 'EMPT' { array { integer; }; };");
+
+    std::string data;
+    const TypeDefinition& type = typeDefinition(world, "EMPT");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("EMPT"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'EMPT' (1) {{}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodesAnArrayOfMultiFieldElements)
+{
+    RezWorld world;
+    // Element values are flat: two elements of two fields read back in order.
+    parse(world, "type 'PAIR' { array { integer a; integer b; }; };");
+
+    std::string data("\x00\x01\x00\x02\x00\x03\x00\x04", 8);
+    const TypeDefinition& type = typeDefinition(world, "PAIR");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("PAIR"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'PAIR' (1) {{1, 2, 3, 4}};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodesAnArrayIndexedByItsSubscript)
+{
+    RezWorld world;
+    // The manual's xyzy idiom: each element's value is its own one-based index.
+    // The stored bits check the subscripts the cons moves assigned, and the
+    // field is schema-valued, so the elements carry no values in the output.
+    parse(world,
+          "type 'IDX ' { array items { integer = $$ArrayIndex(items); }; };");
+
+    std::string data("\x00\x01\x00\x02", 4);
+    const TypeDefinition& type = typeDefinition(world, "IDX ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("IDX "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'IDX ' (1) {{, }};\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodesAnArrayOfConstantElements)
+{
+    RezWorld world;
+    // Elements with no values are counted by their separators; DeRez writes
+    // commas between them, so two elements read back as two.
+    parse(world, "type 'CONS' { array { integer = 7; }; };");
+
+    std::string data("\x00\x07\x00\x07", 4);
+    const TypeDefinition& type = typeDefinition(world, "CONS");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("CONS"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CONS' (1) {{, }};\n");
 }
 
 BOOST_AUTO_TEST_CASE(rejectsNonZeroPadding)
@@ -702,11 +810,12 @@ BOOST_AUTO_TEST_CASE(rejectsSwitchWithoutAFittingBranch)
 BOOST_AUTO_TEST_CASE(decodeSwitchBacktracksOutOfAnIncompleteBranch)
 {
     RezWorld world;
-    // Both branches match the key. The first leaves an array hole, so the
-    // reconstruction fails and the search has to try the second branch.
+    // Both branches match the key. The first ends in a string whose size only
+    // the (non-invertible) implicit align could give, so the reconstruction
+    // fails and the search has to try the second branch.
     parse(world,
           "type 'MIX2' { switch {"
-          " case bad: integer = 1; point; array { integer; };"
+          " case bad: integer = 1; point; string;"
           " case good: integer = 1; integer; integer; }; };");
 
     std::string data("\x00\x01\x00\x05\x00\x06", 6);
@@ -729,9 +838,11 @@ BOOST_AUTO_TEST_CASE(decodeSwitchBacktracksOutOfAnIncompleteBranch)
 BOOST_AUTO_TEST_CASE(failedDecodeLeavesTheDataPoolUntouched)
 {
     RezWorld world;
-    parse(world, "type 'FULL' { point; array { integer; }; };");
+    parse(world, "type 'FULL' { point; string; };");
 
-    // The point decodes before the array hole stops the reconstruction.
+    // The point decodes before the trailing string stops the reconstruction,
+    // because the string's size needs a back anchor that the implicit align
+    // cannot provide.
     std::string data("\x00\x01\x00\x02\x00\x03", 6);
     DecodeResult result = decodeResource(
         world.getProgram(), typeDefinition(world, "FULL"), data);
@@ -764,21 +875,24 @@ BOOST_AUTO_TEST_CASE(decodeSafeChoicesBeforeBranching)
                       "resource 'MANY' (1) {one {10}, two {11}, a {12}};\n");
 }
 
-BOOST_AUTO_TEST_CASE(aCountReferenceDoesNotFailLowering)
+BOOST_AUTO_TEST_CASE(aCountReferenceDecidesTheArray)
 {
     RezWorld world;
-    // DeRez cannot decide an array yet, but $$CountOf now lowers to the array's
-    // count symbol instead of reporting an unknown array while building.
+    // The stored $$CountOf value pins the count: the array can only end where the
+    // following integer reads back the number of elements. The field itself is
+    // schema-valued, so it occupies bits but emits nothing.
     parse(world,
           "type 'CNTS' { array A { integer; }; integer = $$CountOf(A); };");
 
-    std::string data("\x00\x01", 2);
-    DecodeResult result = decodeResource(
-        world.getProgram(), typeDefinition(world, "CNTS"), data);
+    std::string data("\x00\x01\x00\x02\x00\x02", 6);
+    const TypeDefinition& type = typeDefinition(world, "CNTS");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
 
-    BOOST_CHECK(!result.ok);
-    BOOST_CHECK_EQUAL(result.error,
-                      "no interpretation of the resource was found");
+    Resource resource(ResType("CNTS"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CNTS' (1) {{1, 2}};\n");
 }
 
 BOOST_AUTO_TEST_CASE(rejectsWhenEveryAlternativeFails)
