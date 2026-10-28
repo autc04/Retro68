@@ -67,6 +67,7 @@ int main(int argc, const char *argv[])
 
     bool help = false;
     bool verbose = false;
+    bool debugComments = false;
     bool forceByteAlignment = false;
     std::string output;
     std::vector<std::string> inputs;
@@ -79,6 +80,9 @@ int main(int argc, const char *argv[])
         ("include,I", po::value(&includePaths), "add include file path")
         ("define,D", po::value(&defines), "predefine preprocessor symbol")
         ("verbose,v", po::bool_switch(&verbose), "verbose type-file parsing")
+        ("debug-comments,d", po::bool_switch(&debugComments),
+         "embed the reason for a data fallback, and the failed decode, as Rez "
+         "comments next to the output")
         ("force-byte-alignment", po::bool_switch(&forceByteAlignment),
          "assume schemas end exactly at the resource end instead of adding an "
          "implicit trailing align byte")
@@ -193,20 +197,37 @@ int main(int argc, const char *argv[])
                                       << formatTypeCode(resource.getType())
                                       << " (" << resource.getID() << "): "
                                       << e.what() << "; using data\n";
+                        if(debugComments)
+                            *out << formatCommentBlock(
+                                "DeRez: " + std::string(e.what())
+                                + "; using data");
                     }
                 }
-                else if(verbose)
+                else
                 {
-                    std::cerr << "DeRez: " << formatTypeCode(resource.getType())
-                              << " (" << resource.getID() << "): "
-                              << decoded.error << "; using data\n";
+                    if(verbose)
+                        std::cerr << "DeRez: "
+                                  << formatTypeCode(resource.getType())
+                                  << " (" << resource.getID() << "): "
+                                  << decoded.error << "; using data\n";
+                    if(debugComments)
+                        *out << formatDecodeComments(typeWorld.getProgram(),
+                                                     *definition, resource,
+                                                     decoded);
                 }
             }
-            else if(verbose)
+            else
             {
-                std::cerr << "DeRez: " << formatTypeCode(resource.getType())
-                          << " (" << resource.getID()
-                          << "): no type definition; using data\n";
+                if(verbose)
+                    std::cerr << "DeRez: " << formatTypeCode(resource.getType())
+                              << " (" << resource.getID()
+                              << "): no type definition; using data\n";
+                if(debugComments)
+                    *out << formatCommentBlock(
+                        "DeRez: no type definition for "
+                        + formatTypeCode(resource.getType()) + " ("
+                        + std::to_string(resource.getID())
+                        + "); using data");
             }
         }
 

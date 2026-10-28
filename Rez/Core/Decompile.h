@@ -2,16 +2,33 @@
 #define REZ_CORE_DECOMPILE_H
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "Core/Model.h"
 
+// Where a decoded resource differs from the bytes it was decoded from. The
+// decoder only records this for diagnostics: a mismatch is a whole-resource
+// fallback, not something the search can backtrack over.
+struct DecodeMismatch
+{
+    std::size_t offset = 0;        // first differing byte
+    unsigned bit = 0;              // first differing bit in it, 0 = most significant
+    std::size_t expectedSize = 0;  // size of the recompiled resource
+    std::size_t actualSize = 0;    // size of the input resource
+    std::string expected;          // recompiled bytes from `offset`, bounded
+    std::string actual;            // input bytes from `offset`, bounded
+};
+
 struct DecodeResult
 {
     bool ok = false;
+    // The best-effort decoded tree. Valid whenever one was built, including
+    // when verification afterwards failed, so diagnostics can show it.
     DataId body = noData;
     std::string error;
+    std::optional<DecodeMismatch> mismatch;
 };
 
 // Decode one resource against a type definition and verify the result by

@@ -131,4 +131,13 @@ BOOST_AUTO_TEST_CASE(emptyDataResource)
                       "};\n");
 }
 
+BOOST_AUTO_TEST_CASE(commentBlock)
+{
+    BOOST_CHECK_EQUAL(formatCommentBlock(""), "");
+    BOOST_CHECK_EQUAL(formatCommentBlock("one"), "// one\n");
+    BOOST_CHECK_EQUAL(formatCommentBlock("one\ntwo\n"), "// one\n// two\n");
+    BOOST_CHECK_EQUAL(formatCommentBlock("one\n\ntwo"),
+                      "// one\n//\n// two\n");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

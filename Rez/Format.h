@@ -4,8 +4,10 @@
 #include <initializer_list>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "Core/Decompile.h"
 #include "Core/Id.h"
 #include "Core/Model.h"
 #include "ResType.h"
@@ -90,5 +92,18 @@ std::string formatTypedResource(const Program& program,
                                 DataId body,
                                 const Resource& resource,
                                 const RenderOptions& options = RenderOptions());
+
+// Render arbitrary text as Rez comment lines, one `//` per input line.
+// Returns an empty string for empty input.
+std::string formatCommentBlock(std::string_view text);
+
+// Comment lines explaining why a typed decode fell back to `data`: the error,
+// the best-effort decoded resource when one was built, and any round-trip byte
+// mismatch. Returns an empty string when the decode succeeded.
+std::string formatDecodeComments(const Program& program,
+                                 const TypeDefinition& type,
+                                 const Resource& resource,
+                                 const DecodeResult& result,
+                                 const RenderOptions& options = RenderOptions());
 
 #endif // REZ_FORMAT_H

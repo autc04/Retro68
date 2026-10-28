@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdio>
 #include <exception>
 #include <map>
 #include <optional>
@@ -842,6 +841,45 @@ void Search::closeArray(NodeId arrayId, NodeId tail)
     journal.setNode(arrayId, std::move(updated));
 }
 
+// Enough context for a human to see what went wrong without dumping a whole
+// resource into the output.
+constexpr std::size_t mismatchWindow = 8;
+
+std::string_view windowFrom(std::string_view bytes, std::size_t offset)
+{
+    if(offset >= bytes.size())
+        return {};
+    return bytes.substr(offset, std::min(mismatchWindow, bytes.size() - offset));
+}
+
+DecodeMismatch describeMismatch(std::string_view expected,
+                                std::string_view actual)
+{
+    DecodeMismatch mismatch;
+    mismatch.expectedSize = expected.size();
+    mismatch.actualSize = actual.size();
+
+    std::size_t common = std::min(expected.size(), actual.size());
+    while(mismatch.offset < common
+          && expected[mismatch.offset] == actual[mismatch.offset])
+        ++mismatch.offset;
+
+    if(mismatch.offset < common)
+    {
+        unsigned char difference = static_cast<unsigned char>(
+            expected[mismatch.offset] ^ actual[mismatch.offset]);
+        while((difference & 0x80) == 0)
+        {
+            difference = static_cast<unsigned char>(difference << 1);
+            ++mismatch.bit;
+        }
+    }
+
+    mismatch.expected = std::string(windowFrom(expected, mismatch.offset));
+    mismatch.actual = std::string(windowFrom(actual, mismatch.offset));
+    return mismatch;
+}
+
 } // namespace
 
 DecodeResult decodeResource(Program& program, const TypeDefinition& type,
@@ -891,6 +929,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
                        static_cast<unsigned>(paddingBits), padding)
                    || padding != 0)
                 {
+                    result.body = *decodedBody;
                     result.error = "non-zero padding after decoding";
                     return result;
                 }
@@ -918,8 +957,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
 
     if(!compiled.ok)
     {
-        fprintf(stderr, "DEBUG: round-trip compile failed: %s\n",
-                compileErrors.str().c_str());
+        result.body = *decodedBody;
         result.error = "round-trip compile failed";
         std::string details = compileErrors.str();
         if(!details.empty())
@@ -929,7 +967,9 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
 
     if(compiled.data != std::string(data))
     {
+        result.body = *decodedBody;
         result.error = "round-trip verification failed";
+        result.mismatch = describeMismatch(compiled.data, data);
         return result;
     }
 

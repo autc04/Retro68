@@ -490,6 +490,78 @@ BOOST_AUTO_TEST_CASE(byteAlignedEndRejectsTrailingPadding)
     BOOST_CHECK(!forced.ok);
 }
 
+BOOST_AUTO_TEST_CASE(roundTripMismatchIsReported)
+{
+    RezWorld world;
+    parse(world, "type 'PSX ' { pstring[3]; };");
+
+    // The prefix says five bytes, but the declared width leaves room for
+    // three. The decoder trusts the width, so recompiling writes prefix three
+    // and the oracle rejects the result.
+    std::string data("\x05" "abc", 4);
+    const TypeDefinition& type = typeDefinition(world, "PSX ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+
+    BOOST_REQUIRE(!result.ok);
+    BOOST_CHECK(result.body.valid());
+    BOOST_REQUIRE(result.mismatch);
+    BOOST_CHECK_EQUAL(result.mismatch->offset, 0u);
+    BOOST_CHECK_EQUAL(result.mismatch->bit, 5u);
+    BOOST_CHECK_EQUAL(result.mismatch->actualSize, 4u);
+    BOOST_CHECK_EQUAL(result.mismatch->expectedSize, 4u);
+    BOOST_CHECK_EQUAL(result.mismatch->actual, data);
+    BOOST_CHECK_EQUAL(result.mismatch->expected, std::string("\x03" "abc", 4));
+
+    Resource resource(ResType("PSX "), 1, data, "", 0);
+    std::string comments = formatDecodeComments(world.getProgram(), type,
+                                                resource, result);
+    BOOST_CHECK_EQUAL(
+        comments,
+        "// DeRez: round-trip verification failed; using data\n"
+        "// decoded resource:\n"
+        "// resource 'PSX ' (1) {\"abc\"};\n"
+        "// round-trip mismatch at byte 0, bit 5 (bit 0 is the most significant)\n"
+        "//   input:      4 bytes: 05 61 62 63\n"
+        "//   recompiled: 4 bytes: 03 61 62 63\n");
+}
+
+BOOST_AUTO_TEST_CASE(decodeCommentsWithoutDecodedBody)
+{
+    RezWorld world;
+    parse(world, "type 'TAIL' { integer; string; };");
+
+    // The trailing string has no size of its own, so no body is built at all.
+    std::string data("\x00\x03" "abc", 5);
+    const TypeDefinition& type = typeDefinition(world, "TAIL");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+
+    BOOST_REQUIRE(!result.ok);
+    BOOST_CHECK(!result.body.valid());
+    BOOST_CHECK(!result.mismatch);
+
+    Resource resource(ResType("TAIL"), 6, data, "", 0);
+    std::string comments = formatDecodeComments(world.getProgram(), type,
+                                                resource, result);
+    BOOST_CHECK_EQUAL(
+        comments,
+        "// DeRez: no interpretation of the resource was found; using data\n");
+}
+
+BOOST_AUTO_TEST_CASE(successfulDecodeHasNoComments)
+{
+    RezWorld world;
+    parse(world, "type 'OK  ' { integer; };");
+
+    std::string data("\x12\x34", 2);
+    const TypeDefinition& type = typeDefinition(world, "OK  ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("OK  "), 1, data, "", 0);
+    BOOST_CHECK_EQUAL(
+        formatDecodeComments(world.getProgram(), type, resource, result), "");
+}
+
 BOOST_AUTO_TEST_CASE(typedResourceOutput)
 {
     RezWorld world;

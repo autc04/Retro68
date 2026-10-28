@@ -1069,6 +1069,12 @@ overridable for experimentation.
   declared fields must end exactly at the resource end. This is how a schema
   whose last field has no size of its own (a plain `string`) is decoded while
   reversing the alignment is not implemented.
+- `--debug-comments`: embed the reason for a `data` fallback next to the
+  emitted statement as Rez `//` comments. When a best-effort decoded body
+  exists it is included as a comment block, and a round-trip mismatch names the
+  first differing byte and bit plus short hex windows of the input and the
+  recompiled bytes. The comments are valid Rez, so the output still parses.
+  The option is off by default; ordinary output is unchanged.
 
 Unknown types or types that fail to parse fall back to `data`.
 
@@ -1491,7 +1497,12 @@ statement with a raw interval.
 
 ### Diagnostics
 
-- `--verbose` / trace modes report why a resource used the fallback.
+- `--verbose` reports why a resource used the fallback on standard error;
+  `--debug-comments` writes the same explanation into the output itself as
+  `//` comments next to the `data` statement.
+- On a round-trip mismatch the diagnostic names the first differing byte and
+  bit, both byte-string sizes, and eight-byte hex windows starting at the
+  difference.
 - Diagnostics identify the resource, type, field/label, and the failed
   constraint. A fallback is not a crash and should be explainable.
 - If no type files are supplied, DeRez emits data-only output. There is no
@@ -1732,7 +1743,7 @@ files are preprocessed and parsed as Rez source.
 
 ### DeRez
 
-Planned options:
+Options:
 
 ```text
 DeRez [options] resource-file [type-file...]
@@ -1740,7 +1751,8 @@ DeRez [options] resource-file [type-file...]
   -I PATH
   -D NAME
   --verbose
-  --max-resource-size BYTES
+  --debug-comments
+  --force-byte-alignment
 ```
 
 The first non-option is the resource file; remaining non-option arguments are

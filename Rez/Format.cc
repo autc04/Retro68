@@ -219,6 +219,21 @@ std::string formatHexLine(const std::string& data, std::size_t offset,
     return line;
 }
 
+std::string formatByteWindow(std::string_view bytes)
+{
+    if(bytes.empty())
+        return "(nothing)";
+
+    std::string result;
+    for(std::size_t i = 0; i < bytes.size(); ++i)
+    {
+        if(i > 0)
+            result.push_back(' ');
+        result += hexByte(static_cast<unsigned char>(bytes[i]));
+    }
+    return result;
+}
+
 std::string resourceSpec(const Resource& resource, const char* keyword)
 {
     std::string spec = std::string(keyword) + " "
@@ -779,4 +794,81 @@ std::string formatTypedResource(const Program& program,
         text(arena, ";")
     });
     return render(arena, statement, options);
+}
+
+std::string formatCommentBlock(std::string_view text)
+{
+    std::string result;
+    std::size_t begin = 0;
+    while(begin < text.size())
+    {
+        std::size_t end = text.find('\n', begin);
+        if(end == std::string_view::npos)
+            end = text.size();
+
+        std::string_view line = text.substr(begin, end - begin);
+        if(!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+
+        result += "//";
+        if(!line.empty())
+        {
+            result += ' ';
+            result += line;
+        }
+        result += '\n';
+
+        begin = end + 1;
+    }
+    return result;
+}
+
+std::string formatDecodeComments(const Program& program,
+                                 const TypeDefinition& type,
+                                 const Resource& resource,
+                                 const DecodeResult& result,
+                                 const RenderOptions& options)
+{
+    if(result.ok)
+        return "";
+
+    std::string text = "DeRez: ";
+    text += result.error.empty() ? "the resource could not be decoded"
+                                 : result.error;
+    text += "; using data\n";
+
+    if(result.body.valid())
+    {
+        text += "decoded resource:\n";
+        try
+        {
+            std::string typed = formatTypedResource(program, type, result.body,
+                                                    resource, options);
+            while(!typed.empty() && typed.back() == '\n')
+                typed.pop_back();
+            text += typed;
+            text += '\n';
+        }
+        catch(const std::exception& e)
+        {
+            text += "could not render the decoded resource: ";
+            text += e.what();
+            text += '\n';
+        }
+    }
+
+    if(result.mismatch)
+    {
+        const DecodeMismatch& mismatch = *result.mismatch;
+        text += "round-trip mismatch at byte "
+              + std::to_string(mismatch.offset) + ", bit "
+              + std::to_string(mismatch.bit)
+              + " (bit 0 is the most significant)\n";
+        text += "  input:      " + std::to_string(mismatch.actualSize)
+              + " bytes: " + formatByteWindow(mismatch.actual) + '\n';
+        text += "  recompiled: " + std::to_string(mismatch.expectedSize)
+              + " bytes: " + formatByteWindow(mismatch.expected) + '\n';
+    }
+
+    return formatCommentBlock(text);
 }

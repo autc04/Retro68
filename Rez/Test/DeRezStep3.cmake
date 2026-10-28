@@ -101,6 +101,18 @@ file(READ "${WORK}/forced.r" forced)
 expect_contains("${forced}" "resource 'TAIL' (6) {3, \"abc\"};")
 expect_missing("${forced}" "data 'TAIL'")
 
+# --debug-comments explains a fallback in the output itself. The comments are
+# ordinary Rez comments, so the result still parses.
+run_derez("${WORK}/a.rsrc" "${TYPES}" "${WORK}/debug.r" --debug-comments)
+file(READ "${WORK}/debug.r" debug_output)
+expect_contains("${debug_output}"
+    "// DeRez: no interpretation of the resource was found; using data")
+expect_contains("${debug_output}" "data 'TAIL'")
+run_rez("${WORK}/debug.rsrc" "${TYPES}" "${WORK}/debug.r")
+
+# Without the flag the output carries no diagnostics.
+expect_missing("${generated}" "//")
+
 # The typed output must recompile byte-identically (the decoder's oracle
 # already checked this) and re-DeRez to the same text.
 run_rez("${WORK}/b.rsrc" "${TYPES}" "${WORK}/a.r")

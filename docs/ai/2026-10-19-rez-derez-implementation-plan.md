@@ -1747,7 +1747,8 @@ fixtures from Apple Rez or from the new implementation once it is trusted.
 
 - Add a `--dump-ir` / `--trace-expr` debug mode (optional) to inspect symbol
   dependencies.
-- Keep `-d` verbose output useful but never make it part of correctness.
+- Keep `-v` diagnostic output useful but never make it part of correctness;
+  `--debug-comments` (`-d`) embeds the same explanation in the output.
 - Add timeouts/bounded memory to the test harness so hangs fail loudly.
 - Use the Apple emulator as a differential oracle where useful; parity is not
   a requirement.
@@ -2624,6 +2625,29 @@ as a safe batch, then one branching decision),
 `rejectsWhenEveryAlternativeFails` (a complete set that fails wholesale reports
 the generic message), and `GraphSuite/replacingAHoleDetachesIt` (the hole loses
 its parent and rollback restores it). 12/12 ctest entries pass.
+
+### 2026-10-28: DeRez embeds diagnostics as comments
+
+`decodeResource` now keeps the best-effort decoded body on every failure that
+produced one, instead of only on success, and records a round-trip mismatch as
+`DecodeMismatch`: first differing byte and bit (bit 0 = most significant), both
+byte-string sizes, and bounded hex windows starting at the difference. The
+mismatch is diagnostic only; it still falls back to `data` as a whole resource
+and never backtracks.
+
+`--debug-comments` (`-d`) turns that into Rez `//` comments immediately before
+the `data` statement: the error, the decoded `resource` text when a body
+exists, and the mismatch detail. `formatCommentBlock` and
+`formatDecodeComments` implement this in the shared formatter; the former is
+generic, the latter knows about `DecodeResult`. `-v` continues to print the
+error to standard error independently, and the default output is unchanged.
+`Rez/Test/DeRezStep3.cmake` asserts the comment for a known fallback, reparses
+the commented output, and checks that unflagged output has no comments.
+
+Coverage: `FormatSuite/commentBlock`; `roundTripMismatchIsReported` (a
+`pstring[3]` whose stored prefix is too large), `decodeCommentsWithoutDecodedBody`
+(no body to show), and `successfulDecodeHasNoComments`. 12/12 ctest entries
+pass.
 
 ## Decisions and constraints
 
