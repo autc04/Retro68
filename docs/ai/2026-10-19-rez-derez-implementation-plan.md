@@ -985,7 +985,8 @@ resource is not accepted and falls back to `data`.
 - Moves, search, backtracking, and the backtracking limit.
 - Equation solving beyond what is needed to compute start positions.
 - Symbolic `Scope` indices and array elements that are not instantiated.
-- A separate forcing/propagation stage.
+- A separate forcing/propagation stage. (Settled since: there is none, the
+  graph propagates; see Decisions item 17.)
 - The design of the data-tree/verification/forcing overlap.
 - Constant verification before the final check.
 - End-derived positions (`CEnd` exists but is not exercised).
@@ -1029,18 +1030,25 @@ once search and symbolic indices arrive. Do not treat them as settled:
   been validated.
 - "The first implementation deliberately relies only on the final
   render/compile comparison" was written before the data-tree attempt became
-  the acceptor. The future forcing/propagation split may move checks again.
-- `Scope` holds concrete `int32_t` subscripts. Back-decoded elements need
-  symbolic indices, and `$$ArrayIndex` currently lowers to a constant from the
-  scope; both need a generalization.
-- "Memoization on (schema node, bit position)" is not implemented and the
-  journal provides no memo table. Treat it as an open search-design question.
-- "Anchored reads" and "a label whose index is not yet known is kept pending"
-  have no implementation yet. Symbolic label keys need a home before
-  back-decoded elements can carry labels.
+  the acceptor. Whether checks need a separate forcing stage is **settled**:
+  there is none, the equation graph and `settle` are the propagation mechanism
+  (see "Decisions and constraints").
+- `Scope` holds concrete `int32_t` subscripts. A label or count key is built
+  from that path, and an explicit subscript (`$$CountOf(A[2])`, `foo[2]`) is
+  constant-folded, so a non-constant index is unsupported: `$$CountOf(A[i])`
+  with a symbolic `i` cannot be lowered, and `$$ArrayIndex` still lowers to a
+  constant from the scope. Back-realized elements would need symbolic path
+  components; that gap remains.
+- Memoization on (schema node, bit position) is **discarded until further
+  notice** (see "Discarded until further notice").
+- Anchored reads work: a field's position can come from either anchor. A label
+  whose index is not yet known is still unimplemented; symbolic label keys need
+  a home before back-realized elements can carry labels.
 - The data-tree/verification/forcing overlap, the move-safety classification,
   and the `Normalize` move (detecting zero remaining elements without a stored
-  count) are explicitly undesigned.
+  count) were undesigned at the time. All three have since been settled: the
+  data-tree attempt is the acceptor, moves are safe or tentative, and "zero
+  remaining" is the tail hole's `size == 0`.
 - The "fixed-size, align-free" restriction on back moves is a Step 6 scope
   limit, not an architectural constraint.
 
@@ -1337,7 +1345,8 @@ query. `compileResource` does this before checking array constraints;
   (Step 11 handles the Rez case without cycle analysis).
 - Re-recording dependencies after a DeRez move retires layout state without
   resolving it; a move that resolves the recorded sym is covered by the edge.
-- A separate propagation stage in the driver.
+- A separate propagation stage in the driver. (Settled since: there is none,
+  the graph propagates; see Decisions item 17.)
 
 #### Validation
 
@@ -2669,25 +2678,34 @@ if they change.
     `simpleType`, attributes, width, and value live only in the field
     payloads. Holes are payload alternatives in the same `NodeArena`; there is
     no separate hole arena and no stored `HoleId` on every node.
+17. **Propagation, not forcing.** There is no separate forcing stage and none
+    is planned: the equation graph is the propagation stage. Adding an
+    equation enqueues it, deriving a value enqueues that symbol's other
+    equations, and `settle` runs the worklist to a fixpoint. The data-tree
+    attempt only reads what the graph already knows, so "which checks belong
+    in a separate pass" is not a pending question.
 
 ## Deferred and future work (unplanned)
 
 ### General typed DeRez beyond Step 6
 
-Step 6 covers the fixed-size straight-line case through the layout-first
-driver. The items below remain unplanned and need a design that fits the
-architecture.
+Step 6 covered the fixed-size straight-line case. The layout-first driver has
+since learned anchored reads, expression inversion, variable-length strings,
+arrays and switches with bounded search, and reading the data tree back out.
+What is still unplanned or missing:
 
-- anchored reads and field positions derived from the resource end;
-- label-difference equation solving;
-- `$$CountOf` inversion for single-unknown equations;
-- variable-length strings (`pstring`, `wstring`, `cstring`, unbounded
-  `string`);
-- arrays and switches as general schema constructs, including open-ended
-  arrays, with bounded search and memoization for ambiguous cuts;
+- an equation with more than one unknown: `tryEvaluate` derives nothing then,
+  and such layouts fall back to `data`;
+- arrays realized from the back, and the symbolic label keys they need;
+- symbolic or non-constant subscripts: label and count keys are built from
+  concrete `int32_t` path components, and an explicit subscript such as
+  `$$CountOf(A[2])` or `foo[2]` is constant-folded when it is lowered, so
+  `$$CountOf(A[i])` with a symbolic `i` cannot be lowered and `$$ArrayIndex`
+  lowers to a constant taken from the scope. Nested arrays work as long as
+  every index is concrete;
+- memoization: discarded until further notice;
 - out-of-order assembly (reading trailing fields before emitting source-order
   output);
-- nested-array key rules and subscripted `$$CountOf` / `$$ArrayIndex`;
 - DeRez output validation across the full corpus.
 
 ### Language and front-end coverage
@@ -2719,6 +2737,15 @@ Apple-compatible option names and single-dash aliases are a non-goal.
   token/trivia layer over raw source and is not required by DeRez. The design
   is recorded above; implementation is postponed until the decoder milestone
   no longer depends on it.
+
+### Discarded until further notice
+
+- **Memoization on `(schema node, bit position)`.** Considered as a way to stop
+  the search from re-decoding the same schema node at the same bit offset along
+  different branches. Discarded: the key does not capture the rest of the
+  layout state (which labels and counts exist, what the neighbours constrain),
+  and the journal has no memo table that a rollback could invalidate. The
+  branch budget bounds the search instead.
 
 ### Explicitly unplanned
 

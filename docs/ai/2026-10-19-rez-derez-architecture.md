@@ -88,6 +88,12 @@ interface visible without scrolling through implementations.
   is not diagnosed; it simply leaves its symbols unknown.
 - Unknown must never be coerced to zero.
 - The number of passes is irrelevant: dependencies are resolved when needed.
+- There is no separate forcing stage and there will not be one: the equation
+  graph is the propagation stage. Adding an equation enqueues it, deriving a
+  value enqueues that symbol's other equations, and `settle` runs the worklist
+  to a fixpoint. Reading a value after a settle is a plain read; a forcing pass
+  would be a second way to do the same thing, and the data-tree attempt only
+  reads what the graph already knows.
 - Hard bounds (negative sizes, overflow, maximum resource size) are checked
   before allocation or writing.
 
@@ -1109,17 +1115,23 @@ implemented in a given milestone:
    read sequentially.
 2. **Anchored reads** for fields whose position is determined by a known
    anchor even though the preceding region has unknown size.
-3. **Equation solving** over labels and array counts, including
-   `$$CountOf` inversion. Add, Sub, exact Mul, exact Div, and the unary
-   operations are solved for their operands, so a length field can determine a
-   later label (implemented). `$$CountOf` inversion and multiple unknowns are
-   future work and fall back to `data` until then.
+3. **Equation solving** over labels and array counts. Add, Sub, exact Mul,
+   exact Div, and the unary operations are solved for their operands, so a
+   length field can determine a later label, and a stored `$$CountOf` value
+   determines its array's count (both directions work; the count reference is a
+   copy equation). What remains is an equation with more than one unknown:
+   `tryEvaluate` derives nothing then, and such layouts fall back to `data`.
 4. **Bounded search** with a deterministic candidate order. Implemented for
-   switch branches and for open-ended arrays; reading the arrays back is still
-   missing. Memoization on `(schema node, bit position)` is an open design
-   question; the journal provides no memo table.
+   switch branches and for open-ended arrays, both closing and realizing
+   elements.
 5. **Verification**: every typed result is recompiled and compared with the
    input bytes.
+
+Memoization on `(schema node, bit position)` was considered and is **discarded
+until further notice**: the key does not capture the rest of the layout state
+(which labels and counts exist, what the siblings constrain), and the journal
+has no memo table to invalidate on rollback. The branch budget bounds the
+search instead.
 
 None of these may be implemented as a per-type special case. A type-specific
 vertical slice may exist temporarily to validate the framework, but it is not
@@ -1241,6 +1253,11 @@ is safe, so it takes the safe batch. That alternative settles after every
 element, because otherwise the loop would grow past the end before the tail's
 bound is evaluated.
 
+Cost: every realization rewrites the array node's child run, so growing k
+elements copies O(k^2) node ids, and a known count settles once per element.
+Fine at the current scale; if a large array ever matters, the run update is the
+place to start (append to the last run, or keep the run per element).
+
 Not implemented, later:
 
 - **Instantiate an element at the back.** Realize one element anchored by the
@@ -1318,6 +1335,15 @@ between two siblings, not either node.
   `$$CountOf` lookups never need symbolic-index normalization.
 - All label-table keys are concrete. Symbolic index values exist only inside
   pending labels, never as map keys.
+
+**Implementation status: only concrete subscripts exist.** A label or count key
+is formed from `Scope.path`, whose components are plain `int32_t`; an explicit
+subscript such as `$$CountOf(A[2])` or `foo[2]` is constant-folded when it is
+lowered. A non-constant index is therefore not supported: `$$CountOf(A[i])`
+with a symbolic `i` cannot be lowered, and `$$ArrayIndex` still lowers to a
+constant taken from the scope. The pending-key design above is exactly the
+gap: it is what a back-realized element (index `count - rightElements`) needs,
+and it is not implemented yet.
 
 ### Bindings and verification
 
@@ -1804,12 +1830,12 @@ through the fully populated label table.
 ### Rejected for now: fully unified bidirectional constraint solver
 
 A fully symmetric constraint system with unification/interval propagation or
-a linear integer solver would be the most principled and could handle
-`$$CountOf` inversion and ambiguous parses uniformly. It is a much larger
-project and risks overengineering. Lowering expressions into the graph is a
-prerequisite — it makes the constraint structure explicit — but the solver
-itself is deferred. The architecture keeps the graph and decoder boundaries
-isolated so a solver can grow later without rewriting the core.
+a linear integer solver would be the most principled and could handle multiple
+unknowns and ambiguous parses uniformly. It is a much larger project and risks
+overengineering. Lowering expressions into the graph is a prerequisite — it
+makes the constraint structure explicit — but the solver itself is deferred.
+The architecture keeps the graph and decoder boundaries isolated so a solver
+can grow later without rewriting the core.
 
 ### Chosen: no namespace for the core
 
