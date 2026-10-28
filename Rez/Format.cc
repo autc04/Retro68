@@ -206,7 +206,7 @@ std::string hexByte(unsigned int value)
     return result;
 }
 
-std::string formatHexLine(const std::string& data, std::size_t offset,
+std::string formatHexLine(std::string_view data, std::size_t offset,
                           std::size_t count)
 {
     std::string line = "$\"";
@@ -235,19 +235,106 @@ std::string formatByteWindow(std::string_view bytes)
     return result;
 }
 
-std::string resourceSpec(const Resource& resource, const char* keyword)
+// Escape one byte of a Rez string literal.
+std::string escapedByte(unsigned char c)
 {
-    std::string spec = std::string(keyword) + " "
-                     + formatTypeCode(resource.getType())
-                     + " (" + std::to_string(resource.getID());
+    switch(c)
+    {
+        case '\r': return "\\r";
+        case '\n': return "\\n";
+        case '\t': return "\\t";
+        case '"':  return "\\\"";
+        case '\\': return "\\0x5C";
+        default:
+            if(c >= 0x20 && c <= 0x7E)
+                return std::string(1, static_cast<char>(c));
+            return "\\0x" + hexByte(c);
+    }
+}
+
+// Maximum escaped width of one literal.
+constexpr std::size_t stringLiteralWidth = 60;
+
+// Split a value into literals of at most stringLiteralWidth escaped columns.
+// Rez concatenates adjacent literals, so a split may fall anywhere between
+// whole bytes; it never lands inside an escape sequence.
+std::vector<DocId> stringLiteralChunks(DocArena& arena,
+                                       const std::string& value)
+{
+    std::vector<DocId> literals;
+    std::string chunk;
+    std::size_t width = 0;
+
+    auto flush = [&] {
+        literals.push_back(text(arena, "\"" + chunk + "\""));
+        chunk.clear();
+        width = 0;
+    };
+
+    for(unsigned char c : value)
+    {
+        std::string piece = escapedByte(c);
+        if(width > 0 && width + piece.size() > stringLiteralWidth)
+            flush();
+        chunk += piece;
+        width += piece.size();
+    }
+    flush();
+    return literals;
+}
+
+// A string value as a Rez string expression. Short values are one literal;
+// long ones are adjacent literals separated by `line`, so they wrap when the
+// enclosing group breaks.
+DocId escapedStringDoc(DocArena& arena, const std::string& value)
+{
+    std::vector<DocId> literals = stringLiteralChunks(arena, value);
+    if(literals.size() == 1)
+        return literals.front();
+    return group(arena, joined(arena, line(arena), literals));
+}
+
+// A hex string value: 16 bytes per literal, the same window as a `data`
+// statement's hex dump.
+DocId hexStringDoc(DocArena& arena, std::string_view data)
+{
+    std::vector<DocId> literals;
+    for(std::size_t offset = 0; offset < data.size(); offset += 16)
+        literals.push_back(text(arena, formatHexLine(
+            data, offset, std::min<std::size_t>(16, data.size() - offset))));
+
+    if(literals.empty())
+        return text(arena, "$\"\"");
+    if(literals.size() == 1)
+        return literals.front();
+    return group(arena, joined(arena, line(arena), literals));
+}
+
+// The statement head. A long name wraps onto its own indented lines; a short
+// one keeps the whole spec on one line.
+DocId resourceSpec(DocArena& arena, const Resource& resource,
+                   const char* keyword)
+{
+    DocId spec = text(arena, std::string(keyword) + " "
+                            + formatTypeCode(resource.getType())
+                            + " (" + std::to_string(resource.getID()));
 
     const std::string name = resource.getName();
     if(!name.empty())
-        spec += ", " + formatStringLiteral(name);
+        spec = group(arena, concat(arena, {
+            spec,
+            text(arena, ","),
+            indent(arena, concat(arena, {
+                line(arena),
+                escapedStringDoc(arena, name)
+            }))
+        }));
 
-    spec += formatAttributes(resource.getAttr());
-    spec += ") ";
-    return spec;
+    return concat(arena, {
+        spec,
+        text(arena, formatAttributes(resource.getAttr())),
+        text(arena, ") ")
+    });
 }
 
 std::uint32_t maskBits(unsigned width)
@@ -353,8 +440,8 @@ DocId formatSimpleItem(const Program& program, const SimpleField& field,
         if(e.kind != ExprKind::StringLit)
             throw std::logic_error("expected a string literal");
         if(field.attrs & AttrHex)
-            return text(arena, formatHexLine(e.text, 0, e.text.size()));
-        return text(arena, formatStringLiteral(e.text));
+            return hexStringDoc(arena, e.text);
+        return escapedStringDoc(arena, e.text);
     }
 
     if(field.type == SimpleType::Point || field.type == SimpleType::Rect)
@@ -679,22 +766,7 @@ std::string formatStringLiteral(const std::string& value)
 {
     std::string result = "\"";
     for(unsigned char c : value)
-    {
-        switch(c)
-        {
-            case '\r': result += "\\r"; break;
-            case '\n': result += "\\n"; break;
-            case '\t': result += "\\t"; break;
-            case '"':  result += "\\\""; break;
-            case '\\': result += "\\0x5C"; break;
-            default:
-                if(c >= 0x20 && c <= 0x7E)
-                    result.push_back(static_cast<char>(c));
-                else
-                    result += "\\0x" + hexByte(c);
-                break;
-        }
-    }
+        result += escapedByte(c);
     result.push_back('"');
     return result;
 }
@@ -772,7 +844,7 @@ std::string formatDataResource(const Resource& resource,
     }
 
     DocId statement = concat(arena, {
-        text(arena, resourceSpec(resource, "data")),
+        resourceSpec(arena, resource, "data"),
         body,
         text(arena, ";")
     });
@@ -790,7 +862,7 @@ std::string formatTypedResource(const Program& program,
                                    arena);
 
     DocId statement = concat(arena, {
-        text(arena, resourceSpec(resource, "resource")),
+        resourceSpec(arena, resource, "resource"),
         fields,
         text(arena, ";")
     });

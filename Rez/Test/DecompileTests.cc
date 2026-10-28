@@ -612,6 +612,58 @@ BOOST_AUTO_TEST_CASE(typedHexStringOutput)
     BOOST_CHECK_EQUAL(text, "resource 'HSTR' (1) {$\"0011 2233\"};\n");
 }
 
+// A long string is written as adjacent literals, which Rez concatenates.
+BOOST_AUTO_TEST_CASE(typedLongStringOutputWraps)
+{
+    RezWorld world;
+    parse(world, "type 'STR ' { pstring; };");
+
+    std::string data;
+    data.push_back(static_cast<char>(200));
+    data.append(200, 'a');
+
+    const TypeDefinition& type = typeDefinition(world, "STR ");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("STR "), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+
+    const std::string chunk(60, 'a');
+    const std::string tail(20, 'a');
+    BOOST_CHECK_EQUAL(text, std::string("resource 'STR ' (1) {\n")
+                            + "    \"" + chunk + "\"\n"
+                            + "    \"" + chunk + "\"\n"
+                            + "    \"" + chunk + "\"\n"
+                            + "    \"" + tail + "\"\n"
+                            + "};\n");
+}
+
+// Hex strings wrap at the same 16-byte window as a data statement's hex dump.
+BOOST_AUTO_TEST_CASE(typedLongHexStringOutputWraps)
+{
+    RezWorld world;
+    parse(world, "type 'HXS2' { hex string[40]; };");
+
+    std::string data;
+    for(int i = 0; i < 40; ++i)
+        data.push_back(static_cast<char>(i));
+
+    const TypeDefinition& type = typeDefinition(world, "HXS2");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("HXS2"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'HXS2' (1) {\n"
+                            "    $\"0001 0203 0405 0607 0809 0A0B 0C0D 0E0F\"\n"
+                            "    $\"1011 1213 1415 1617 1819 1A1B 1C1D 1E1F\"\n"
+                            "    $\"2021 2223 2425 2627\"\n"
+                            "};\n");
+}
+
 BOOST_AUTO_TEST_CASE(decodesATrailingArray)
 {
     RezWorld world;

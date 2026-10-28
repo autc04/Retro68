@@ -122,6 +122,21 @@ BOOST_AUTO_TEST_CASE(dataResourceWithNameAndAttributes)
                       "};\n");
 }
 
+BOOST_AUTO_TEST_CASE(longResourceNameWraps)
+{
+    const std::string name(100, 'n');
+    Resource resource(ResType("TEST"), 1, std::string("\x01", 1), name, 0x81);
+
+    const std::string chunk(60, 'n');
+    const std::string tail(40, 'n');
+    BOOST_CHECK_EQUAL(formatDataResource(resource),
+                      std::string("data 'TEST' (1,\n")
+                          + "    \"" + chunk + "\"\n"
+                          + "    \"" + tail + "\", 0x81) {\n"
+                          + "    $\"01\"\n"
+                          + "};\n");
+}
+
 BOOST_AUTO_TEST_CASE(emptyDataResource)
 {
     Resource resource(ResType("ATTR"), -1, "", "", 0x81);

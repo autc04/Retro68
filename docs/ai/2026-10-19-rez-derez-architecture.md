@@ -1582,7 +1582,8 @@ DocId escapedStringDoc(...);
 DocId hexStringDoc(...);
 ```
 
-`escapedStringDoc` and `hexStringDoc` produce `Text` nodes; the document
+`escapedStringDoc` and `hexStringDoc` return a `Text` node for a short value
+and a `Group` of `Text` nodes separated by `Line` for a long one; the document
 algebra does not know about Rez escaping.
 
 ### Indentation model
@@ -1652,6 +1653,27 @@ group(
 - Hex data keeps the existing stable 16-bytes-per-line layout using explicit
   line breaks; generated data should be predictable rather than optimally
   packed.
+
+### Wrapping string values
+
+Rez concatenates adjacent string literals inside a `string_expression`
+(`"abc" "def"`, `$"6162" $"6364"`), so a long value is wrapped as several
+adjacent literals:
+
+- `escapedStringDoc` splits the value into literals of at most 60 escaped
+  columns. Splits fall between whole bytes, never inside an escape sequence.
+- `hexStringDoc` splits into 16-byte literals, the same window as a `data`
+  statement's hex dump.
+- The literals are a `Group` joined by `Line`, so a value that fits stays on one
+  line and a value that does not breaks into one literal per line at the
+  current indentation. A single literal is emitted directly.
+- A failing `fits` includes the wrapped value's flat width, so an enclosing
+  group breaks with it instead of printing the rest of the body on the last
+  literal's line.
+- A long resource name wraps the same way. The name is preceded by a `Line`
+  inside an `indent`, so the spec breaks after the `,`:
+  `resource 'TYPE' (1,\n    "name", attrs) {`, with the type, ID and attributes
+  staying put.
 
 ### Reserved for Rizz
 
