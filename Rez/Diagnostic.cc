@@ -26,3 +26,16 @@ std::ostream &operator<<(std::ostream &out, const Diagnostic &d)
     out << ": " << d.message;
     return out;
 }
+
+std::string formatLocation(const yy::location& loc)
+{
+    // A default-constructed location is 1:1 with no filename, so the filename
+    // is what separates a real source position from an unset one.
+    if(!loc.begin.filename || loc.begin.line <= 0)
+        return {};
+
+    std::string result = *loc.begin.filename + ':';
+    result += std::to_string(loc.begin.line) + ':'
+            + std::to_string(loc.begin.column);
+    return result;
+}

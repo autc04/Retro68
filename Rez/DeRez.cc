@@ -206,10 +206,16 @@ int main(int argc, const char *argv[])
                 else
                 {
                     if(verbose)
+                    {
                         std::cerr << "DeRez: "
                                   << formatTypeCode(resource.getType())
-                                  << " (" << resource.getID() << "): "
-                                  << decoded.error << "; using data\n";
+                                  << " (" << resource.getID() << "): ";
+                        const std::string location =
+                            formatLocation(decoded.location);
+                        if(!location.empty())
+                            std::cerr << location << ": ";
+                        std::cerr << decoded.error << "; using data\n";
+                    }
                     if(debugComments)
                         *out << formatDecodeComments(typeWorld.getProgram(),
                                                      *definition, resource,

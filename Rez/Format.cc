@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Core/Expr.h"
+#include "Diagnostic.h"
 #include "ResourceFork.h"
 
 namespace
@@ -833,6 +834,9 @@ std::string formatDecodeComments(const Program& program,
         return "";
 
     std::string text = "DeRez: ";
+    const std::string location = formatLocation(result.location);
+    if(!location.empty())
+        text += location + ": ";
     text += result.error.empty() ? "the resource could not be decoded"
                                  : result.error;
     text += "; using data\n";

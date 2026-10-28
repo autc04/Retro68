@@ -2649,6 +2649,30 @@ Coverage: `FormatSuite/commentBlock`; `roundTripMismatchIsReported` (a
 (no body to show), and `successfulDecodeHasNoComments`. 12/12 ctest entries
 pass.
 
+### 2026-10-28: DeRez reports the failure location
+
+`DecodeResult` now carries the `EvalError::location` of the operation that
+failed, and both `-v` and `--debug-comments` prefix the message with
+`file:line:column` via the new `formatLocation` in `Diagnostic`. The location
+stays out of the message text, matching the `EvalError` contract and the Rez
+diagnostic format.
+
+A default `yy::location` is `1:1` with no filename, not `0:0`, so
+`formatLocation` treats a missing filename as "no position". This matters for
+synthetic nodes and for failures that never had a location: no interpretation
+found, round-trip mismatch, and compile failure stay unprefixed.
+`LayoutDecoder::fail` uses the same formatter instead of its own bare
+line/column prefix (and its stale warning about dangling filenames is gone;
+filenames are interned in `RezWorld`).
+
+The applier's message still names an operand index rather than describing the
+relation; that is deliberate for this round.
+
+Coverage: `rejectsSchemaValueMismatch` asserts the contradiction carries the
+field's source line and that the comment starts with the formatted location;
+`decodeCommentsWithoutDecodedBody` asserts a failure without a location has no
+prefix. 12/12 ctest entries pass.
+
 ## Decisions and constraints
 
 These decisions apply to the current plan and should be revisited explicitly

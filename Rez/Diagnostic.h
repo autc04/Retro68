@@ -30,4 +30,9 @@ private:
 
 std::ostream& operator<<(std::ostream&, const Diagnostic&);
 
+// "file:line:column" for a source position. Empty for an unset location: a
+// default-constructed yy::location is 1:1 and carries no filename, so the
+// filename is what marks a location as real.
+std::string formatLocation(const yy::location& loc);
+
 #endif // DIAGNOSTIC_H

@@ -8,6 +8,7 @@
 
 #include "Core/Bits.h"
 #include "Core/Decompile.h"
+#include "Diagnostic.h"
 #include "Format.h"
 #include "ResourceFork.h"
 #include "RezLexer.h"
@@ -538,6 +539,7 @@ BOOST_AUTO_TEST_CASE(decodeCommentsWithoutDecodedBody)
     BOOST_REQUIRE(!result.ok);
     BOOST_CHECK(!result.body.valid());
     BOOST_CHECK(!result.mismatch);
+    BOOST_CHECK(formatLocation(result.location).empty());
 
     Resource resource(ResType("TAIL"), 6, data, "", 0);
     std::string comments = formatDecodeComments(world.getProgram(), type,
@@ -754,13 +756,25 @@ BOOST_AUTO_TEST_CASE(rejectsSchemaValueMismatch)
     parse(world, "type 'CNST' { integer = 5; };");
 
     std::string data("\x00\x06", 2);
-    DecodeResult result = decodeResource(
-        world.getProgram(), typeDefinition(world, "CNST"), data);
+    const TypeDefinition& type = typeDefinition(world, "CNST");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
 
     // The field's schema value is checked against its bits during propagation,
     // so the mismatch is reported before the round-trip gate.
     BOOST_CHECK(!result.ok);
     BOOST_CHECK(result.error.find("contradiction") != std::string::npos);
+    BOOST_CHECK(!result.body.valid());
+
+    // The failure is attributed to the equation's source location.
+    BOOST_CHECK_EQUAL(result.location.begin.line, 1u);
+    BOOST_CHECK(!formatLocation(result.location).empty());
+
+    Resource resource(ResType("CNST"), 1, data, "", 0);
+    std::string comments =
+        formatDecodeComments(world.getProgram(), type, resource, result);
+    BOOST_CHECK_EQUAL(comments, "// DeRez: " + formatLocation(result.location)
+                                    + ": " + result.error
+                                    + "; using data\n");
 }
 
 BOOST_AUTO_TEST_CASE(byteFieldAcceptsBothSpellingsOfAPattern)

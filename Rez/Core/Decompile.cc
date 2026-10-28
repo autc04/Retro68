@@ -118,13 +118,11 @@ bool LayoutDecoder::fail(std::string message, yy::location loc)
 {
     if(error_.empty())
     {
-        std::ostringstream out;
-        // Locations may outlive the lexer's filename string. Do not
-        // dereference loc.begin.filename here.
-        if(loc.begin.line > 0)
-            out << loc.begin.line << ":" << loc.begin.column << ": ";
-        out << message;
-        error_ = out.str();
+        const std::string location = formatLocation(loc);
+        if(location.empty())
+            error_ = std::move(message);
+        else
+            error_ = location + ": " + message;
     }
     return false;
 }
@@ -939,6 +937,7 @@ DecodeResult decodeResource(Program& program, const TypeDefinition& type,
     catch(const EvalError& e)
     {
         result.error = e.what();
+        result.location = e.location;
         return result;
     }
     catch(const std::exception& e)

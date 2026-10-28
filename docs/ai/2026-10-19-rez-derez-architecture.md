@@ -1503,6 +1503,10 @@ statement with a raw interval.
 - On a round-trip mismatch the diagnostic names the first differing byte and
   bit, both byte-string sizes, and eight-byte hex windows starting at the
   difference.
+- When evaluation fails, the message is prefixed with the source position of
+  the equation that detected the failure (`EvalError::location`, formatted as
+  `file:line:column`). Failures without a source position (no interpretation
+  found, round-trip mismatch, compile failure) carry no prefix.
 - Diagnostics identify the resource, type, field/label, and the failed
   constraint. A fallback is not a crash and should be explainable.
 - If no type files are supplied, DeRez emits data-only output. There is no

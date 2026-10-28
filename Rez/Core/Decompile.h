@@ -28,6 +28,9 @@ struct DecodeResult
     // when verification afterwards failed, so diagnostics can show it.
     DataId body = noData;
     std::string error;
+    // Where the failing operation lives, when the failure came from evaluation.
+    // Empty for failures that have no source location.
+    yy::location location;
     std::optional<DecodeMismatch> mismatch;
 };
 
