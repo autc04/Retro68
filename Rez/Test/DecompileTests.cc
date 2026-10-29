@@ -788,6 +788,50 @@ BOOST_AUTO_TEST_CASE(decodesAnArrayOfConstantElements)
     BOOST_CHECK_EQUAL(text, "resource 'CONS' (1) {{, }};\n");
 }
 
+BOOST_AUTO_TEST_CASE(wideArraysPrintOnOneLine)
+{
+    RezWorld normalWorld;
+    parse(normalWorld, "type 'NARR' { array { integer; }; };");
+    RezWorld wideWorld;
+    parse(wideWorld, "type 'WIDE' { wide array { integer; }; };");
+
+    std::string data("\x27\x10\x4E\x20\x75\x30", 6);   // 10000, 20000, 30000
+
+    // The width forces a normal array to break between its elements, while a
+    // wide array uses DeRez's wide display format and stays on one line.
+    RenderOptions options;
+    options.maxWidth = 20;
+
+    const TypeDefinition& normal = typeDefinition(normalWorld, "NARR");
+    DecodeResult normalResult =
+        decodeResource(normalWorld.getProgram(), normal, data);
+    BOOST_REQUIRE(normalResult.ok);
+
+    Resource normalResource(ResType("NARR"), 1, data, "", 0);
+    BOOST_CHECK_EQUAL(
+        formatTypedResource(normalWorld.getProgram(), normal,
+                            normalResult.body, normalResource, options),
+        "resource 'NARR' (1) {\n"
+        "    {\n"
+        "        10000,\n"
+        "        20000,\n"
+        "        30000\n"
+        "    }\n"
+        "};\n");
+
+    const TypeDefinition& wide = typeDefinition(wideWorld, "WIDE");
+    DecodeResult wideResult = decodeResource(wideWorld.getProgram(), wide, data);
+    BOOST_REQUIRE(wideResult.ok);
+
+    Resource wideResource(ResType("WIDE"), 1, data, "", 0);
+    BOOST_CHECK_EQUAL(
+        formatTypedResource(wideWorld.getProgram(), wide, wideResult.body,
+                            wideResource, options),
+        "resource 'WIDE' (1) {\n"
+        "    {10000, 20000, 30000}\n"
+        "};\n");
+}
+
 BOOST_AUTO_TEST_CASE(rejectsNonZeroPadding)
 {
     RezWorld world;

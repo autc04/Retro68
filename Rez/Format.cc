@@ -418,6 +418,21 @@ DocId bracedList(DocArena& arena, const std::vector<DocId>& items)
     }));
 }
 
+// DeRez's wide display format: the elements of a wide array are separated by a
+// comma and space instead of a comma, return, and tab, so the whole list stays
+// on one line regardless of the available width.
+DocId wideBracedList(DocArena& arena, const std::vector<DocId>& items)
+{
+    if(items.empty())
+        return text(arena, "{}");
+
+    return concat(arena, {
+        text(arena, "{"),
+        joined(arena, text(arena, ", "), items),
+        text(arena, "}")
+    });
+}
+
 DocId formatSimpleItem(const Program& program, const SimpleField& field,
                        const Scope& scope, const DataItem& item,
                        DocArena& arena)
@@ -559,6 +574,12 @@ DocId formatArrayItem(const Program& program, const ArrayField& field,
             arena, text(arena, ", "),
             formatFieldItems(program, field.fields, element, arena)));
 
+    auto braced = [&](const std::vector<DocId>& items)
+    {
+        return field.wide ? wideBracedList(arena, items)
+                          : bracedList(arena, items);
+    };
+
     if(!hasValues)
     {
         if(elements.empty())
@@ -566,9 +587,9 @@ DocId formatArrayItem(const Program& program, const ArrayField& field,
         if(elements.size() == 1)
             return text(arena, "{;}");
         std::vector<DocId> empty(elements.size(), text(arena, ""));
-        return bracedList(arena, empty);
+        return braced(empty);
     }
-    return bracedList(arena, elements);
+    return braced(elements);
 }
 
 DocId formatFieldList(const Program& program, IdList<FieldTag> fields,
