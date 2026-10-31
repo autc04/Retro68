@@ -65,6 +65,7 @@ add_library(RezLib
         ResSpec.h
 
         Core/Id.h
+        Core/Name.h
         Core/Overloads.h
         Core/Value.h
         Core/Model.h

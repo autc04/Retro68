@@ -130,6 +130,7 @@
 	#include "RezLexer.h"
 	#include "RezWorld.h"
 	#include "Diagnostic.h"
+	#include "Core/Name.h"
 
 	static yy::RezParser::symbol_type yylex(RezLexer& lexer, RezWorld&)
 	{
@@ -490,29 +491,29 @@ resource_attributes	: %empty { $$ = ResSpec(); }
 					| resource_attributes "," IDENTIFIER
 						{
 							$$ = $1;
-							if($IDENTIFIER == "changed")
+							if(nameEqual($IDENTIFIER, "changed"))
 								$$.attr() |= 2;
-							else if($IDENTIFIER == "preload")
+							else if(nameEqual($IDENTIFIER, "preload"))
 								$$.attr() |= 4;
-							else if($IDENTIFIER == "protected")
+							else if(nameEqual($IDENTIFIER, "protected"))
 								$$.attr() |= 8;
-							else if($IDENTIFIER == "locked")
+							else if(nameEqual($IDENTIFIER, "locked"))
 								$$.attr() |= 16;
-							else if($IDENTIFIER == "purgeable")
+							else if(nameEqual($IDENTIFIER, "purgeable"))
 								$$.attr() |= 32;
-							else if($IDENTIFIER == "sysheap")
+							else if(nameEqual($IDENTIFIER, "sysheap"))
 								$$.attr() |= 64;
-							else if($IDENTIFIER == "unchanged")
+							else if(nameEqual($IDENTIFIER, "unchanged"))
 								$$.attr() &= ~2;
-							else if($IDENTIFIER == "nonpreload")
+							else if(nameEqual($IDENTIFIER, "nonpreload"))
 								$$.attr() &= ~4;
-							else if($IDENTIFIER == "unprotected")
+							else if(nameEqual($IDENTIFIER, "unprotected"))
 								$$.attr() &= ~8;
-							else if($IDENTIFIER == "unlocked")
+							else if(nameEqual($IDENTIFIER, "unlocked"))
 								$$.attr() &= ~16;
-							else if($IDENTIFIER == "nonpurgeable")
+							else if(nameEqual($IDENTIFIER, "nonpurgeable"))
 								$$.attr() &= ~32;
-							else if($IDENTIFIER == "appheap")
+							else if(nameEqual($IDENTIFIER, "appheap"))
 								$$.attr() &= ~64;
 							else
 								world.problem(Diagnostic(Diagnostic::error, "illegal attribute " + $IDENTIFIER, @1));

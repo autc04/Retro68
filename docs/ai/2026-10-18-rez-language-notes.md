@@ -224,7 +224,9 @@ Worked examples (Apple Rez, observed):
 The preprocessor (`#include`, `#define`, `#undef`, `#if/#elif/#else/#endif`,
 `#printf`) runs before the Rez grammar (Boost.Wave). Predefined macros are
 `true=1`, `false=0`, and `rez`/`derez` (1/0 while Rez is running, 0/1 while
-DeRez is running); identifiers are case-insensitive. `#if`/`#elif` also accept
+DeRez is running). Rez identifiers are matched case-insensitively but keep
+their spelling: DeRez prints named values and case tags as they appear in the
+type definition. `#if`/`#elif` also accept
 `defined name` and `defined(name)`. `#printf` writes to standard error and has
 no trailing semicolon.
 

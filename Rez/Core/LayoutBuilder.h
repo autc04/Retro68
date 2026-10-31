@@ -115,7 +115,7 @@ protected:
     ResourceInstance& inst;
     Journal& journal;
     std::vector<std::int32_t> path;
-    std::map<std::string, std::int32_t> indices;
+    std::map<std::string, std::int32_t, NameLess> indices;
     std::vector<PendingExpr> pending;
     std::optional<std::uint64_t> resourceBits;
     // Suppress the implicit trailing `align byte`, so the declared fields end

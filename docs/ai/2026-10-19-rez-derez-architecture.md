@@ -163,6 +163,11 @@ tree it decodes. Both use the same canonical output rules.
 - Keywords are matched case-insensitively for Rez semantics, but the
   preprocessor remains Boost.Wave (case-sensitive macros). Known differences
   are accepted.
+- Identifiers are case-insensitive but keep the spelling they were written
+  with: lookups fold ASCII case, while DeRez prints named values and case tags
+  with the type definition's spelling. A name spelled as a keyword (for
+  example `case Type:`) still reaches the grammar as the canonical lower-case
+  spelling; carrying keyword spellings is deferred.
 - Identifiers must be context-sensitive: keyword tokens such as `or`, `and`,
   and `read` must be usable as named values, case tags, array names, and label
   names.

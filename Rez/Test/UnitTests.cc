@@ -110,6 +110,26 @@ BOOST_AUTO_TEST_CASE(strings)
     CHECKSYM_((RezParser::token::yytokentype)0);
 }
 
+BOOST_AUTO_TEST_CASE(identifierSpellingIsPreserved)
+{
+    RezWorld world;
+    RezLexer lex(world, "test", "MixedCase MiXeDcAsE\n");
+
+    CHECKSYM(RezParser::token::IDENTIFIER, std::string, "MixedCase");
+    CHECKSYM(RezParser::token::IDENTIFIER, std::string, "MiXeDcAsE");
+    CHECKSYM_((RezParser::token::yytokentype)0);
+}
+
+BOOST_AUTO_TEST_CASE(keywordsRemainCaseInsensitive)
+{
+    RezWorld world;
+    RezLexer lex(world, "test", "TYPE Integer wIdE\n");
+
+    CHECKSYM_(RezParser::token::TYPE);
+    CHECKSYM_(RezParser::token::INTEGER);
+    CHECKSYM_(RezParser::token::WIDE);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(CoreSuite)
@@ -581,7 +601,8 @@ BOOST_AUTO_TEST_CASE(everyInteriorBoundaryAndSizeIsBounded)
 BOOST_AUTO_TEST_CASE(anArrayFieldIsOneNodeWithATailHole)
 {
     RezWorld world;
-    // Identifiers are case-insensitive: the lexer stores them lowercased.
+    // Identifiers are case-insensitive but keep their spelling: the count is
+    // registered under "Items" and a lookup may use any case.
     parseType(world, "type 'ARRY' { integer a; array Items { integer; }; };");
     Program& program = world.getProgram();
     const TypeDefinition& type = typeNamed(world, "ARRY");
@@ -603,6 +624,8 @@ BOOST_AUTO_TEST_CASE(anArrayFieldIsOneNodeWithATailHole)
     const auto *data = std::get_if<ArrayData>(&inst.nodes[array].payload);
     BOOST_REQUIRE(data);
     BOOST_CHECK(data->array.valid());
+    BOOST_CHECK_EQUAL(std::get<ArrayField>(inst.field(data->array)).name,
+                      "Items");
     BOOST_CHECK(inst.nodes[array].parent == root);
 
     // The tail is the array's only child and spans the whole extent, so its
@@ -674,6 +697,53 @@ BOOST_AUTO_TEST_CASE(anUnnamedArrayHasACountButNoTableEntry)
     BOOST_REQUIRE(data);
     BOOST_CHECK(data->count.valid());
     BOOST_CHECK(inst.counts.empty());
+}
+
+BOOST_AUTO_TEST_CASE(identifierLookupsAreCaseInsensitive)
+{
+    RezWorld world;
+    parseType(world,
+              "type 'CASE' {"
+              " integer MyValue = 7;"
+              " integer = $$CountOf(ITEMS);"
+              " array Items { integer = $$ArrayIndex(items); };"
+              "SomeLabel:"
+              " integer = SOMELABEL;"
+              "};"
+              "resource 'CASE' (1, PURGEABLE) { MYVALUE, { , } };");
+
+    const Resources& resources = world.getResources();
+    BOOST_REQUIRE_EQUAL(resources.countResources(), 1u);
+
+    const Resource& resource = resources.resources.begin()->second;
+    BOOST_CHECK_EQUAL(resource.getAttr(), 32);
+
+    // The named-value reference (7), the forward count (2), the two array
+    // indices, and the trailing label offset (64 bits).
+    BOOST_CHECK_EQUAL(resource.getData(),
+                      std::string("\x00\x07\x00\x02"
+                                  "\x00\x01\x00\x02\x00\x40",
+                                  10));
+}
+
+BOOST_AUTO_TEST_CASE(switchTagsMatchCaseInsensitively)
+{
+    RezWorld world;
+    parseType(world,
+              "type 'SWCH' {"
+              " switch {"
+              "  case FirstCase: integer = 1; integer Value;"
+              "  case SecondCase: integer = 2; integer Value;"
+              " };"
+              "};"
+              "resource 'SWCH' (1) { FIRSTCASE { 42 } };");
+
+    const Resources& resources = world.getResources();
+    BOOST_REQUIRE_EQUAL(resources.countResources(), 1u);
+
+    const Resource& resource = resources.resources.begin()->second;
+    BOOST_CHECK_EQUAL(resource.getData(),
+                      std::string("\x00\x01\x00\x2A", 4));
 }
 
 BOOST_AUTO_TEST_CASE(rezLaysOutWithoutBounds)

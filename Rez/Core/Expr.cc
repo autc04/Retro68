@@ -187,7 +187,7 @@ Value evalConstExpr(const Program& program, ExprId id, const Scope& scope,
                 const Field& field = program.field(scope.field);
                 if(const auto *simple = std::get_if<SimpleField>(&field))
                     for(const auto& named : simple->namedValues)
-                        if(named.first == e.text)
+                        if(nameEqual(named.first, e.text))
                             return evalConstExpr(program, named.second, scope,
                                                  depth + 1);
             }
@@ -241,7 +241,7 @@ ExprId resolveNamedValue(const Program& program, const Field* field,
         return expr;
 
     for(const auto& named : simple->namedValues)
-        if(named.first == e.text)
+        if(nameEqual(named.first, e.text))
             return resolveNamedValue(program, field, named.second, depth + 1);
     return expr;
 }
@@ -335,7 +335,7 @@ SymId lowerRec(ResourceInstance& inst, Journal& journal, ExprId expr,
                 const Field& field = program.field(scope.field);
                 if(const auto *simple = std::get_if<SimpleField>(&field))
                     for(const auto& named : simple->namedValues)
-                        if(named.first == e.text)
+                        if(nameEqual(named.first, e.text))
                             return lowerRec(inst, journal, named.second, scope,
                                             depth + 1, target);
             }

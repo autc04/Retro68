@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "Name.h"
 #include "Overloads.h"
 #include "TypeSpec.h"
 #include "Value.h"
@@ -347,7 +348,9 @@ struct Scope
 {
     FieldId field = noField;          // for named values
     std::vector<std::int32_t> path;    // current array subscripts (1-based)
-    std::map<std::string, std::int32_t> indices; // array name -> index
+    // Array name -> index. Identifier keys are case-insensitive; the spelling
+    // of the first key inserted is kept.
+    std::map<std::string, std::int32_t, NameLess> indices;
 };
 
 using ScopeArena = Arena<ScopeTag, Scope>;
@@ -503,6 +506,19 @@ struct Program
 
 using LabelKey = std::pair<std::string, std::vector<std::int32_t>>;
 
+// Identifier names compare case-insensitively; the subscript path is exact.
+struct LabelKeyLess
+{
+    bool operator()(const LabelKey& a, const LabelKey& b) const
+    {
+        if(NameLess{}(a.first, b.first))
+            return true;
+        if(NameLess{}(b.first, a.first))
+            return false;
+        return a.second < b.second;
+    }
+};
+
 // A resource fork stores a resource's size in 24 bits, so this is the largest
 // resource the format can describe. DeRez needs no input check for it; it is
 // the default for ResourceInstance::maxBits, which the Rez output path may
@@ -528,10 +544,10 @@ struct ResourceInstance
     SymId rootSize = noSym;
     SymId rootEnd = noSym;   // RootEnd anchor; set by the DeRez driver only
 
-    std::map<LabelKey, NodeId> labels;
+    std::map<LabelKey, NodeId, LabelKeyLess> labels;
     // A count is a symbol, not a number: it is unknown until the array has
     // decided how many elements it has.
-    std::map<LabelKey, SymId> counts;
+    std::map<LabelKey, SymId, LabelKeyLess> counts;
 
     std::size_t maxBits = maxResourceBits;
 

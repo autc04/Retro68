@@ -148,7 +148,7 @@ NodeId DataCompoundLayoutBuilder::instantiateArray(FieldId fieldId,
     cur = Cursor{&tokens, 0};
 
     std::vector<std::int32_t> savedPath = path;
-    std::map<std::string, std::int32_t> savedIndices = indices;
+    auto savedIndices = indices;
 
     // The count symbol exists before the elements are lowered, so an element
     // expression can refer to it; the realized count pins it below.
@@ -246,7 +246,7 @@ NodeId DataCompoundLayoutBuilder::instantiateSwitch(FieldId,
 
     const SwitchCase* selected = nullptr;
     for(const SwitchCase& c : f.cases)
-        if(c.name == item.tag)
+        if(nameEqual(c.name, item.tag))
         {
             selected = &c;
             break;

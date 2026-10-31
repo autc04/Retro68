@@ -1077,6 +1077,31 @@ BOOST_AUTO_TEST_CASE(aCountReferenceDecidesTheArray)
     BOOST_CHECK_EQUAL(text, "resource 'CNTS' (1) {{1, 2}};\n");
 }
 
+BOOST_AUTO_TEST_CASE(preservesIdentifierSpellingInOutput)
+{
+    RezWorld world;
+    // Named values and case tags are printed as they are spelt in the type
+    // definition, not in the lower case the compiler matches them under.
+    parse(world,
+          "type 'CASE' {"
+          " integer MyOn = 1, MyOff = 0;"
+          " switch {"
+          "  case FirstCase: integer = 1; integer Value;"
+          "  case SecondCase: integer = 2; integer Value;"
+          " };"
+          "};");
+
+    std::string data("\x00\x01\x00\x01\x00\x2A", 6);   // MyOn, key 1, value 42
+    const TypeDefinition& type = typeDefinition(world, "CASE");
+    DecodeResult result = decodeResource(world.getProgram(), type, data);
+    BOOST_REQUIRE(result.ok);
+
+    Resource resource(ResType("CASE"), 1, data, "", 0);
+    std::string text = formatTypedResource(world.getProgram(), type,
+                                           result.body, resource);
+    BOOST_CHECK_EQUAL(text, "resource 'CASE' (1) {MyOn, FirstCase {42}};\n");
+}
+
 BOOST_AUTO_TEST_CASE(rejectsWhenEveryAlternativeFails)
 {
     RezWorld world;

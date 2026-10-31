@@ -268,7 +268,9 @@ RezSymbol RezLexer::nextToken()
                 if(p == keywords.end())
                 {
                     //std::cout << "id: " << s << std::endl;
-                    return RezParser::make_IDENTIFIER(lower, loc);
+                    // Identifiers are case-insensitive, but the spelling is
+                    // kept so DeRez can print it back as written.
+                    return RezParser::make_IDENTIFIER(s, loc);
                 }
                 else
                 {

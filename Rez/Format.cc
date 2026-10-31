@@ -525,7 +525,7 @@ DocId formatCaseItem(const Program& program, const SwitchField& field,
 
     const SwitchCase* selected = nullptr;
     for(const SwitchCase& c : field.cases)
-        if(c.name == item.tag)
+        if(nameEqual(c.name, item.tag))
         {
             selected = &c;
             break;

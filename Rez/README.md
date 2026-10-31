@@ -8,6 +8,8 @@ Known Bugs & Limitations
 -----------------
 
 * Other than in Apple Rez, the preprocessor is case sensitive.
+* An identifier spelled like a keyword (for example `case Type:`) is printed
+  in lower case by DeRez; all other identifiers keep their spelling.
 
 Data structures by role
 -----------------------

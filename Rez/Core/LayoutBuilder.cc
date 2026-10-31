@@ -138,7 +138,7 @@ NodeId LayoutBuilder::instantiateArrayElement(FieldId arrayField,
     // The element's subscript is its one-based position, so labels and
     // $$ArrayIndex see a concrete index, exactly as in the Rez path.
     std::vector<std::int32_t> savedPath = path;
-    std::map<std::string, std::int32_t> savedIndices = indices;
+    auto savedIndices = indices;
     if(!f.name.empty())
         indices[f.name] = static_cast<std::int32_t>(index);
     path.push_back(static_cast<std::int32_t>(index));
