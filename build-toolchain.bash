@@ -316,7 +316,9 @@ if [ $SKIP_THIRDPARTY != true ]; then
 
 
 	# Build hfsutil
+    mkdir -p $PREFIX/bin
 	mkdir -p $PREFIX/lib
+    mkdir -p $PREFIX/include
 	mkdir -p $PREFIX/share/man/man1
 	mkdir -p hfsutils
 	cd hfsutils
