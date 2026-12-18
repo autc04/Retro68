@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "location.hh"
 
@@ -33,6 +34,8 @@ public:
 
     void addDefine(std::string str);
     void addIncludePath(std::string path);
+
+    const std::vector<std::string>& includedFiles();
 };
 
 #endif // REZLEXER_H

@@ -23,6 +23,32 @@ static void usage()
     std::cerr << desc << std::endl;
 }
 
+// In a depfile, '$' is written "$$", and a space or '#' takes a backslash.
+static std::string EscapeForDepfile(const std::string& path)
+{
+    std::string out;
+    for(char c : path)
+    {
+        if(c == ' ' || c == '#')
+            out += '\\';
+        else if(c == '$')
+            out += '$';
+        out += c;
+    }
+    return out;
+}
+
+// Writes "outfile: dependencies" as gcc -M does, with absolute paths.
+static void WriteDepfile(const std::string& depfile, const std::string& outfile,
+                         const std::vector<std::string>& dependencies)
+{
+    fs::ofstream out(depfile);
+    out << EscapeForDepfile(fs::absolute(outfile).string()) << ":";
+    for(const std::string& dep : dependencies)
+        out << " \\\n  " << EscapeForDepfile(fs::absolute(dep).string());
+    out << "\n";
+}
+
 static void CopyBinaryResources(RezWorld& world, const std::string& fn)
 {
     ResourceFile copyRsrc;
@@ -52,6 +78,7 @@ int main(int argc, const char *argv[])
         ("cc", po::value<std::vector<std::string>>(), "also write output to another file")
         ("debug,d", "debug logging")
         ("data", po::value<std::string>(), "copy data fork from another file")
+        ("depfile", po::value<std::string>(), "write a make-style dependency file listing the input files and the files they include")
     ;
     po::options_description hidden, alldesc;
     hidden.add_options()
@@ -94,6 +121,7 @@ int main(int argc, const char *argv[])
 
     std::string outfile = options["output"].as<std::string>();
     ResourceFile rsrcFile;
+    std::vector<std::string> dependencies;
 
     if(options.count("append"))
     {
@@ -119,6 +147,7 @@ int main(int argc, const char *argv[])
         for(std::string fn : options["input"].as<std::vector<std::string>>())
         {
             fs::path path(fn);
+            dependencies.push_back(fn);
             if(path.extension() == ".rsrc" || path.extension() == ".bin")
             {
                 CopyBinaryResources(world, fn);
@@ -155,6 +184,9 @@ int main(int argc, const char *argv[])
 
                     RezParser parser(lexer, world);
                     parser.parse();
+
+                    for(const std::string& inc : lexer.includedFiles())
+                        dependencies.push_back(inc);
                 }
                 catch(...)
                 {
@@ -181,6 +213,9 @@ int main(int argc, const char *argv[])
         {
             rsrcFile.write(ccFile);
         }
+
+    if(options.count("depfile"))
+        WriteDepfile(options["depfile"].as<std::string>(), outfile, dependencies);
 
     return 0;
 }

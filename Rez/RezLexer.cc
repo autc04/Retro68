@@ -69,12 +69,26 @@ struct load_file_to_string_filtered
 
 
 
+// Records every file opened by an #include, for --depfile.
+struct record_included_files
+    : public wave::context_policies::default_preprocessing_hooks
+{
+    std::vector<std::string> files;
+
+    template <typename ContextT>
+    void opened_include_file(ContextT const& ctx, std::string const& relname,
+        std::string const& absname, bool is_system_include)
+    {
+        files.push_back(absname);
+    }
+};
+
 typedef wave::cpplexer::lex_iterator<
         wave::cpplexer::lex_token<> >
     lex_iterator_type;
 typedef wave::context<
         std::string::iterator, lex_iterator_type,
-        load_file_to_string_filtered>
+        load_file_to_string_filtered, record_included_files>
     context_type;
 typedef context_type::iterator_type pp_iterator_type;
 
@@ -129,6 +143,11 @@ RezLexer::~RezLexer()
 }
 
 
+
+const std::vector<std::string>& RezLexer::includedFiles()
+{
+    return pImpl->ctx.get_hooks().files;
+}
 
 void RezLexer::addDefine(std::string str)
 {

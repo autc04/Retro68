@@ -3,6 +3,16 @@ include(CMakeParseArguments)
 cmake_policy(PUSH)
 cmake_policy(SET CMP0012 NEW)
 
+# Rez writes a depfile listing the files a .r file includes, so that it is
+# recompiled when one of them changes. Passing it to add_custom_command as
+# DEPFILE is an error with a generator that does not support it, and all of
+# them support it from CMake 3.21.
+if(CMAKE_VERSION VERSION_LESS 3.21)
+    set(REZ_USE_DEPFILE FALSE)
+else()
+    set(REZ_USE_DEPFILE TRUE)
+endif()
+
 function(add_application name)
 
     set(options DEBUGBREAK CONSOLE)
@@ -32,10 +42,16 @@ function(add_application name)
         if(${f} MATCHES "\\.r$")
             get_filename_component(rsrc_file "${f}" NAME)
             set(rsrc_file "${CMAKE_CURRENT_BINARY_DIR}/${rsrc_file}.rsrc.bin")
+            set(depfile_arg)
+            if(REZ_USE_DEPFILE)
+                set(depfile_arg DEPFILE ${rsrc_file}.d)
+            endif()
             add_custom_command(
                 OUTPUT ${rsrc_file}
                 COMMAND ${REZ} ${REZ_FLAGS} ${abspath} ${rez_include_options} -o ${rsrc_file}
-                DEPENDS ${abspath})
+                        --depfile ${rsrc_file}.d
+                DEPENDS ${abspath}
+                ${depfile_arg})
             list(APPEND rsrc_files "${rsrc_file}")
             list(APPEND rez_files "${abspath}")
         elseif(${f} MATCHES "\\.rsrc$")
@@ -221,10 +237,16 @@ function(add_ndrv name)
         if(${f} MATCHES "\\.r$")
             get_filename_component(rsrc_file "${f}" NAME)
             set(rsrc_file "${CMAKE_CURRENT_BINARY_DIR}/${rsrc_file}.rsrc.bin")
+            set(depfile_arg)
+            if(REZ_USE_DEPFILE)
+                set(depfile_arg DEPFILE ${rsrc_file}.d)
+            endif()
             add_custom_command(
                 OUTPUT ${rsrc_file}
                 COMMAND ${REZ} ${abspath} ${rez_include_options} -o ${rsrc_file}
-                DEPENDS ${abspath})
+                        --depfile ${rsrc_file}.d
+                DEPENDS ${abspath}
+                ${depfile_arg})
             list(APPEND rsrc_files "${rsrc_file}")
             list(APPEND rez_files "${abspath}")
         elseif(${f} MATCHES "\\.rsrc$")
