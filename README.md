@@ -72,31 +72,24 @@ redistribution, which is why it's not included in this repository.
 The concept of fair use might cover keeping it available for reasons of historical
 interest, or it might not. I am not a lawyer.
 
-If you find a copy of Apple's Universal Interfaces, you can put it
-inside the InterfacesAndLibraries directory in the source tree, and 
+Retro68 builds with the Multiversal Interfaces by default. There are two ways
+to use Apple's Universal Interfaces instead.
+
+If you already have a copy of the Universal Interfaces (for example from
+Metrowerks CodeWarrior, or extracted from an MPW disk image with your own tools),
+put it inside the InterfacesAndLibraries directory in the source tree before
+building Retro68. It will be picked up automatically when Retro68 is built.
 Version 3.4 has received the most testing, but any 3.x version could theoretically
 work. The exact directory layout inside the InterfacesAndLibraries directory does
-not matter. It will be picked up automatically when Retro68 is built.
-
-Especially on non-macOS platforms, make sure that the Mac resource fork of the
-PowerPC library files is included in a format recognized by Retro68.
+not matter. Especially on non-macOS platforms, make sure that the Mac resource
+fork of the PowerPC library files is included in a format recognized by Retro68.
 Recognized formats include MacBinary II (e.g., Interfacelib.bin),
 AppleDouble (._InterfaceLib or %InterfaceLib) or Basilisk/Sheepshaver resource
 forks (.rsrc/InterfaceLib).
 
-The Universal Interfaces were also included with Apple's free-to-download
-Macintosh Programmer's Workshop (MPW; redistribution is not officially allowed, either)
-and with Metrowerks CodeWarrior.
-
-One of the most easily found downloads is the MPW 3.5 Golden Master release,
-usually in a file named *MPW-GM.img.bin* or *mpw-gm.img_.bin*. At the time of
-this writing, this can be found at:
-
-    http://macintoshgarden.org/apps/macintosh-programmers-workshop
-    https://www.macintoshrepository.org/1360-macintosh-programmer-s-workshop-mpw-3-0-to-3-5
-    https://staticky.com/mirrors/ftp.apple.com/developer/Tool_Chest/Core_Mac_OS_Tools/MPW_etc./MPW-GM_Images/MPW-GM.img.bin
-    
-You will need a Mac or a Mac emulator (with DiscCopy) to read that file.
+Otherwise, first build Retro68 as described below, then follow the steps in
+[Installing Apple's Universal Interfaces](#installing-apples-universal-interfaces)
+to extract them from the MPW disk image with tools built as part of Retro68.
 
 ### Windows Compilation using Cygwin
 
@@ -154,6 +147,66 @@ sample programs.
 The `build-host`, `build-target`, `build-target-ppc` and `build-target-carbon`
 directories are CMake build directories generated from the top-level `CMakeLists.txt`,
 so you can also `cd` to one of these and run `make` separately if you've made changes.
+
+### Installing Apple's Universal Interfaces
+
+The Universal Interfaces were included with Apple's free-to-download
+Macintosh Programmer's Workshop (MPW; redistribution is not officially allowed,
+either). Retro68 can install them from the disk image of the MPW 3.5 Golden
+Master release, which contains version 3.4 of the Universal Interfaces, the
+version that has received the most testing.
+
+This uses tools that are built as part of Retro68, so build Retro68 first
+(see [Compiling Retro68](#compiling-retro68)). The commands below assume
+the directory layout from that section: the source tree in `Retro68` and the
+build directory `Retro68-build` next to it.
+
+1. Download the MPW 3.5 Golden Master disk image, a MacBinary-encoded
+   DiskCopy image. At the time of this writing, it can be found at:
+
+        http://macintoshgarden.org/apps/macintosh-programmers-workshop
+        https://www.macintoshrepository.org/545-macintosh-programmer-s-workshop-mpw-3-x
+
+   Both pages list it as *mpw-gm.img_.bin*, but Macintosh Garden names the
+   downloaded file *mpw-gm.img__0.bin*. Copies from other sites may be named
+   differently, for example *MPW-GM.img.bin*.
+
+2. Move the downloaded file to the `InterfacesAndLibraries` directory inside
+   the Retro68 source tree. Git ignores the contents of that directory.
+
+3. Run this from the build directory:
+
+        cd Retro68-build
+        ../Retro68/install-universal-interfaces.sh ../Retro68/InterfacesAndLibraries mpw-gm.img__0.bin
+
+   This extracts the Universal Interfaces into a new `InterfacesAndLibraries`
+   directory next to the downloaded file. The build searches all of
+   `Retro68/InterfacesAndLibraries` for them, so the nested directory is
+   fine. Use the name of your downloaded file if it differs from
+   *mpw-gm.img__0.bin*.
+
+4. Rebuild Retro68 with the Universal Interfaces:
+
+        ../Retro68/build-toolchain.bash --skip-thirdparty --universal
+
+   `--skip-thirdparty` skips rebuilding gcc and binutils, and `--universal`
+   makes the build stop with an explanation if a part of the Universal
+   Interfaces is missing, instead of silently continuing with the Multiversal
+   Interfaces.
+
+5. Check the build output. If everything worked, the summary at the end
+   should say:
+
+        Using Apple's Universal Interfaces.
+
+6. The downloaded file and the `.img` file the script created next to it
+   are no longer needed. You can delete them, or keep them in case you want
+   to extract the Universal Interfaces again.
+
+If you have a copy of the Universal Interfaces from another source, see
+[Apple Universal Interfaces vs. Multiversal Interfaces](#apple-universal-interfaces-vs-multiversal-interfaces).
+If Retro68 is already built, put the copy inside the InterfacesAndLibraries
+directory and rebuild as in step 4.
 
 Using Retro68 with Nix
 ----------------------
