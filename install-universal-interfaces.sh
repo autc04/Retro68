@@ -19,6 +19,24 @@ set -e
 TMPDIR=$1
 FILENAME=$2
 
+# File names on the HFS disk image are encoded in MacRoman. Convert them to
+# UTF-8 before creating them on the host file system, which may reject
+# MacRoman bytes (e.g. APFS on macOS) or display them incorrectly.
+# "MACINTOSH" is MacRoman's charset name in both glibc and libiconv (macOS);
+# glibc does not accept the name "MACROMAN".
+HFSCHARSET=MACINTOSH
+
+function hfsNameToUnix()
+{
+    printf '%s' "$1" | iconv -f $HFSCHARSET -t UTF-8
+}
+
+if ! command -v iconv > /dev/null;
+then
+    echo "iconv not found, it is needed to convert MacRoman file names to UTF-8"
+    exit 1
+fi
+
 if [[ ! -f $TMPDIR/$FILENAME ]];
 then
     echo "$TMPDIR/$FILENAME not found"
@@ -50,6 +68,7 @@ while IFS= read -r LINE; do
        # If it starts with : then it is a HFS path
        HFSPATH=$LINE
        UNIXRELPATH=$(echo "$HFSPATH" | sed "s#$HFSINTERFACESANDLIBSDIR##g" | sed "s#:#/"#g)
+       UNIXRELPATH=$(hfsNameToUnix "$UNIXRELPATH")
        UNIXPATH="$UNIXINTERFACESANDLIBSDIR/$UNIXRELPATH"
 
        # Make UNIX directory
@@ -62,7 +81,7 @@ while IFS= read -r LINE; do
            if [[ ! -z $LINE ]];
            then
                HFSFULLPATH="$HFSPATH$LINE"
-               UNIXFULLPATH="$UNIXPATH$LINE"
+               UNIXFULLPATH="$UNIXPATH$(hfsNameToUnix "$LINE")"
 
                echo "Copying $HFSFULLPATH to $UNIXFULLPATH"
                if [[ $HFSPATH == *SharedLibraries: ]];
