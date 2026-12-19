@@ -174,11 +174,9 @@ build directory `Retro68-build` next to it.
 2. Move the downloaded file to the `InterfacesAndLibraries` directory inside
    the Retro68 source tree. Git ignores the contents of that directory.
 
-3. In the build directory, make the Retro68 tools available in your `PATH`,
-   and extract the Universal Interfaces from the disk image:
+3. Run this from the build directory:
 
         cd Retro68-build
-        export PATH="$PWD/toolchain/bin:$PATH"
         ../Retro68/install-universal-interfaces.sh ../Retro68/InterfacesAndLibraries mpw-gm.img__0.bin
 
    This extracts the Universal Interfaces into a new `InterfacesAndLibraries`

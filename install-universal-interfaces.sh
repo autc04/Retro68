@@ -13,6 +13,9 @@
 # <tempdir>/InterfacesAndLibraries in the correct format for
 # interfaces-and-libraries.sh.
 #
+# Run it from the Retro68 build directory, or with the toolchain/bin
+# directory of a Retro68 build in the PATH.
+#
 
 set -e
 
@@ -36,6 +39,36 @@ then
     echo "iconv not found, it is needed to convert MacRoman file names to UTF-8"
     exit 1
 fi
+
+# Tools needed from a Retro68 build: ConvertDiskImage (Retro68 host tools)
+# and Retro68's copy of hfsutils. Look for them in ./toolchain/bin first, which
+# is where build-toolchain.bash installs them by default when this script is
+# run from the build directory, then in the PATH.
+REQUIRED_TOOLS="ConvertDiskImage hmount hls hcopy humount"
+LOCALTOOLS="$PWD/toolchain/bin"
+
+if [[ -d "$LOCALTOOLS" ]];
+then
+    PATH="$LOCALTOOLS:$PATH"
+fi
+
+MISSING_TOOLS=""
+for TOOL in $REQUIRED_TOOLS; do
+    if ! command -v $TOOL > /dev/null;
+    then
+        MISSING_TOOLS="$MISSING_TOOLS $TOOL"
+    fi
+done
+
+if [[ -n "$MISSING_TOOLS" ]];
+then
+    echo "Could not find these tools from a Retro68 build:$MISSING_TOOLS"
+    echo "Run this script from your Retro68 build directory (the one containing"
+    echo "toolchain/bin), or add the toolchain/bin directory to your PATH."
+    exit 1
+fi
+
+echo "Using ConvertDiskImage from $(dirname "$(command -v ConvertDiskImage)")"
 
 if [[ ! -f $TMPDIR/$FILENAME ]];
 then
