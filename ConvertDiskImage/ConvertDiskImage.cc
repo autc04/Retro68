@@ -1,7 +1,10 @@
+#include "DiskCopy42.h"
 #include "Ndif.h"
+#include "Volume.h"
 
 #include <ResourceFile.h>
 
+#include <boost/filesystem.hpp>
 #include <boost/program_options.hpp>
 
 #include <cerrno>
@@ -10,10 +13,12 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
 
+namespace fs = boost::filesystem;
 namespace po = boost::program_options;
 using std::string;
 
@@ -37,8 +42,22 @@ static void checkReadable(const string& path)
         throw openError("reading");
 }
 
-// ResourceFile can't be used for this: for a .dsk file, it would create a new
+// The plain contents of a file on the host. ResourceFile can't be used for
+// this: it can't read .dsk files, and when writing one, it would create a new
 // volume containing the data as a file.
+static string readPlainFile(const string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if(!in)
+        throw openError("reading");
+    string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if(in.bad() || fs::is_directory(path))
+        throw std::runtime_error("couldn't read file");
+    if(data.empty())
+        throw std::runtime_error("the file is empty");
+    return data;
+}
+
 static void writePlainFile(const string& path, const string& data)
 {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -59,11 +78,64 @@ static string readNdifFile(const string& path)
     return readNdif(file);
 }
 
+static string readDiskCopy42File(const string& path)
+{
+    // Everything is in the data fork, so a file without a resource fork is
+    // fine, whatever its extension.
+    checkReadable(path);
+    ResourceFile file;
+    if(file.read(path))
+        return readDiskCopy42(file.data);
+    if(ResourceFile::isSingleFork(file.getFormat()))
+        throw std::runtime_error(kInvalidMacFile);
+    return readDiskCopy42(readPlainFile(path));
+}
+
+static bool isMacBinary(const string& path)
+{
+    return fs::path(path).extension() == ".bin";
+}
+
+// The name of the file on the Mac is the name of the output without .bin.
+static void writeMacBinary(const string& path, ResourceFile& file)
+{
+    size_t nameLength = fs::path(path).stem().string().size();
+    if(nameLength > 63)
+        throw std::runtime_error("the file name is too long for MacBinary: "
+            + std::to_string(nameLength) + " bytes without .bin, but the limit is 63");
+    // ResourceFile doesn't report why a file can't be opened, so try it first.
+    if(!std::ofstream(path, std::ios::binary | std::ios::trunc))
+        throw openError("writing");
+    if(!file.write(path, ResourceFile::Format::macbin))
+        throw std::runtime_error(kWriteError);
+}
+
+static void writeDiskCopy42File(const string& path, const string& volume)
+{
+    string image = writeDiskCopy42(volume);
+
+    if(!isMacBinary(path))
+    {
+        writePlainFile(path, image);
+        return;
+    }
+
+    // Disk Copy only opens files with the right type and creator.
+    ResourceFile file;
+    file.type = "dImg";
+    file.creator = "dCpy";
+    file.data = image;
+    writeMacBinary(path, file);
+}
+
 // Every reader returns the raw contents of the volume, and every writer takes them.
 static const std::map<string, std::function<string (const string& path)>> readers {
-    {"ndif", readNdifFile}
+    {"diskcopy42", readDiskCopy42File},
+    {"ndif", readNdifFile},
+    {"plainvolume", readPlainFile}
 };
 static const std::map<string, std::function<void (const string& path, const string& volume)>> writers {
+    {"diskcopy42", writeDiskCopy42File},
     {"plainvolume", writePlainFile}
 };
 
@@ -77,6 +149,7 @@ static void usage()
     std::cerr << "Available output formats are:\n";
     for(auto& p : writers)
         std::cerr << "    " << p.first << std::endl;
+    std::cerr << "A diskcopy42 output file ending in .bin is written as MacBinary.\n";
 }
 
 int main(int argc, char* argv[])
@@ -147,6 +220,12 @@ int main(int argc, char* argv[])
         currentFile = output;
         writer->second(output, volume);
         std::cout << "Converted " << volume.size() << " bytes." << std::endl;
+    }
+    catch(const VolumeError& e)
+    {
+        // This is only noticed when writing, but the problem is the input.
+        std::cerr << "ERROR: " << input << ": " << e.what() << std::endl;
+        return 1;
     }
     catch(const std::exception& e)
     {
