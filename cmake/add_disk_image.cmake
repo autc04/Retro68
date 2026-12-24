@@ -3,6 +3,7 @@
 #     VOLUME <name>
 #     FILES <file.bin>...
 #     [FORMAT plainvolume|diskcopy42|ndif|ndifcompressed]
+#     [DESKTOP <file.bin>]
 #     [DEPENDS <target or file>...])
 #
 # Builds a disk image containing several Mac files, such as an application and
@@ -22,6 +23,17 @@
 #            ndif         an uncompressed image for Disk Copy 6, in multiples of
 #                         800 KB. OUTPUT needs to end in .bin.
 #            ndifcompressed   the same, but compressed.
+#   DESKTOP  the Finder's Desktop file, as MacBinary, relative to the current
+#            binary directory. It has the type FNDR and the creator ERIK, and
+#            contains the BNDL and icon resources collected from all applications
+#            on the volume; making it is up to the caller.
+#            It is copied to the volume as an invisible file named "Desktop",
+#            which the Finder needs to show the applications' icons when the
+#            image is mounted. It can't create the file on a read-only volume,
+#            and shows generic icons without it.
+#            According to the documentation, volumes larger than 2 MB need a
+#            desktop database (the files "Desktop DB" and "Desktop DF") instead,
+#            but in practice, the Desktop file works for them, too.
 #   DEPENDS  what needs to be built first. For the .bin file made by
 #            add_application(<name>), this is <name>_APPL.
 #
@@ -31,8 +43,8 @@
 
 if(CMAKE_SCRIPT_MODE_FILE)
 
-    # Arguments: OUTPUT, VOLUME, FILES (separated by |), FORMAT, HFSUTILS_DIR
-    # and CONVERT_DISK_IMAGE
+    # Arguments: OUTPUT, VOLUME, FILES (separated by |), FORMAT, DESKTOP (may be
+    # empty), HFSUTILS_DIR and CONVERT_DISK_IMAGE
 
     function(run)
         execute_process(COMMAND ${ARGN}
@@ -47,7 +59,7 @@ if(CMAKE_SCRIPT_MODE_FILE)
 
     set(file_count 0)
     set(file_bytes 0)
-    foreach(f ${FILES})
+    foreach(f ${FILES} ${DESKTOP})
         # file(SIZE) needs CMake 3.14
         file(READ "${f}" contents HEX)
         string(LENGTH "${contents}" digits)
@@ -105,6 +117,11 @@ if(CMAKE_SCRIPT_MODE_FILE)
     foreach(f ${FILES})
         run("${HFSUTILS_DIR}/hcopy" -m "${f}" :)
     endforeach()
+    if(DESKTOP)
+        # This works for volumes larger than 2 MB, too; see DESKTOP above.
+        run("${HFSUTILS_DIR}/hcopy" -m "${DESKTOP}" :Desktop)
+        run("${HFSUTILS_DIR}/hattrib" +i :Desktop)
+    endif()
     run("${HFSUTILS_DIR}/humount")
 
     if(FORMAT STREQUAL "plainvolume")
@@ -125,7 +142,7 @@ set(RETRO68_DISK_IMAGE_SCRIPT "${CMAKE_CURRENT_LIST_FILE}")
 
 function(add_disk_image name)
 
-    set(oneValueArgs OUTPUT VOLUME FORMAT)
+    set(oneValueArgs OUTPUT VOLUME FORMAT DESKTOP)
     set(multiValueArgs FILES DEPENDS)
     cmake_parse_arguments(ARGS "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
@@ -156,6 +173,10 @@ function(add_disk_image name)
         list(APPEND files "${f}")
     endforeach()
     string(REPLACE ";" "|" files_arg "${files}")
+    set(desktop)
+    if(ARGS_DESKTOP)
+        get_filename_component(desktop "${ARGS_DESKTOP}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
 
     add_custom_command(
         OUTPUT "${output}"
@@ -164,10 +185,11 @@ function(add_disk_image name)
                 "-DVOLUME=${ARGS_VOLUME}"
                 "-DFILES=${files_arg}"
                 "-DFORMAT=${ARGS_FORMAT}"
+                "-DDESKTOP=${desktop}"
                 "-DHFSUTILS_DIR=${HFSUTILS_DIR}"
                 "-DCONVERT_DISK_IMAGE=${CONVERT_DISK_IMAGE}"
                 -P "${RETRO68_DISK_IMAGE_SCRIPT}"
-        DEPENDS ${files} ${ARGS_DEPENDS} "${RETRO68_DISK_IMAGE_SCRIPT}"
+        DEPENDS ${files} ${desktop} ${ARGS_DEPENDS} "${RETRO68_DISK_IMAGE_SCRIPT}"
         COMMENT "Building disk image ${ARGS_OUTPUT}"
         VERBATIM)
     add_custom_target(${name} ALL DEPENDS "${output}")

@@ -341,6 +341,10 @@ that ends in `.bin` to get a MacBinary file that includes them.
 
 The Raytracer sample uses this to build `Raytracer.img.bin`.
 
+On a read-only image, the Finder shows generic icons unless the volume has a Desktop file.
+If you have one, add it with `DESKTOP Desktop.bin`. This is a MacBinary file with the type
+`FNDR` and the creator `ERIK`, containing the `BNDL` and icon resources of your application.
+
 Components
 ----------
 
