@@ -1,5 +1,6 @@
 #include "Ndif.h"
 #include "Adc.h"
+#include "Volume.h"
 
 #include <ResourceFile.h>
 #include <BinaryIO.h>
@@ -200,4 +201,79 @@ std::string readNdif(const ResourceFile& file)
         std::cerr << "WARNING: checksum mismatch, the image may be damaged.\n";
 
     return volume;
+}
+
+ResourceFile writeNdif(const std::string& volume)
+{
+    // The chunk list has 24 bits for a sector number, but MacBinary and
+    // ResourceFile are limited to 2 GB.
+    if(volume.empty())
+        throw VolumeError("the volume is empty");
+    if(volume.size() % kSectorSize != 0)
+        throw VolumeError("the volume size, " + std::to_string(volume.size())
+            + " bytes, is not a multiple of 512");
+    if(volume.size() > 0x7FFFFFFF)
+        throw VolumeError("the volume has " + std::to_string(volume.size())
+            + " bytes, but the limit is 2 GB");
+
+    const size_t sectorCount = volume.size() / kSectorSize;
+    // Don't start a new chunk for just a few empty sectors.
+    const size_t minZeroSectors = 8;
+
+    ResourceFile file;
+    std::vector<Chunk> chunks;
+
+    auto addChunk = [&](size_t start, int type, const std::string& data) {
+        chunks.push_back({start, type, file.data.size(), data.size()});
+        file.data += data;
+    };
+    auto addRaw = [&](size_t start, size_t end) {
+        if(start < end)
+            addChunk(start, kChunkRaw,
+                volume.substr(start * kSectorSize, (end - start) * kSectorSize));
+    };
+
+    size_t dataStart = 0;
+    for(size_t sector = 0; sector < sectorCount; )
+    {
+        size_t end = volume.find_first_not_of('\0', sector * kSectorSize);
+        end = end == std::string::npos ? sectorCount : end / kSectorSize;
+        if(end - sector >= minZeroSectors)
+        {
+            addRaw(dataStart, sector);
+            chunks.push_back({sector, kChunkZero, 0, 0});
+            dataStart = end;
+        }
+        // The sector at end is not empty.
+        sector = end + 1;
+    }
+    addRaw(dataStart, sectorCount);
+    chunks.push_back({sectorCount, kChunkEnd, file.data.size(), 0});
+
+    std::string name = volumeName(volume);
+    std::ostringstream bcem;
+    word(bcem, 10);
+    word(bcem, 0);
+    byte(bcem, name.size());
+    bcem << name << std::string(63 - name.size(), '\0');
+    longword(bcem, sectorCount);
+    longword(bcem, 0);
+    longword(bcem, 0);
+    longword(bcem, ndifChecksum(volume));
+    while(bcem.tellp() < 0x7C)
+        byte(bcem, 0);
+    longword(bcem, chunks.size());
+    for(const Chunk& chunk : chunks)
+    {
+        longword(bcem, chunk.startSector << 8 | chunk.type);
+        longword(bcem, chunk.offset);
+        longword(bcem, chunk.size);
+    }
+
+    file.type = "rohd";
+    file.creator = "ddsk";
+    file.resources.addResource(Resource("bcem", 128, bcem.str(), name));
+    // The application that the Finder asks for if it can't open the file.
+    file.resources.addResource(Resource("STR ", -16396, "\x09" "Disk Copy"));
+    return file;
 }

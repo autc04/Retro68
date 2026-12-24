@@ -110,6 +110,15 @@ static void writeMacBinary(const string& path, ResourceFile& file)
         throw std::runtime_error(kWriteError);
 }
 
+static void writeNdifFile(const string& path, const string& volume)
+{
+    if(!isMacBinary(path))
+        throw std::runtime_error("the name of an NDIF output file must end in .bin "
+            "(MacBinary), to keep its resource fork");
+    ResourceFile file = writeNdif(volume);
+    writeMacBinary(path, file);
+}
+
 static void writeDiskCopy42File(const string& path, const string& volume)
 {
     string image = writeDiskCopy42(volume);
@@ -136,6 +145,7 @@ static const std::map<string, std::function<string (const string& path)>> reader
 };
 static const std::map<string, std::function<void (const string& path, const string& volume)>> writers {
     {"diskcopy42", writeDiskCopy42File},
+    {"ndif", writeNdifFile},
     {"plainvolume", writePlainFile}
 };
 
@@ -149,7 +159,8 @@ static void usage()
     std::cerr << "Available output formats are:\n";
     for(auto& p : writers)
         std::cerr << "    " << p.first << std::endl;
-    std::cerr << "A diskcopy42 output file ending in .bin is written as MacBinary.\n";
+    std::cerr << "A diskcopy42 output file ending in .bin is written as MacBinary.\n"
+        "An ndif output file needs to end in .bin.\n";
 }
 
 int main(int argc, char* argv[])

@@ -277,3 +277,70 @@ BOOST_AUTO_TEST_CASE(diskCopy42BadImages)
     readDiskCopy42(image);
     BOOST_CHECK(err.text.str().find("checksum mismatch") != string::npos);
 }
+
+BOOST_AUTO_TEST_CASE(ndifLayout)
+{
+    // Used: sectors 0-3, 10 and 30. The gap from 4 to 9 is too short for a chunk.
+    string volume(40 * 512, '\0');
+    volume.replace(0, 4 * 512, makeVolume(4 * 512, "Layout"));
+    volume[0] = 'x';
+    volume[10 * 512 + 511] = 'y';
+    volume[30 * 512] = 'z';
+
+    ResourceFile file = writeNdif(volume);
+    BOOST_CHECK_EQUAL((string) file.type, "rohd");
+    BOOST_CHECK_EQUAL((string) file.creator, "ddsk");
+    BOOST_CHECK_EQUAL(file.data.size(), 12 * 512);
+    BOOST_CHECK(file.data == volume.substr(0, 11 * 512) + volume.substr(30 * 512, 512));
+
+    const Resource& res = file.resources.resources[ResRef("bcem", 128)];
+    BOOST_CHECK_EQUAL(res.getName(), "Layout");
+    std::istringstream bcem(res.getData());
+    BOOST_CHECK_EQUAL(longword(bcem), 0x000A0000);
+    BOOST_CHECK_EQUAL(res.getData().substr(4, 8), string("\6Layout\0", 8));
+    std::vector<int> expected {
+        40, 0, 0, (int) ndifChecksum(volume), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        5,
+        0 << 8 | 2,     0,        11 * 512,
+        11 << 8 | 0,    0,        0,
+        30 << 8 | 2,    11 * 512, 512,
+        31 << 8 | 0,    0,        0,
+        40 << 8 | 0xFF, 12 * 512, 0
+    };
+    bcem.seekg(0x44);
+    BOOST_CHECK_EQUAL(res.getData().size(), 0x44 + expected.size() * 4);
+    for(int x : expected)
+        BOOST_CHECK_EQUAL(longword(bcem), x);
+}
+
+BOOST_AUTO_TEST_CASE(ndifRoundTrip)
+{
+    std::vector<string> volumes {
+        string(512, '\0'),
+        string(512, 'x'),
+        string(100 * 512, '\0'),
+        string(100 * 512, 'x'),
+        string(8 * 512, '\0') + string(512, 'x'),
+        string(512, 'x') + string(7 * 512, '\0'),
+        string(512, 'x') + string(8 * 512, '\0'),
+        makeVolume(1600 * 1024, "Round Trip")
+    };
+    for(auto& volume : volumes)
+    {
+        // Go through MacBinary as well, to include the resource fork.
+        std::stringstream macbin;
+        BOOST_CHECK(writeNdif(volume).write(macbin, ResourceFile::Format::macbin));
+        ResourceFile file;
+        BOOST_CHECK(file.read(macbin, ResourceFile::Format::macbin));
+
+        CaptureStderr err;
+        BOOST_CHECK(readNdif(file) == volume);
+        BOOST_CHECK_EQUAL(err.text.str(), "");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(ndifUnsupportedSize)
+{
+    checkThrows([] { writeNdif(""); }, "volume is empty");
+    checkThrows([] { writeNdif(string(513, 'x')); }, "513 bytes, is not a multiple of 512");
+}
