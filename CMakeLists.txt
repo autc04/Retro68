@@ -40,6 +40,7 @@ if(CMAKE_SYSTEM_NAME MATCHES Retro.*)
 
 set( REZ_TEMPLATES_PATH ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
 include(add_application)
+include(add_disk_image)
 
 string(TOLOWER ${CMAKE_SYSTEM_NAME} SYSLOWER)
 configure_file(cmake/${SYSLOWER}.toolchain.cmake.in cmake/${SYSLOWER}.toolchain.cmake @ONLY)
