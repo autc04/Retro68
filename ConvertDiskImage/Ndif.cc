@@ -5,6 +5,7 @@
 #include <ResourceFile.h>
 #include <BinaryIO.h>
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -203,7 +204,7 @@ std::string readNdif(const ResourceFile& file)
     return volume;
 }
 
-ResourceFile writeNdif(const std::string& volume)
+ResourceFile writeNdif(const std::string& volume, bool compress)
 {
     // The chunk list has 24 bits for a sector number, but MacBinary and
     // ResourceFile are limited to 2 GB.
@@ -219,6 +220,7 @@ ResourceFile writeNdif(const std::string& volume)
     const size_t sectorCount = volume.size() / kSectorSize;
     // Don't start a new chunk for just a few empty sectors.
     const size_t minZeroSectors = 8;
+    const size_t maxCompressedSectors = 512;
 
     ResourceFile file;
     std::vector<Chunk> chunks;
@@ -233,31 +235,73 @@ ResourceFile writeNdif(const std::string& volume)
                 volume.substr(start * kSectorSize, (end - start) * kSectorSize));
     };
 
-    size_t dataStart = 0;
-    for(size_t sector = 0; sector < sectorCount; )
+    // Like Disk Copy, don't compress the volume's header and its backup copy.
+    size_t headerEnd = 0;
+    size_t backupHeader = sectorCount;
+    if(compress && isMacVolume(volume))
+    {
+        headerEnd = std::min(firstAllocationBlock(volume), sectorCount);
+        backupHeader = std::max(headerEnd, sectorCount - 2);
+    }
+
+    auto addData = [&](size_t start, size_t end) {
+        if(!compress)
+        {
+            addRaw(start, end);
+            return;
+        }
+        while(start < end)
+        {
+            size_t next = std::min(end, start + maxCompressedSectors);
+            if(start == backupHeader)
+            {
+                next = start + 1;
+                addRaw(start, next);
+            }
+            else
+            {
+                if(start < backupHeader)
+                    next = std::min(next, backupHeader);
+
+                std::string data = volume.substr(start * kSectorSize, (next - start) * kSectorSize);
+                std::string compressed = compressADC(data);
+                if(data.find_first_not_of('\0') == std::string::npos)
+                    chunks.push_back({start, kChunkZero, 0, 0});
+                else if(compressed.size() < data.size())
+                    addChunk(start, kChunkADC, compressed);
+                else
+                    addChunk(start, kChunkRaw, data);
+            }
+            start = next;
+        }
+    };
+
+    addRaw(0, headerEnd);
+    size_t dataStart = headerEnd;
+    for(size_t sector = headerEnd; sector < sectorCount; )
     {
         size_t end = volume.find_first_not_of('\0', sector * kSectorSize);
         end = end == std::string::npos ? sectorCount : end / kSectorSize;
         if(end - sector >= minZeroSectors)
         {
-            addRaw(dataStart, sector);
+            addData(dataStart, sector);
             chunks.push_back({sector, kChunkZero, 0, 0});
             dataStart = end;
         }
         // The sector at end is not empty.
         sector = end + 1;
     }
-    addRaw(dataStart, sectorCount);
+    addData(dataStart, sectorCount);
     chunks.push_back({sectorCount, kChunkEnd, file.data.size(), 0});
 
     std::string name = volumeName(volume);
     std::ostringstream bcem;
-    word(bcem, 10);
+    word(bcem, compress ? 11 : 10);
     word(bcem, 0);
     byte(bcem, name.size());
     bcem << name << std::string(63 - name.size(), '\0');
     longword(bcem, sectorCount);
-    longword(bcem, 0);
+    longword(bcem, compress ? 0x201 : 0);
     longword(bcem, 0);
     longword(bcem, ndifChecksum(volume));
     while(bcem.tellp() < 0x7C)

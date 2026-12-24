@@ -2,6 +2,7 @@
 #define BOOST_TEST_DYN_LINK
 #include <boost/test/unit_test.hpp>
 
+#include "Adc.h"
 #include "DiskCopy42.h"
 #include "Ndif.h"
 #include "Volume.h"
@@ -278,6 +279,19 @@ BOOST_AUTO_TEST_CASE(diskCopy42BadImages)
     BOOST_CHECK(err.text.str().find("checksum mismatch") != string::npos);
 }
 
+// Can't be compressed, and is the same every time.
+static string pseudoRandom(size_t size)
+{
+    string s;
+    uint32_t x = 1;
+    while(s.size() < size)
+    {
+        x = x * 1664525 + 1013904223;
+        s.push_back(x >> 24);
+    }
+    return s;
+}
+
 BOOST_AUTO_TEST_CASE(ndifLayout)
 {
     // Used: sectors 0-3, 10 and 30. The gap from 4 to 9 is too short for a chunk.
@@ -287,7 +301,7 @@ BOOST_AUTO_TEST_CASE(ndifLayout)
     volume[10 * 512 + 511] = 'y';
     volume[30 * 512] = 'z';
 
-    ResourceFile file = writeNdif(volume);
+    ResourceFile file = writeNdif(volume, false);
     BOOST_CHECK_EQUAL((string) file.type, "rohd");
     BOOST_CHECK_EQUAL((string) file.creator, "ddsk");
     BOOST_CHECK_EQUAL(file.data.size(), 12 * 512);
@@ -325,11 +339,12 @@ BOOST_AUTO_TEST_CASE(ndifRoundTrip)
         string(512, 'x') + string(8 * 512, '\0'),
         makeVolume(1600 * 1024, "Round Trip")
     };
-    for(auto& volume : volumes)
+    volumes.push_back(volumes.back() + pseudoRandom(700 * 512));
+    for(auto& volume : volumes) for(bool compress : {false, true})
     {
         // Go through MacBinary as well, to include the resource fork.
         std::stringstream macbin;
-        BOOST_CHECK(writeNdif(volume).write(macbin, ResourceFile::Format::macbin));
+        BOOST_CHECK(writeNdif(volume, compress).write(macbin, ResourceFile::Format::macbin));
         ResourceFile file;
         BOOST_CHECK(file.read(macbin, ResourceFile::Format::macbin));
 
@@ -341,6 +356,93 @@ BOOST_AUTO_TEST_CASE(ndifRoundTrip)
 
 BOOST_AUTO_TEST_CASE(ndifUnsupportedSize)
 {
-    checkThrows([] { writeNdif(""); }, "volume is empty");
-    checkThrows([] { writeNdif(string(513, 'x')); }, "513 bytes, is not a multiple of 512");
+    checkThrows([] { writeNdif("", false); }, "volume is empty");
+    checkThrows([] { writeNdif(string(513, 'x'), true); },
+        "513 bytes, is not a multiple of 512");
+}
+
+static void checkADC(const string& data)
+{
+    string compressed = compressADC(data);
+    BOOST_CHECK(decompressADC(compressed, data.size()) == data);
+    // At worst, there is one extra byte for every 128 literals.
+    BOOST_CHECK_LE(compressed.size(), data.size() + (data.size() + 127) / 128);
+}
+
+BOOST_AUTO_TEST_CASE(compressADCCommands)
+{
+    BOOST_CHECK_EQUAL(compressADC(""), "");
+    BOOST_CHECK_EQUAL(compressADC("abc"), "\x82" "abc");
+    // Short, with the shortest length
+    BOOST_CHECK_EQUAL(compressADC("abcabc"), string("\x82" "abc\x00\x02", 6));
+    // Overlapping, with the longest length of the short and the long command
+    BOOST_CHECK_EQUAL(compressADC(string(1 + 18, 'a')), string("\x80" "a\x3C\x00", 4));
+    BOOST_CHECK_EQUAL(compressADC(string(1 + 67, 'a')), string("\x80" "a\x7F\x00\x00", 5));
+}
+
+BOOST_AUTO_TEST_CASE(compressADCRoundTrip)
+{
+    for(size_t size = 0; size < 300; size++)
+    {
+        checkADC(string(size, 'a'));
+        checkADC(pseudoRandom(size));
+    }
+
+    // A match at the maximum distances, and right before and after them
+    string random = pseudoRandom(70000);
+    for(size_t distance : {1023, 1024, 1025, 65535, 65536, 65537})
+        for(size_t length : {3, 4, 17, 18, 19, 66, 67, 68, 200})
+            checkADC(random.substr(0, distance) + random.substr(0, length));
+
+    // Few different bytes, so there are many matches of all lengths
+    string mixed = pseudoRandom(256 * 1024);
+    for(size_t i = 0; i < mixed.size(); i++)
+        mixed[i] = i % 5000 < 1000 ? mixed[i] : mixed[i] & 1;
+    checkADC(mixed);
+    BOOST_CHECK_LT(compressADC(mixed).size(), mixed.size() / 2);
+}
+
+BOOST_AUTO_TEST_CASE(ndifCompressedLayout)
+{
+    // The first allocation block is 5. There is compressible data in sectors
+    // 5 to 1023, and random data in sectors 1040 to 1049.
+    const int sectors = 1600;
+    string volume = makeVolume(sectors * 512, "Compressed");
+    volume[1024 + 29] = 5;
+    volume[volume.size() - 1] = 0;
+    volume.replace((sectors - 2) * 512, 2, "BD");
+    for(size_t i = 5 * 512; i < 1024 * 512; i++)
+        volume[i] = 'a' + i / 512 % 7;
+    volume.replace(1040 * 512, 10 * 512, pseudoRandom(10 * 512));
+
+    ResourceFile file = writeNdif(volume, true);
+    std::istringstream bcem(file.resources.resources[ResRef("bcem", 128)].getData());
+    BOOST_CHECK_EQUAL(longword(bcem), 0x000B0000);
+    bcem.seekg(0x44);
+    BOOST_CHECK_EQUAL(longword(bcem), sectors);
+    BOOST_CHECK_EQUAL(longword(bcem), 0x201);
+    bcem.seekg(0x50);
+    BOOST_CHECK_EQUAL(longword(bcem), (int) ndifChecksum(volume));
+    bcem.seekg(0x7C);
+
+    std::vector<std::pair<int, int>> expected {
+        {0, 2}, {5, 0x83}, {517, 0x83}, {1024, 0}, {1040, 2}, {1050, 0},
+        {sectors - 2, 2}, {sectors - 1, 0}, {sectors, 0xFF}
+    };
+    BOOST_REQUIRE_EQUAL(longword(bcem), expected.size());
+    int offset = 0;
+    for(auto& x : expected)
+    {
+        int startAndType = longword(bcem);
+        BOOST_CHECK_EQUAL(startAndType >> 8, x.first);
+        BOOST_CHECK_EQUAL(startAndType & 0xFF, x.second);
+        int chunkOffset = longword(bcem);
+        BOOST_CHECK_EQUAL(chunkOffset, x.second == 0 ? 0 : offset);
+        offset += longword(bcem);
+    }
+    BOOST_CHECK_EQUAL(offset, file.data.size());
+
+    CaptureStderr err;
+    BOOST_CHECK(readNdif(file) == volume);
+    BOOST_CHECK_EQUAL(err.text.str(), "");
 }
