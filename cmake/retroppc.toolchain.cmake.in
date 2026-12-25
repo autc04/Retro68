@@ -25,6 +25,8 @@ set( CMAKE_SYSTEM_PREFIX_PATH "${RETRO68_ROOT}/powerpc-apple-macos/" )
 set( MAKE_PEF "${RETRO68_ROOT}/bin/MakePEF" )
 set( MAKE_IMPORT "${RETRO68_ROOT}/bin/MakeImport" )
 set( REZ "${RETRO68_ROOT}/bin/Rez" )
+set( CONVERT_DISK_IMAGE "${RETRO68_ROOT}/bin/ConvertDiskImage" )
+set( HFSUTILS_DIR "${RETRO68_ROOT}/bin" )
 set( REZ_INCLUDE_PATH "${RETRO68_ROOT}/powerpc-apple-macos/RIncludes" )
 
 set( CMAKE_C_COMPILER "${RETRO68_ROOT}/bin/powerpc-apple-macos-gcc" )
@@ -34,3 +36,4 @@ set( REZ_TEMPLATES_PATH ${REZ_INCLUDE_PATH})
 
 list( APPEND CMAKE_MODULE_PATH "${RETRO68_ROOT}/powerpc-apple-macos/cmake" )
 include(add_application)
+include(add_disk_image)

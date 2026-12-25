@@ -51,5 +51,13 @@ else()
     # save 200KB of code by removing unused stuff
     set_target_properties(Raytracer PROPERTIES LINK_FLAGS "-Wl,-gc-sections")
     set_target_properties(Raytracer2 PROPERTIES LINK_FLAGS "-Wl,-gc-sections")    
+
+    # A Disk Copy image containing both versions
+    add_disk_image(RaytracerDisk
+        OUTPUT Raytracer.img.bin
+        VOLUME "Raytracer"
+        FORMAT diskcopy42
+        FILES Raytracer.bin Raytracer2.bin
+        DEPENDS Raytracer_APPL Raytracer2_APPL)
 endif()
 

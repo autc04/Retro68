@@ -122,10 +122,10 @@ static void writeMacBinary(std::ostream& out, std::string filename,
     word(out, CalculateCRC(0, &headerData[0], headerData.size()));
     word(out, 0);
     out << data;
-    while((int)out.tellp() % 128)
+    while(out && (int)out.tellp() % 128)
         byte(out,0);
     rsrc.writeFork(out);
-    while((int)out.tellp() % 128)
+    while(out && (int)out.tellp() % 128)
         byte(out,0);
 }
 
@@ -455,7 +455,7 @@ bool ResourceFile::write()
     if(isSingleFork(format))
     {
         fs::ofstream out(path);
-        return write(out, format);
+        return write(out, format) && out.flush();
     }
 
     switch(format)
