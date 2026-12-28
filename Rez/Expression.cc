@@ -1,5 +1,7 @@
 #include "Expression.h"
 #include "ResourceCompiler.h"
+#include "RezWorld.h"
+#include <boost/filesystem.hpp>
 #include <cassert>
 #include <iostream>
 #include <fstream>
@@ -188,10 +190,13 @@ int ArrayIndexExpr::evaluateInt(ResourceCompiler *ctx)
 std::string ReadExpr::evaluateString(ResourceCompiler *ctx)
 {
     std::string filename = arg->evaluateString(ctx);
+    if(world) world->dependencies.insert(boost::filesystem::absolute(filename).string());
     std::ifstream instream(filename);
     if(!instream)
     {
-        ctx->problem(Diagnostic(Diagnostic::Severity::error, "could not $$read file " + filename, location));
+        Diagnostic d(Diagnostic::Severity::error, "could not $$read file " + filename, location);
+        if(world) world->problem(d);
+        else if(ctx) ctx->problem(d);
     }
     return std::string(std::istreambuf_iterator<char>(instream.rdbuf()),
                        std::istreambuf_iterator<char>());

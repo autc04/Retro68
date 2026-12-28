@@ -72,9 +72,21 @@ struct load_file_to_string_filtered
 typedef wave::cpplexer::lex_iterator<
         wave::cpplexer::lex_token<> >
     lex_iterator_type;
+struct DependencyHooks : wave::context_policies::default_preprocessing_hooks
+{
+    std::set<std::string>* dependencies;
+    explicit DependencyHooks(std::set<std::string>& files) : dependencies(&files) {}
+    template <typename ContextT>
+    void opened_include_file(ContextT const&, std::string const&,
+                             std::string const& absolute, bool)
+    {
+        dependencies->insert(absolute);
+    }
+};
+
 typedef wave::context<
         std::string::iterator, lex_iterator_type,
-        load_file_to_string_filtered>
+        load_file_to_string_filtered, DependencyHooks>
     context_type;
 typedef context_type::iterator_type pp_iterator_type;
 
@@ -84,8 +96,8 @@ struct RezLexer::Priv
     context_type ctx;
     pp_iterator_type iter;
 
-    Priv(std::string data, std::string name)
-        : input(data), ctx(input.begin(), input.end(), name.c_str())
+    Priv(std::string data, std::string name, std::set<std::string>& dependencies)
+        : input(data), ctx(input.begin(), input.end(), name.c_str(), DependencyHooks(dependencies))
     {
     }
 };
@@ -111,7 +123,7 @@ RezLexer::RezLexer(RezWorld& world, std::string filename)
 RezLexer::RezLexer(RezWorld& world, std::string filename, const std::string &data)
     : world(world), curFile(filename), lastLocation(&curFile)
 {
-    pImpl.reset(new Priv(preFilter(data), filename));
+    pImpl.reset(new Priv(preFilter(data), filename, world.dependencies));
 
     pImpl->ctx.add_macro_definition("DeRez=0");
     pImpl->ctx.add_macro_definition("Rez=1");
