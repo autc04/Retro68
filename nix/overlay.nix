@@ -162,10 +162,13 @@ pkgs: prevPkgs: {
 
               set(REZ "${pkgs.buildPackages.retro68.tools}/bin/Rez" )
               set(REZ_TEMPLATES_PATH ${pkgs.retro68.libretro}/RIncludes)
+              set(CONVERT_DISK_IMAGE "${pkgs.buildPackages.retro68.tools}/bin/ConvertDiskImage" )
+              set(HFSUTILS_DIR "${pkgs.buildPackages.retro68.hfsutils}/bin" )
 
               set(MAKE_PEF "${pkgs.buildPackages.retro68.tools}/bin/MakePEF" )
 
               include(${../cmake/add_application.cmake})
+              include(${../cmake/add_disk_image.cmake})
             '' + (pkgs.lib.optionalString (systemName == "RetroCarbon") ''
               set(CMAKE_EXE_LINKER_FLAGS_INIT "-carbon")
               set(CMAKE_SHARED_LINKER_FLAGS_INIT "-carbon")

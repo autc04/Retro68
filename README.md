@@ -315,6 +315,32 @@ Look under `Retro68-build/build-target/` (68K),
 `Retro68-build/build-target-carbon/` (PowerPC Carbon) for the compiled examples,
 especially under the `Samples` subdirectory.
 
+### Disk images with several files
+
+The `add_disk_image` CMake function puts several files on one disk image, for example
+to distribute an application together with other files:
+
+    add_disk_image(MyDisk
+        OUTPUT MyApp.img.bin
+        VOLUME "My App"
+        FORMAT diskcopy42
+        FILES MyApp.bin MyExtension.bin
+        DEPENDS MyApp_APPL)
+
+`FILES` are MacBinary files. `DEPENDS` lists the targets that make them; for an
+application made by `add_application(MyApp ...)`, that is `MyApp_APPL`.
+
+`FORMAT` is one of:
+- `plainvolume` (the default), a raw HFS volume for use with emulators
+- `diskcopy42`, an 800 KB or 1440 KB Disk Copy 4.2 image
+- `ndif`, an uncompressed Disk Copy 6 image, for files that don't fit on a floppy disk
+- `ndifcompressed`, a compressed Disk Copy 6 image
+
+Disk Copy only opens files that have the right type and creator, so use an `OUTPUT` name
+that ends in `.bin` to get a MacBinary file that includes them.
+
+The Raytracer sample uses this to build `Raytracer.img.bin`.
+
 Components
 ----------
 
@@ -386,6 +412,11 @@ No changes.
 ### ResourceFiles
 
 A C++ Library for manipulating resource forks.
+
+### ConvertDiskImage
+
+Converts between disk image formats: Disk Copy 6 (`ndif`, or `ndifcompressed`
+to write a compressed image), Disk Copy 4.2 (`diskcopy42`) and raw volumes (`plainvolume`). Run `ConvertDiskImage --help` for details.
 
 ### Rez
 

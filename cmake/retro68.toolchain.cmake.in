@@ -24,6 +24,8 @@ set( CMAKE_SYSTEM_PREFIX_PATH "${RETRO68_ROOT}/m68k-apple-macos/" )
 
 set( MAKE_APPL "${RETRO68_ROOT}/bin/MakeAPPL" )
 set( REZ "${RETRO68_ROOT}/bin/Rez" )
+set( CONVERT_DISK_IMAGE "${RETRO68_ROOT}/bin/ConvertDiskImage" )
+set( HFSUTILS_DIR "${RETRO68_ROOT}/bin" )
 set( REZ_INCLUDE_PATH "${RETRO68_ROOT}/m68k-apple-macos/RIncludes" )
 
 set( CMAKE_C_COMPILER "${RETRO68_ROOT}/bin/m68k-apple-macos-gcc" )
@@ -33,3 +35,4 @@ set( REZ_TEMPLATES_PATH ${REZ_INCLUDE_PATH})
 
 list( APPEND CMAKE_MODULE_PATH "${RETRO68_ROOT}/m68k-apple-macos/cmake" )
 include(add_application)
+include(add_disk_image)

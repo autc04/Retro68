@@ -24,6 +24,8 @@ set( CMAKE_SYSTEM_PREFIX_PATH "${RETRO68_ROOT}/m68k-apple-macos/" )
 
 set( MAKE_APPL "@CMAKE_BINARY_DIR@/MakeAPPL/MakeAPPL" )
 set( REZ "@CMAKE_BINARY_DIR@/Rez/Rez" )
+set( CONVERT_DISK_IMAGE "@CMAKE_BINARY_DIR@/ConvertDiskImage/ConvertDiskImage" )
+set( HFSUTILS_DIR "${RETRO68_ROOT}/bin" )
 set( REZ_INCLUDE_PATH "${CMAKE_INSTALL_PREFIX}/RIncludes" )
 
 set( CMAKE_C_COMPILER "${RETRO68_ROOT}/bin/m68k-apple-macos-gcc" )

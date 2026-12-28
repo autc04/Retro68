@@ -1,0 +1,4 @@
+find_package(Boost CONFIG COMPONENTS unit_test_framework REQUIRED)
+add_executable(ConvertDiskImageUnitTests UnitTests.cc)
+target_link_libraries(ConvertDiskImageUnitTests DiskImageLib Boost::unit_test_framework)
+add_test(NAME ConvertDiskImageUnitTests COMMAND ConvertDiskImageUnitTests)
