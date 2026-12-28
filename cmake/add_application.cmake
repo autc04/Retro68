@@ -2,6 +2,29 @@ include(CMakeParseArguments)
 
 cmake_policy(PUSH)
 cmake_policy(SET CMP0012 NEW)
+if(POLICY CMP0116)
+    cmake_policy(SET CMP0116 NEW)
+endif()
+
+# CMake 3.20 transforms depfile paths for Ninja as well as supporting Makefiles.
+# Other generators conservatively rebuild resources rather than miss includes.
+function(retro68_rez_dependencies output options arguments force)
+    if((CMAKE_GENERATOR MATCHES "Ninja" AND NOT CMAKE_VERSION VERSION_LESS 3.20) OR
+       (CMAKE_GENERATOR MATCHES "Makefiles" AND NOT CMAKE_VERSION VERSION_LESS 3.20) OR
+       ((CMAKE_GENERATOR MATCHES "Visual Studio (1[1-9]|[2-9][0-9])" OR CMAKE_GENERATOR STREQUAL "Xcode") AND NOT CMAKE_VERSION VERSION_LESS 3.21))
+        set(${options} DEPFILE "${output}.d" PARENT_SCOPE)
+        set(${force} "" PARENT_SCOPE)
+    else()
+        string(SHA256 id "${output}")
+        set(stamp "${output}.always")
+        add_custom_target(rez_force_${id}
+            COMMAND ${CMAKE_COMMAND} -E touch "${stamp}"
+            BYPRODUCTS "${stamp}" VERBATIM)
+        set(${force} rez_force_${id} "${stamp}" PARENT_SCOPE)
+        set(${options} "" PARENT_SCOPE)
+    endif()
+    set(${arguments} --depfile "${output}.d" PARENT_SCOPE)
+endfunction()
 
 function(add_application name)
 
@@ -37,10 +60,12 @@ function(add_application name)
             set(resource_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${name}.rez/${resource_id}")
             file(MAKE_DIRECTORY "${resource_dir}")
             set(rsrc_file "${resource_dir}/resource.rsrc.bin")
+            retro68_rez_dependencies("${rsrc_file}" dep_options dep_arguments dep_force)
             add_custom_command(
                 OUTPUT ${rsrc_file}
-                COMMAND ${REZ} ${REZ_FLAGS} ${abspath} ${rez_include_options} -o ${rsrc_file}
-                DEPENDS "${abspath}"
+                COMMAND ${REZ} ${REZ_FLAGS} ${abspath} ${rez_include_options} -o "${rsrc_file}" ${dep_arguments}
+                DEPENDS "${abspath}" ${dep_force}
+                ${dep_options}
                 VERBATIM)
             list(APPEND rsrc_files "${rsrc_file}")
             list(APPEND rez_files "${abspath}")
@@ -95,6 +120,7 @@ function(add_application name)
 
         set_target_properties(${name} PROPERTIES OUTPUT_NAME ${name}.code.bin)
 
+        retro68_rez_dependencies("${CMAKE_CURRENT_BINARY_DIR}/${name}.bin" dep_options dep_arguments dep_force)
         add_custom_command(
             OUTPUT ${name}.bin ${name}.APPL ${name}.dsk ${name}.ad "%${name}.ad"
             COMMAND ${REZ} ${REZ_FLAGS}
@@ -104,8 +130,9 @@ function(add_application name)
                     -o "${name}.bin"
                     -t "${ARGS_TYPE}" -c "${ARGS_CREATOR}"
                     --cc "${name}.dsk" --cc "${name}.APPL" --cc "%${name}.ad"
-                    ${ARGS_MAKEAPPL_ARGS}
-            DEPENDS ${name} ${rsrc_files})
+                    ${ARGS_MAKEAPPL_ARGS} ${dep_arguments}
+            DEPENDS ${name} ${rsrc_files} ${dep_force}
+            ${dep_options})
         add_custom_target(${name}_APPL ALL DEPENDS ${name}.bin)
 
     elseif(CMAKE_SYSTEM_NAME MATCHES RetroPPC OR CMAKE_SYSTEM_NAME MATCHES RetroCarbon)
@@ -121,6 +148,7 @@ function(add_application name)
             COMMAND ${MAKE_PEF} "${name}.xcoff" -o "${name}.pef"
             DEPENDS ${name})
 
+        retro68_rez_dependencies("${CMAKE_CURRENT_BINARY_DIR}/${name}.bin" dep_options dep_arguments dep_force)
         add_custom_command(
             OUTPUT ${name}.bin ${name}.APPL ${name}.dsk ${name}.ad "%${name}.ad"
             COMMAND ${REZ} 
@@ -132,8 +160,9 @@ function(add_application name)
                     --cc "%${name}.ad"
                     -t "${ARGS_TYPE}" -c "${ARGS_CREATOR}"
                     --data ${name}.pef
-                    ${ARGS_MAKEAPPL_ARGS}
-            DEPENDS ${name}.pef ${rsrc_files})
+                    ${ARGS_MAKEAPPL_ARGS} ${dep_arguments}
+            DEPENDS ${name}.pef ${rsrc_files} ${dep_force}
+            ${dep_options})
         add_custom_target(${name}_APPL ALL DEPENDS ${name}.bin)
     endif()
 
@@ -232,10 +261,12 @@ function(add_ndrv name)
             set(resource_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${name}.rez/${resource_id}")
             file(MAKE_DIRECTORY "${resource_dir}")
             set(rsrc_file "${resource_dir}/resource.rsrc.bin")
+            retro68_rez_dependencies("${rsrc_file}" dep_options dep_arguments dep_force)
             add_custom_command(
                 OUTPUT ${rsrc_file}
-                COMMAND ${REZ} ${abspath} ${rez_include_options} -o ${rsrc_file}
-                DEPENDS "${abspath}"
+                COMMAND ${REZ} ${abspath} ${rez_include_options} -o "${rsrc_file}" ${dep_arguments}
+                DEPENDS "${abspath}" ${dep_force}
+                ${dep_options}
                 VERBATIM)
             list(APPEND rsrc_files "${rsrc_file}")
             list(APPEND rez_files "${abspath}")
@@ -271,6 +302,7 @@ function(add_ndrv name)
         COMMAND ${MAKE_PEF} "${name}.xcoff" -o "${name}.pef"
         DEPENDS ${name})
 
+    retro68_rez_dependencies("${CMAKE_CURRENT_BINARY_DIR}/${name}.bin" dep_options dep_arguments dep_force)
     add_custom_command(
         OUTPUT ${name}.bin ${name}.dsk ${name}.ad "%${name}.ad"
         COMMAND ${REZ}
@@ -280,8 +312,9 @@ function(add_ndrv name)
                 -o "${name}.bin" --cc "${name}.dsk" --cc "%${name}.ad"
                 -t "${ARGS_TYPE}" -c "${ARGS_CREATOR}"
                 --data ${name}.pef
-                ${rsrc_files}
-        DEPENDS ${name}.pef ${rsrc_files})
+                ${rsrc_files} ${dep_arguments}
+        DEPENDS ${name}.pef ${rsrc_files} ${dep_force}
+            ${dep_options})
     add_custom_target(${name}_NDRV ALL DEPENDS ${name}.bin)
 
 endfunction()

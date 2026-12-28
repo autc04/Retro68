@@ -2,6 +2,7 @@
 #define REZWORLD_H
 
 #include <map>
+#include <set>
 #include <stack>
 #include <string>
 #include "ResourceDefinitions.h"
@@ -32,6 +33,8 @@ public:
     void addData(ResSpec spec, const std::string& data, yy::location loc);
 
     Resources& getResources() { return resources; }
+
+    std::set<std::string> dependencies;
 
     bool verboseFlag;
     bool hadErrors;

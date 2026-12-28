@@ -424,7 +424,7 @@ stringlit	: STRINGLIT { $$ = $1; }
 
 string_expression1	:	stringlit	{ $$ = std::make_shared<StringExpr>($1, @1); }
 					|	"$$read" "(" string_expression ")"
-						{ $$ = std::make_shared<ReadExpr>($string_expression, @1); }
+						{ $$ = std::make_shared<ReadExpr>($string_expression, @1, &world); }
 					;
 
 resource	: "resource" res_spec "{" resource_body "}"

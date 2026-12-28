@@ -7,6 +7,7 @@
 #include "location.hh"
 
 class ResourceCompiler;
+class RezWorld;
 
 class Expression;
 class CompoundExpr;
@@ -145,7 +146,9 @@ class ReadExpr : public Expression
 {
     ExprPtr arg;
 public:
-    ReadExpr(ExprPtr arg, yy::location loc) : Expression(loc), arg(arg) {}
+    RezWorld* world;
+    ReadExpr(ExprPtr arg, yy::location loc, RezWorld* world = nullptr)
+        : Expression(loc), arg(arg), world(world) {}
     virtual std::string evaluateString(ResourceCompiler *ctx);
 };
 
