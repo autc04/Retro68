@@ -30,12 +30,18 @@ function(add_application name)
     foreach(f ${ARGS_FILES})
         get_filename_component(abspath "${f}" ABSOLUTE)
         if(${f} MATCHES "\\.r$")
-            get_filename_component(rsrc_file "${f}" NAME)
-            set(rsrc_file "${CMAKE_CURRENT_BINARY_DIR}/${rsrc_file}.rsrc.bin")
+            if(abspath IN_LIST rez_files)
+                continue()
+            endif()
+            string(SHA256 resource_id "${abspath}")
+            set(resource_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${name}.rez/${resource_id}")
+            file(MAKE_DIRECTORY "${resource_dir}")
+            set(rsrc_file "${resource_dir}/resource.rsrc.bin")
             add_custom_command(
                 OUTPUT ${rsrc_file}
                 COMMAND ${REZ} ${REZ_FLAGS} ${abspath} ${rez_include_options} -o ${rsrc_file}
-                DEPENDS ${abspath})
+                DEPENDS "${abspath}"
+                VERBATIM)
             list(APPEND rsrc_files "${rsrc_file}")
             list(APPEND rez_files "${abspath}")
         elseif(${f} MATCHES "\\.rsrc$")
@@ -219,12 +225,18 @@ function(add_ndrv name)
     foreach(f ${ARGS_FILES})
         get_filename_component(abspath "${f}" ABSOLUTE)
         if(${f} MATCHES "\\.r$")
-            get_filename_component(rsrc_file "${f}" NAME)
-            set(rsrc_file "${CMAKE_CURRENT_BINARY_DIR}/${rsrc_file}.rsrc.bin")
+            if(abspath IN_LIST rez_files)
+                continue()
+            endif()
+            string(SHA256 resource_id "${abspath}")
+            set(resource_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${name}.rez/${resource_id}")
+            file(MAKE_DIRECTORY "${resource_dir}")
+            set(rsrc_file "${resource_dir}/resource.rsrc.bin")
             add_custom_command(
                 OUTPUT ${rsrc_file}
                 COMMAND ${REZ} ${abspath} ${rez_include_options} -o ${rsrc_file}
-                DEPENDS ${abspath})
+                DEPENDS "${abspath}"
+                VERBATIM)
             list(APPEND rsrc_files "${rsrc_file}")
             list(APPEND rez_files "${abspath}")
         elseif(${f} MATCHES "\\.rsrc$")
