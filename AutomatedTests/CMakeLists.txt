@@ -106,3 +106,5 @@ test(${CMAKE_CURRENT_BINARY_DIR}/PascalStringCPP.cc PROPERTIES PASS_REGULAR_EXPR
 
 test(LocalStatic.cc PROPERTIES PASS_REGULAR_EXPRESSION "OK")
 set_target_properties(LocalStatic PROPERTIES COMPILE_FLAGS -fno-exceptions) # just to make assembly easier to read
+
+test(CxxStream.cc PROPERTIES PASS_REGULAR_EXPRESSION "OK")
