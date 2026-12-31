@@ -1998,7 +1998,10 @@ xcoff_link_add_symbols (bfd *abfd, struct bfd_link_info *info)
 	      if (sym.n_sclass != C_AIX_WEAKEXT)
 	        csect->size = 0;
 	      section = csect;
-	      value = aux.x_csect.x_scnlen.u64;
+	      /* A common symbol's value is its size. A weak symbol is entered as a
+		 defined symbol, whose value is the offset in its csect: 0, the start
+		 of the storage the csect keeps.  */
+	      value = (sym.n_sclass == C_AIX_WEAKEXT) ? 0 : aux.x_csect.x_scnlen.u64;
 	    }
 
 	  break;
